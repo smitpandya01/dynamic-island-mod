@@ -2356,38 +2356,42 @@ std::vector<int> BuildExpandedTabs(const Settings& settings) {
 bool ChatMiniMode();
 void ChatEnterMini(bool mini);
 
-// Timer tab: presets, a custom-minute stepper, focus/break mode and the
-// start/pause/reset controls. Rows are centred inside whatever width the card
-// actually has, anchored to the top like the other tabs.
+// Timer tab: a tick ruler flanked by - / +, three quick presets, a focus/break
+// pill in the header and one accent action pill that becomes Pause + Stop while
+// a session exists. Rows are centred inside whatever width the card actually
+// has, anchored to the top like the other tabs.
 namespace TimerTabLayout {
     constexpr float kWidth = 380.0f;
-    constexpr float kHeight = 312.0f;
+    constexpr float kHeight = 270.0f;
     constexpr float kPadX = 20.0f;
-    constexpr float kTitleY = 22.0f;
-    constexpr float kTitleH = 20.0f;
-    constexpr float kTimeY = 54.0f;
-    constexpr float kTimeH = 52.0f;
-    constexpr float kRuleY = 120.0f;
-    constexpr float kPresetY = 138.0f;
-    constexpr float kPresetH = 28.0f;
-    constexpr float kPresetW = 50.0f;
+    constexpr float kTitleY = 20.0f;
+    constexpr float kTitleH = 22.0f;
+    constexpr float kStateW = 92.0f;        // header mode/state pill
+    constexpr float kTimeY = 48.0f;
+    constexpr float kTimeH = 58.0f;
+    constexpr float kRulerY = 118.0f;
+    constexpr float kRulerBtn = 32.0f;      // round - / + buttons
+    constexpr float kRulerInset = 14.0f;    // gap between a button and the ticks
+    constexpr int kMinMinutes = 1;
+    constexpr int kMaxMinutes = 60;
+    constexpr float kPresetY = 164.0f;
+    constexpr float kPresetH = 26.0f;
+    constexpr float kPresetW = 56.0f;
     constexpr float kPresetGap = 8.0f;
-    constexpr int kPresetCount = 6;
-    constexpr float kStepY = 178.0f;
-    constexpr float kStepH = 30.0f;
-    constexpr float kStepBtnW = 34.0f;
-    constexpr float kStepValueW = 110.0f;
-    constexpr float kStepGap = 10.0f;
-    constexpr float kModeY = 220.0f;
-    constexpr float kModeH = 30.0f;
-    constexpr float kModeW = 84.0f;
-    constexpr float kModeGap = 8.0f;
-    constexpr float kBtnY = 262.0f;
-    constexpr float kBtnH = 34.0f;
-    constexpr float kPrimaryW = 120.0f;
-    constexpr float kSecondaryW = 90.0f;
+    constexpr int kPresetCount = 3;
+    constexpr float kBtnY = 212.0f;
+    constexpr float kBtnH = 38.0f;
     constexpr float kBtnGap = 10.0f;
     constexpr float RowX(float cardW, float w) { return (cardW - w) * 0.5f; }
+    constexpr float TrackLeft() { return kPadX + kRulerBtn + kRulerInset; }
+    constexpr float TrackRight(float cardW) {
+        return cardW - kPadX - kRulerBtn - kRulerInset;
+    }
+    // Uniform minute -> track fraction, shared by the knob and the hit test.
+    constexpr float KnobFraction(int minutes) {
+        return static_cast<float>(minutes - kMinMinutes) /
+               static_cast<float>(kMaxMinutes - kMinMinutes);
+    }
 }
 
 // Content-space size of an expanded tab, excluding the floating dock pill. The
@@ -13987,17 +13991,18 @@ void StopFocusTimer() {
 }
 
 // ── Timer tab ───────────────────────────────────────────────────────────────
-// The dock's Timer tab: presets, a custom-minute stepper, focus/break mode and
-// start/pause/reset. Pending choices live here so they survive across frames;
-// a running session always wins for what the countdown shows.
+// The dock's Timer tab: a minute ruler, three quick presets, a focus/break
+// toggle in the header and one action row that becomes Pause + Stop while a
+// session exists. Pending choices live here so they survive across frames; a
+// running session always wins for what the countdown shows.
 int g_timerTabMinutes = 25;
 bool g_timerTabBreak = false;
 
-struct TimerHit { int action = 0; };
+struct TimerHit { int action = 0; int minutes = 0; };
 
 // Hit test for the Timer tab, in the coordinates PanelContentFromClient hands
-// out (relative to the published card rect). action: 0 none, 1..6 preset,
-// 7 minus, 8 plus, 9 focus mode, 10 primary, 11 reset, 12 break mode.
+// out (relative to the published card rect). action: 0 none, 1..3 preset,
+// 7 minus, 8 plus, 10 primary action, 11 stop/clear, 13 ruler, 14 mode pill.
 TimerHit TimerTabHitTest(int clientX, int clientY) {
     TimerHit hit;
     const MediaContentPoint pt = PanelContentFromClient(clientX, clientY, 7);
@@ -14009,40 +14014,70 @@ TimerHit TimerTabHitTest(int clientX, int clientY) {
         return px >= x && px <= x + w && py >= y && py <= y + h;
     };
 
-    bool activeOrDone = false;
+    bool timerActive = false;
+    bool timerFinished = false;
     {
         std::lock_guard lock(g_stateMutex);
-        activeOrDone = g_state.timer.active || g_state.timer.justFinished;
+        timerActive = g_state.timer.active;
+        timerFinished = g_state.timer.justFinished;
+    }
+    const bool locked = timerActive || timerFinished;
+
+    // Header pill: Focus/Break switch before a session, read-only state after.
+    const float stateX = W - kPadX - kStateW;
+    if (!locked && inBox(stateX, kTitleY, kStateW, kTitleH)) {
+        hit.action = 14;
+        return hit;
     }
 
-    static const int kPresets[kPresetCount] = {5, 10, 15, 25, 45, 60};
-    (void)kPresets;
-    const float presetX =
-        RowX(W, kPresetCount * kPresetW + (kPresetCount - 1) * kPresetGap);
-    for (int i = 0; i < kPresetCount; ++i) {
-        const float x = presetX + i * (kPresetW + kPresetGap);
-        if (inBox(x, kPresetY, kPresetW, kPresetH)) { hit.action = 1 + i; return hit; }
+    // Action row. One full-width Start at rest, Clear once finished, and
+    // Pause + Stop while a session runs.
+    const float btnX = kPadX;
+    const float btnW = W - kPadX * 2.0f;
+    if (timerFinished) {
+        if (inBox(btnX, kBtnY, btnW, kBtnH)) { hit.action = 11; return hit; }
+    } else if (timerActive) {
+        const float half = (btnW - kBtnGap) * 0.5f;
+        if (inBox(btnX, kBtnY, half, kBtnH)) { hit.action = 10; return hit; }
+        if (inBox(btnX + half + kBtnGap, kBtnY, half, kBtnH)) {
+            hit.action = 11;
+            return hit;
+        }
+    } else if (inBox(btnX, kBtnY, btnW, kBtnH)) {
+        hit.action = 10;
+        return hit;
     }
-    const float stepX =
-        RowX(W, kStepBtnW + kStepGap + kStepValueW + kStepGap + kStepBtnW);
-    if (inBox(stepX, kStepY, kStepBtnW, kStepH)) { hit.action = 7; return hit; }
-    if (inBox(stepX + kStepBtnW + kStepGap + kStepValueW + kStepGap, kStepY,
-              kStepBtnW, kStepH)) {
+
+    if (locked) return hit;  // the picker is read-only during a session
+
+    // Round - / + buttons and the ruler between them.
+    if (inBox(kPadX, kRulerY, kRulerBtn, kRulerBtn)) { hit.action = 7; return hit; }
+    if (inBox(W - kPadX - kRulerBtn, kRulerY, kRulerBtn, kRulerBtn)) {
         hit.action = 8;
         return hit;
     }
-    const float modeX = RowX(W, kModeW * 2.0f + kModeGap);
-    if (inBox(modeX, kModeY, kModeW, kModeH)) { hit.action = 9; return hit; }
-    if (inBox(modeX + kModeW + kModeGap, kModeY, kModeW, kModeH)) {
-        hit.action = 12;
+    const float trackL = TrackLeft();
+    const float trackR = TrackRight(W);
+    if (py >= kRulerY && py <= kRulerY + kRulerBtn &&
+        px >= trackL - 6.0f && px <= trackR + 6.0f) {
+        const float frac =
+            Clamp((px - trackL) / std::max(1.0f, trackR - trackL), 0.0f, 1.0f);
+        hit.action = 13;
+        hit.minutes = static_cast<int>(std::lround(
+            kMinMinutes + frac * (kMaxMinutes - kMinMinutes)));
         return hit;
     }
-    const float btnX = RowX(W, kPrimaryW + kBtnGap + kSecondaryW);
-    if (inBox(btnX, kBtnY, kPrimaryW, kBtnH)) { hit.action = 10; return hit; }
-    if (activeOrDone &&
-        inBox(btnX + kPrimaryW + kBtnGap, kBtnY, kSecondaryW, kBtnH)) {
-        hit.action = 11;
-        return hit;
+
+    // Quick presets.
+    const float presetTotal =
+        kPresetCount * kPresetW + (kPresetCount - 1) * kPresetGap;
+    const float presetX = RowX(W, presetTotal);
+    for (int i = 0; i < kPresetCount; ++i) {
+        const float x = presetX + i * (kPresetW + kPresetGap);
+        if (inBox(x, kPresetY, kPresetW, kPresetH)) {
+            hit.action = 1 + i;
+            return hit;
+        }
     }
     return hit;
 }
@@ -14050,15 +14085,27 @@ TimerHit TimerTabHitTest(int clientX, int clientY) {
 bool HandleTimerClick(int clientX, int clientY) {
     const TimerHit hit = TimerTabHitTest(clientX, clientY);
     if (hit.action == 0) return false;
-    static const int kPresets[TimerTabLayout::kPresetCount] = {5, 10, 15, 25, 45, 60};
+    static const int kPresets[TimerTabLayout::kPresetCount] = {5, 10, 25};
     switch (hit.action) {
-        case 1: case 2: case 3: case 4: case 5: case 6:
+        case 1: case 2: case 3:
             g_timerTabMinutes = kPresets[hit.action - 1];
             break;
-        case 7: g_timerTabMinutes = std::max(1, g_timerTabMinutes - 1); break;
-        case 8: g_timerTabMinutes = std::min(240, g_timerTabMinutes + 1); break;
-        case 9: g_timerTabBreak = false; break;
-        case 12: g_timerTabBreak = true; break;
+        case 7:
+            g_timerTabMinutes =
+                std::max(TimerTabLayout::kMinMinutes, g_timerTabMinutes - 1);
+            break;
+        case 8:
+            g_timerTabMinutes =
+                std::min(TimerTabLayout::kMaxMinutes, g_timerTabMinutes + 1);
+            break;
+        case 13:
+            g_timerTabMinutes =
+                std::max(TimerTabLayout::kMinMinutes,
+                         std::min(TimerTabLayout::kMaxMinutes, hit.minutes));
+            break;
+        case 14:
+            g_timerTabBreak = !g_timerTabBreak;
+            break;
         case 10: case 11: {
             TimerSnapshot timer;
             {
@@ -14066,9 +14113,9 @@ bool HandleTimerClick(int clientX, int clientY) {
                 timer = g_state.timer;
             }
             if (hit.action == 11) {
-                StopFocusTimer();
+                StopFocusTimer();   // Stop, or Clear once finished
             } else if (timer.justFinished) {
-                StopFocusTimer();   // "Clear"
+                StopFocusTimer();
             } else if (!timer.active) {
                 StartFocusTimer(g_timerTabMinutes, g_timerTabBreak);
             } else {
@@ -15459,6 +15506,7 @@ class Renderer {
         idleTextFormat_.Reset();
         calDayLargeFormat_.Reset();
         calGridFormat_.Reset();
+        timerPillFormat_.Reset();
         dwriteFactory_.Reset();
         skipTriFull_.Reset();
         skipTriNotch_.Reset();
@@ -15554,6 +15602,23 @@ class Renderer {
         return metrics;
     }
 
+    // Collapsed timer pill width: pad + ring + gap + time + pad, with a 148 px
+    // design minimum. Measured from the session TOTAL in widest-digit form --
+    // the remaining time can never have more characters than the total, so the
+    // pill keeps one width for the whole session instead of twitching every
+    // second as the digits change.
+    float MeasureTimerPill(const SharedState& state) {
+        constexpr float kMinWidth = 148.0f;
+        if (!timerPillFormat_ || !dwriteFactory_) return kMinWidth;
+        const int total = std::max(1, state.timer.totalSeconds);
+        wchar_t raw[32] = {};
+        swprintf_s(raw, L"%d:%02d", total / 60, total % 60);
+        const std::wstring widest = WidestDigitForm(raw);
+        const float textW =
+            MeasureTextWidthCached(widest, timerPillFormat_.Get(), timerPillWidthCache_);
+        return std::max(kMinWidth, 12.0f + 26.0f + 10.0f + std::ceil(textW) + 14.0f);
+    }
+
    private:
     // Keyed on the string alone. EnsureTextFormats invalidates both caches
     // whenever it rebuilds the formats, so a cached width can never outlive the
@@ -15565,6 +15630,7 @@ class Renderer {
         bool valid = false;
     };
     TextWidthCache idleClockWidthCache_;
+    TextWidthCache timerPillWidthCache_;
 
     float MeasureTextWidthCached(const std::wstring& text, IDWriteTextFormat* fmt,
                                  TextWidthCache& cache) {
@@ -15667,6 +15733,7 @@ class Renderer {
         // Every format below is about to be recreated at a new size, so any
         // width measured against the old ones is stale.
         idleClockWidthCache_.valid = false;
+        timerPillWidthCache_.valid = false;
 
         textFormat_ = nullptr;
         smallTextFormat_ = nullptr;
@@ -15684,6 +15751,7 @@ class Renderer {
         calGridFormat_ = nullptr;
         timeDashboardFormat_ = nullptr;
         dateDashboardFormat_ = nullptr;
+        timerPillFormat_ = nullptr;
 
         // Two optical sizes, like SF Pro Text and SF Pro Display: Text for
         // labels and body copy, Display for the clock and large figures. Segoe
@@ -15749,6 +15817,18 @@ class Renderer {
         createFormat(bodyFamily, fallbackBody,
                      DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 15.0f * ts, dateDashboardFormat_);
+
+        // Collapsed timer pill: the countdown is the only text on the surface, so
+        // it gets its own semibold format. Trailing alignment keeps the right edge
+        // pinned while the digits change; centre alignment absorbs the line height.
+        createFormat(bodyFamily, fallbackBody,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 19.0f * ts, timerPillFormat_);
+        if (timerPillFormat_) {
+            timerPillFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            timerPillFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            timerPillFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
 
         // Media player: larger semibold title and compact time labels, both in Inter.
         createFormat(bodyFamily, fallbackBody,
@@ -19263,10 +19343,6 @@ class Renderer {
         // churn for as long as any timer ran -- the reported flickering.
     }
 
-    // Timer tab: presets, a custom-minute stepper, focus/break mode and the
-    // start/pause/reset controls. Everything is drawn from the card's own
-    // materials -- pill fills, hairlines and the shared text formats -- so the
-    // tab reads as part of the island rather than as a bolted-on panel.
     void DrawTimerDashboard(const SharedState& state, D2D1_RECT_F rect,
                             const Settings& settings, double now) {
         (void)state;
@@ -19287,12 +19363,14 @@ class Renderer {
         const bool finished = timer.justFinished;
         const bool running = timer.running && !finished;
         const bool active = timer.active && !finished;
+        const bool locked = active || finished;  // picker is read-only mid-session
         const double remaining = finished
                                      ? 0.0
                                      : (running ? std::max(0.0, timer.endsAt - nowSec)
                                                 : timer.remainingAtPause);
 
-        // Title row: the tab's name on the left, live state on the right.
+        // Header: tab name on the left, one pill on the right. Before a session
+        // the pill is the Focus/Break switch; during one it reports live state.
         const std::wstring title = Loc(L"Timer");
         if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -19305,37 +19383,32 @@ class Renderer {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         }
 
-        std::wstring status;
-        if (finished) {
-            status = Loc(timer.isBreak ? L"Break done" : L"Focus done");
-        } else if (running || active) {
-            const int rem = static_cast<int>(std::ceil(remaining));
-            wchar_t st[48] = {};
-            swprintf_s(st, L"%s \u00b7 %d:%02d",
-                       running ? (timer.isBreak ? Loc(L"Break") : Loc(L"Focus"))
-                               : Loc(L"Paused"),
-                       rem / 60, rem % 60);
-            status = st;
-        } else {
-            status = Loc(L"Ready");
-        }
-        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            target_->DrawTextW(status.c_str(), static_cast<UINT32>(status.size()), tf,
-                               D2D1::RectF(R - kPadX - 200.0f, T + kTitleY, R - kPadX,
-                                           T + kTitleY + kTitleH),
-                               AcquireBrush(WithAlpha(running || finished ? currentAccent_
-                                                                          : material_.textSecondary,
-                                                      (running || finished ? 0.95f : 0.75f) *
+        const std::wstring stateLabel =
+            finished
+                ? Loc(L"Done")
+                : (running ? (timer.isBreak ? Loc(L"Break") : Loc(L"Focus"))
+                           : (active ? Loc(L"Paused")
+                                     : (g_timerTabBreak ? Loc(L"Break")
+                                                        : Loc(L"Focus"))));
+        const bool stateAccent = finished || running || (!locked && !g_timerTabBreak);
+        const D2D1_RECT_F statePill =
+            D2D1::RectF(R - kPadX - kStateW, T + kTitleY, R - kPadX,
+                        T + kTitleY + kTitleH);
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(statePill, kTitleH * 0.5f, kTitleH * 0.5f),
+            AcquireBrush(WithAlpha(stateAccent ? currentAccent_ : material_.textTertiary,
+                                   (stateAccent ? 0.16f : 0.10f) * settingsOpacity_)));
+        if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+            target_->DrawTextW(stateLabel.c_str(), static_cast<UINT32>(stateLabel.size()), tf,
+                               statePill,
+                               AcquireBrush(WithAlpha(stateAccent ? currentAccent_
+                                                                  : material_.textSecondary,
+                                                      (stateAccent ? 0.95f : 0.80f) *
                                                           settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
-        // Countdown. A session owns the number; otherwise it previews the
-        // pending minutes so the stepper reads as "what Start will use".
+        // Hero number: session remaining, or the pending pick while idle.
         wchar_t big[32] = {};
         if (finished) {
             wcscpy_s(big, L"0:00");
@@ -19346,182 +19419,205 @@ class Renderer {
             swprintf_s(big, L"%d:00", g_timerTabMinutes);
         }
         if (IDWriteTextFormat* tf = hugeTextFormat_.Get()) {
-            const D2D1_COLOR_F ink = finished ? currentAccent_
-                                              : (running ? material_.textPrimary
-                                                         : material_.textSecondary);
+            const float heroAlpha =
+                finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
             target_->DrawTextW(big, static_cast<UINT32>(wcslen(big)), tf,
                                D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH),
-                               AcquireBrush(WithAlpha(ink,
-                                                      (finished ? 1.0f
-                                                                : (running ? 0.98f : 0.85f)) *
-                                                          settingsOpacity_)),
+                               AcquireBrush(WithAlpha(finished ? currentAccent_
+                                                               : material_.textPrimary,
+                                                      heroAlpha * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
-        // Progress rule along the card, matching the dock chip's rule.
-        const float trackL = L + kPadX, trackR = R - kPadX;
-        const float trackY = T + kRuleY;
-        if (ID2D1SolidColorBrush* track = AcquireBrush(
-                WithAlpha(material_.textTertiary, 0.16f * settingsOpacity_))) {
-            target_->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(trackL, trackY - 1.5f, trackR, trackY + 1.5f),
-                                  1.5f, 1.5f),
-                track);
-        }
-        const float frac = finished
-                               ? 1.0f
-                               : (active && timer.totalSeconds > 0
-                                      ? Clamp(static_cast<float>(remaining /
-                                                                 static_cast<double>(timer.totalSeconds)),
-                                              0.0f, 1.0f)
-                                      : 0.0f);
-        const float fillTo = trackL + (trackR - trackL) * frac;
-        if (fillTo > trackL + 0.5f) {
-            if (ID2D1SolidColorBrush* fill = AcquireBrush(
-                    WithAlpha(currentAccent_, 0.9f * settingsOpacity_))) {
-                target_->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(trackL, trackY - 1.5f, fillTo, trackY + 1.5f),
-                                      1.5f, 1.5f),
-                    fill);
+        // Minute ruler. Idle it is the picker (knob = pending minutes); with a
+        // session it becomes the progress bar (knob = elapsed), so one control
+        // serves both states without a second bar.
+        const float midY = T + kRulerY + kRulerBtn * 0.5f;
+        const float trackL = L + TrackLeft();
+        const float trackR = L + TrackRight(W);
+        const float knobFrac =
+            finished
+                ? 1.0f
+                : (active && timer.totalSeconds > 0
+                       ? Clamp(static_cast<float>(
+                                   1.0 - remaining /
+                                             static_cast<double>(timer.totalSeconds)),
+                               0.0f, 1.0f)
+                       : Clamp(KnobFraction(g_timerTabMinutes), 0.0f, 1.0f));
+        const float knobX = trackL + (trackR - trackL) * knobFrac;
+        const float knobAlpha = finished ? 1.0f : (active ? (running ? 1.0f : 0.55f)
+                                                          : 1.0f);
+
+        // Round - / + buttons flanking the ruler.
+        for (int side = 0; side < 2; ++side) {
+            const bool plus = side == 1;
+            const float bx = plus ? R - kPadX - kRulerBtn : L + kPadX;
+            const D2D1_RECT_F box =
+                D2D1::RectF(bx, T + kRulerY, bx + kRulerBtn, T + kRulerY + kRulerBtn);
+            target_->FillEllipse(
+                D2D1::Ellipse(D2D1::Point2F(bx + kRulerBtn * 0.5f, midY),
+                              kRulerBtn * 0.5f, kRulerBtn * 0.5f),
+                AcquireBrush(WithAlpha(material_.textTertiary,
+                                       (locked ? 0.05f : 0.10f) * settingsOpacity_)));
+            if (IDWriteTextFormat* tf = clockFormat_.Get()) {
+                const wchar_t* glyph = plus ? L"+" : L"\u2212";
+                target_->DrawTextW(glyph, 1, tf, box,
+                                   AcquireBrush(WithAlpha(material_.textSecondary,
+                                                          (locked ? 0.32f : 0.90f) *
+                                                              settingsOpacity_)),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
 
-        // Preset chips. The chip matching the pending minutes is tinted.
-        static const int kPresets[kPresetCount] = {5, 10, 15, 25, 45, 60};
-        const float presetTotal = kPresetCount * kPresetW + (kPresetCount - 1) * kPresetGap;
-        const float presetX = RowX(W, presetTotal);
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(
+                D2D1::RectF(trackL, midY - 1.0f, trackR, midY + 1.0f), 1.0f, 1.0f),
+            AcquireBrush(WithAlpha(material_.textTertiary, 0.14f * settingsOpacity_)));
+        if (knobX > trackL + 0.5f) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(
+                    D2D1::RectF(trackL, midY - 1.0f, knobX, midY + 1.0f), 1.0f, 1.0f),
+                AcquireBrush(WithAlpha(currentAccent_,
+                                       (finished ? 1.0f
+                                                 : (running ? 0.90f
+                                                            : (active ? 0.45f : 0.90f))) *
+                                           settingsOpacity_)));
+        }
+
+        // Ticks every five minutes; longer at 15/30/45/60 so the scale reads at
+        // a glance without labels.
+        for (int m = 5; m <= kMaxMinutes; m += 5) {
+            const float x = trackL + (trackR - trackL) * KnobFraction(m);
+            const float len = (m % 15) == 0 ? 9.0f : 5.0f;
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(
+                    D2D1::RectF(x - 0.75f, midY + 4.0f, x + 0.75f, midY + 4.0f + len),
+                    0.75f, 0.75f),
+                AcquireBrush(WithAlpha(material_.textTertiary,
+                                       (locked ? 0.12f : 0.28f) * settingsOpacity_)));
+        }
+        target_->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(knobX, midY), 6.5f, 6.5f),
+            AcquireBrush(WithAlpha(currentAccent_, knobAlpha * settingsOpacity_)));
+
+        // Quick presets as text buttons; only the active pick gets a tint, so
+        // the row stays quiet next to the ruler.
+        static const int kPresets[kPresetCount] = {5, 10, 25};
+        const float presetTotal =
+            kPresetCount * kPresetW + (kPresetCount - 1) * kPresetGap;
+        const float presetX = L + RowX(W, presetTotal);
         for (int i = 0; i < kPresetCount; ++i) {
-            const float x = L + presetX + i * (kPresetW + kPresetGap);
-            const D2D1_RECT_F chip = D2D1::RectF(x, T + kPresetY, x + kPresetW,
-                                                 T + kPresetY + kPresetH);
-            const bool sel = !active && !finished && g_timerTabMinutes == kPresets[i];
-            target_->FillRoundedRectangle(
-                D2D1::RoundedRect(chip, 9.0f, 9.0f),
-                AcquireBrush(sel ? WithAlpha(currentAccent_, 0.18f * settingsOpacity_)
-                                 : WithAlpha(material_.textTertiary,
-                                             0.10f * settingsOpacity_)));
+            const float x = presetX + i * (kPresetW + kPresetGap);
+            const D2D1_RECT_F chip =
+                D2D1::RectF(x, T + kPresetY, x + kPresetW, T + kPresetY + kPresetH);
+            const bool sel = !locked && g_timerTabMinutes == kPresets[i];
+            if (sel) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(chip, kPresetH * 0.5f, kPresetH * 0.5f),
+                    AcquireBrush(WithAlpha(currentAccent_, 0.16f * settingsOpacity_)));
+            }
             wchar_t label[16] = {};
-            swprintf_s(label, L"%d", kPresets[i]);
-            if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                target_->DrawTextW(label, static_cast<UINT32>(wcslen(label)), tf, chip,
-                                   AcquireBrush(WithAlpha(sel ? currentAccent_
-                                                              : material_.textSecondary,
-                                                          (sel ? 1.0f : 0.85f) *
-                                                              settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            swprintf_s(label, L"%dm", kPresets[i]);
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                target_->DrawTextW(
+                    label, static_cast<UINT32>(wcslen(label)), tf, chip,
+                    AcquireBrush(WithAlpha(sel ? currentAccent_ : material_.textSecondary,
+                                           (locked ? 0.32f : (sel ? 1.0f : 0.72f)) *
+                                               settingsOpacity_)),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
 
-        // Stepper: minus, the pending minutes, plus.
-        const float stepTotal = kStepBtnW + kStepGap + kStepValueW + kStepGap + kStepBtnW;
-        const float stepX = L + RowX(W, stepTotal);
-        const D2D1_RECT_F minusBtn = D2D1::RectF(stepX, T + kStepY, stepX + kStepBtnW,
-                                                 T + kStepY + kStepH);
-        const D2D1_RECT_F valueBox =
-            D2D1::RectF(stepX + kStepBtnW + kStepGap, T + kStepY,
-                        stepX + kStepBtnW + kStepGap + kStepValueW, T + kStepY + kStepH);
-        const D2D1_RECT_F plusBtn =
-            D2D1::RectF(stepX + kStepBtnW + kStepGap + kStepValueW + kStepGap, T + kStepY,
-                        stepX + stepTotal, T + kStepY + kStepH);
-        for (const D2D1_RECT_F* b : {&minusBtn, &plusBtn}) {
+        // Action row: Start at rest; Pause/Resume + Stop during a session; one
+        // Clear pill once it has finished. The row eases between the single pill
+        // and the split pair over 220 ms -- same pattern as the dock timer chip --
+        // so Start visibly becomes Pause + Stop instead of snapping. Stop stays
+        // neutral, never red.
+        const float btnX = L + kPadX;
+        const float btnW = W - kPadX * 2.0f;
+        if (finished) {
+            timerActionMix_ = 0.0f;   // Clear is always the full-width shape
+            timerActionMixAt_ = nowSec;
+            const D2D1_RECT_F clearBox =
+                D2D1::RectF(btnX, T + kBtnY, btnX + btnW, T + kBtnY + kBtnH);
             target_->FillRoundedRectangle(
-                D2D1::RoundedRect(*b, 10.0f, 10.0f),
-                AcquireBrush(WithAlpha(material_.textTertiary, 0.10f * settingsOpacity_)));
-            const wchar_t* glyph = (b == &minusBtn) ? L"\u2212" : L"+";
-            if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                target_->DrawTextW(glyph, 1, tf, *b,
-                                   AcquireBrush(WithAlpha(material_.textSecondary,
-                                                          0.9f * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            }
-        }
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(valueBox, 10.0f, 10.0f),
-            AcquireBrush(WithAlpha(material_.textTertiary, 0.06f * settingsOpacity_)));
-        {
-            wchar_t value[32] = {};
-            swprintf_s(value, L"%d min", g_timerTabMinutes);
-            if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
-                target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), tf, valueBox,
-                                   AcquireBrush(WithAlpha(material_.textPrimary,
-                                                          0.95f * settingsOpacity_)),
+                D2D1::RoundedRect(clearBox, kBtnH * 0.5f, kBtnH * 0.5f),
+                AcquireBrush(WithAlpha(currentAccent_, 0.95f * settingsOpacity_)));
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                const wchar_t* clear = Loc(L"Clear");
+                target_->DrawTextW(clear, static_cast<UINT32>(wcslen(clear)), tf, clearBox,
+                                   AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                                          0.98f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
-        }
+        } else {
+            float mixDt = timerActionMixAt_ > 0.0
+                              ? Clamp(static_cast<float>(nowSec - timerActionMixAt_),
+                                      0.0f, 0.1f)
+                              : 0.016f;
+            timerActionMixAt_ = nowSec;
+            const float actionTarget = active ? 1.0f : 0.0f;
+            timerActionMix_ +=
+                (actionTarget - timerActionMix_) * Clamp(mixDt / 0.22f, 0.0f, 1.0f);
+            if (std::fabs(timerActionMix_ - actionTarget) < 0.01f) {
+                timerActionMix_ = actionTarget;
+            } else {
+                paintAnimUntil_ = nowSec + 0.05;   // keep frames coming until it settles
+            }
+            const float mix = timerActionMix_;
 
-        // Focus / Break mode chips.
-        const float modeX = L + RowX(W, kModeW * 2.0f + kModeGap);
-        for (int m = 0; m < 2; ++m) {
-            const bool isBreakChip = m == 1;
-            const float x = modeX + m * (kModeW + kModeGap);
-            const D2D1_RECT_F chip = D2D1::RectF(x, T + kModeY, x + kModeW,
-                                                 T + kModeY + kModeH);
-            const bool sel = g_timerTabBreak == isBreakChip;
+            // The accent pill narrows from the full row to the left half; the
+            // Stop pill grows out of the remaining space.
+            const float half = (btnW - kBtnGap) * 0.5f;
+            const float accentRight = btnX + btnW - (btnW - half) * mix;
+            const D2D1_RECT_F accentBox =
+                D2D1::RectF(btnX, T + kBtnY, accentRight, T + kBtnY + kBtnH);
             target_->FillRoundedRectangle(
-                D2D1::RoundedRect(chip, 10.0f, 10.0f),
-                AcquireBrush(sel ? WithAlpha(currentAccent_, 0.18f * settingsOpacity_)
-                                 : WithAlpha(material_.textTertiary,
-                                             0.10f * settingsOpacity_)));
-            const std::wstring label = Loc(isBreakChip ? L"Break" : L"Focus");
-            if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf,
-                                   chip,
-                                   AcquireBrush(WithAlpha(sel ? currentAccent_
-                                                              : material_.textSecondary,
-                                                          (sel ? 1.0f : 0.85f) *
-                                                              settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            }
-        }
+                D2D1::RoundedRect(accentBox, kBtnH * 0.5f, kBtnH * 0.5f),
+                AcquireBrush(WithAlpha(currentAccent_, 0.95f * settingsOpacity_)));
 
-        // Primary action + reset. Labels follow the session state.
-        const float btnX = L + RowX(W, kPrimaryW + kBtnGap + kSecondaryW);
-        const D2D1_RECT_F primary =
-            D2D1::RectF(btnX, T + kBtnY, btnX + kPrimaryW, T + kBtnY + kBtnH);
-        const wchar_t* primaryLabel =
-            finished ? Loc(L"Clear")
-                     : (!active ? Loc(L"Start")
-                                : (running ? Loc(L"Pause") : Loc(L"Resume")));
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(primary, 17.0f, 17.0f),
-            AcquireBrush(WithAlpha(currentAccent_, 0.95f * settingsOpacity_)));
-        if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
-            target_->DrawTextW(primaryLabel, static_cast<UINT32>(wcslen(primaryLabel)), tf,
-                               primary,
-                               AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f,
-                                                         0.98f * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-        if (active || finished) {
-            const D2D1_RECT_F secondary =
-                D2D1::RectF(btnX + kPrimaryW + kBtnGap, T + kBtnY,
-                            btnX + kPrimaryW + kBtnGap + kSecondaryW, T + kBtnY + kBtnH);
-            target_->FillRoundedRectangle(
-                D2D1::RoundedRect(secondary, 17.0f, 17.0f),
-                AcquireBrush(WithAlpha(material_.textTertiary, 0.11f * settingsOpacity_)));
-            const std::wstring resetLabel = Loc(L"Reset");
-            if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
-                target_->DrawTextW(resetLabel.c_str(),
-                                   static_cast<UINT32>(resetLabel.size()), tf, secondary,
-                                   AcquireBrush(WithAlpha(material_.textSecondary,
-                                                          0.9f * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            // Crossfade Start -> Pause/Resume; each owns half the morph so the
+            // two labels never sit on top of each other at low contrast.
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                const D2D1_COLOR_F white = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+                const float idleA = Clamp(1.0f - mix * 2.0f, 0.0f, 1.0f);
+                const float liveA = Clamp((mix - 0.5f) * 2.0f, 0.0f, 1.0f);
+                if (idleA > 0.01f) {
+                    const wchar_t* start = Loc(L"Start");
+                    target_->DrawTextW(
+                        start, static_cast<UINT32>(wcslen(start)), tf, accentBox,
+                        AcquireBrush(WithAlpha(white, 0.98f * idleA * settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                if (active && liveA > 0.01f) {
+                    const wchar_t* live = running ? Loc(L"Pause") : Loc(L"Resume");
+                    target_->DrawTextW(
+                        live, static_cast<UINT32>(wcslen(live)), tf, accentBox,
+                        AcquireBrush(WithAlpha(white, 0.98f * liveA * settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+
+            if (mix > 0.01f) {
+                const float stopLeft = accentRight + kBtnGap * mix;
+                const D2D1_RECT_F stopBox =
+                    D2D1::RectF(stopLeft, T + kBtnY, btnX + btnW, T + kBtnY + kBtnH);
+                if (stopBox.right - stopBox.left > 1.0f) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(stopBox, kBtnH * 0.5f, kBtnH * 0.5f),
+                        AcquireBrush(WithAlpha(material_.textTertiary,
+                                               0.11f * mix * settingsOpacity_)));
+                    if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                        const wchar_t* stop = Loc(L"Stop");
+                        target_->DrawTextW(
+                            stop, static_cast<UINT32>(wcslen(stop)), tf, stopBox,
+                            AcquireBrush(WithAlpha(material_.textSecondary,
+                                                   0.90f * mix * settingsOpacity_)),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
             }
         }
-        // A running session ticks once a second; the render loop's shownSecond
-        // tick covers this tab (timerChipShown), so no dirty flag is needed here.
     }
 
     // Publishes the content-space rect currently being painted so
@@ -24304,34 +24400,95 @@ class Renderer {
         DrawLevelPill(rect, muted ? 1 : 0, pct, muted, 0);
     }
 
+    // Progress ring for the collapsed timer pill. The island already has
+    // DrawProgressRing, but that one deliberately draws OUTSIDE its rect for the
+    // Progress alert; this one is sized to live inside a 48 px pill and dims as a
+    // whole in the paused state.
+    void DrawTimerRing(D2D1_POINT_2F center, float radius, float progress, float alpha) {
+        if (!target_ || !accentBrush_ || !mutedBrush_) return;
+        EnsureRoundJoinStyle();
+
+        mutedBrush_->SetOpacity(0.20f);
+        target_->DrawEllipse(D2D1::Ellipse(center, radius, radius),
+                             mutedBrush_.Get(), 2.0f);
+        mutedBrush_->SetOpacity(0.58f);
+
+        if (progress <= 0.0005f) return;
+
+        if (progress >= 0.9995f) {
+            accentBrush_->SetOpacity(0.95f * alpha);
+            target_->DrawEllipse(D2D1::Ellipse(center, radius, radius),
+                                 accentBrush_.Get(), 2.5f);
+            accentBrush_->SetOpacity(1.0f);
+            return;
+        }
+
+        ComPtr<ID2D1PathGeometry> path;
+        if (FAILED(d2dFactory_->CreatePathGeometry(&path)) || !path) return;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(path->Open(&sink)) || !sink) return;
+
+        const float sweep = 6.2831853f * Clamp(progress, 0.0f, 1.0f);
+        const float start = -3.14159265f * 0.5f;   // 12 o'clock, clockwise
+        const int segments = std::max(2, static_cast<int>(std::ceil(sweep / 0.12f)));
+        auto at = [&](float a) {
+            return D2D1::Point2F(center.x + std::cos(a) * radius,
+                                 center.y + std::sin(a) * radius);
+        };
+        sink->BeginFigure(at(start), D2D1_FIGURE_BEGIN_HOLLOW);
+        for (int i = 1; i <= segments; ++i) {
+            sink->AddLine(at(start + sweep * i / segments));
+        }
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (FAILED(sink->Close())) return;
+
+        accentBrush_->SetOpacity(0.95f * alpha);
+        target_->DrawGeometry(path.Get(), accentBrush_.Get(), 2.5f,
+                              roundJoinStyle_.Get());
+        accentBrush_->SetOpacity(1.0f);
+    }
+
+    // Collapsed timer pill (IslandKind::Timer). Two elements only, like the iOS
+    // live-activity pill: an elapsed-progress ring and the remaining m:ss. The
+    // old badge + "Focus 12:34" line is gone; Focus/Break lives in the Timer tab.
+    // Width comes from MeasureTimerPill, so the digits can never clip at a large
+    // Text size setting.
     void DrawTimer(const SharedState& state, D2D1_RECT_F rect) {
-        if (rect.bottom - rect.top < 24.0f || rect.right - rect.left < 140.0f) return;
+        if (rect.bottom - rect.top < 24.0f || rect.right - rect.left < 96.0f) return;
+        const TimerSnapshot& timer = state.timer;
         const double now = NowSeconds();
-        double remaining = state.timer.justFinished
+        const double remaining = timer.justFinished
             ? 0.0
-            : (state.timer.running ? std::max(0.0, state.timer.endsAt - now)
-                                    : state.timer.remainingAtPause);
+            : (timer.running ? std::max(0.0, timer.endsAt - now)
+                             : std::max(0.0, timer.remainingAtPause));
+        const double total = static_cast<double>(std::max(1, timer.totalSeconds));
+        const float progress = timer.justFinished
+            ? 1.0f
+            : Clamp(static_cast<float>(1.0 - remaining / total), 0.0f, 1.0f);
+        const bool paused = !timer.running && !timer.justFinished;
 
         const float cy = (rect.top + rect.bottom) * 0.5f;
-        const StatusBadge statusBadge = MakeStatusBadge(rect);
-        DrawAlertIconInBadge(statusBadge, 7);
+        constexpr float kRingRadius = 13.0f;
+        const float cx = rect.left + 12.0f + kRingRadius;
+        DrawTimerRing(D2D1::Point2F(cx, cy), kRingRadius, progress,
+                      paused ? 0.45f : 1.0f);
 
-        const float tx = statusBadge.textX;
-        // One line only: "Focus 12:34" / "Break Complete".
-        const std::wstring timerLabel = state.timer.justFinished
-            ? (state.timer.isBreak ? std::wstring(L"Break Complete") : std::wstring(L"Focus Complete"))
-            : (state.timer.isBreak ? std::wstring(L"Break") : std::wstring(L"Focus"));
+        if (!timerPillFormat_) return;
         wchar_t value[32] = {};
-        int rem = static_cast<int>(std::ceil(remaining));
-        swprintf_s(value, L"%d:%02d", rem / 60, rem % 60);
-        const std::wstring timerLine = state.timer.justFinished
-            ? timerLabel
-            : timerLabel + L" " + value;
-        D2D1_RECT_F valueRect = D2D1::RectF(tx, cy - 10.0f, rect.right - Ios::kBadgeInset, cy + 13.0f);
-        textBrush_->SetOpacity(0.95f);
-        target_->DrawTextW(timerLine.c_str(), static_cast<UINT32>(timerLine.size()), textFormat_.Get(),
-                           valueRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        textBrush_->SetOpacity(0.90f);
+        if (timer.justFinished) {
+            wcscpy_s(value, Loc(L"Done"));
+        } else {
+            const int rem = static_cast<int>(std::ceil(remaining));
+            swprintf_s(value, L"%d:%02d", rem / 60, rem % 60);
+        }
+
+        const D2D1_RECT_F valueRect = D2D1::RectF(
+            cx + kRingRadius + 10.0f, cy - 16.0f, rect.right - 14.0f, cy + 16.0f);
+        accentBrush_->SetOpacity(timer.justFinished ? 0.95f : (paused ? 0.45f : 1.0f));
+        target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)),
+                           timerPillFormat_.Get(), valueRect, accentBrush_.Get(),
+                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        accentBrush_->SetOpacity(1.0f);
     }
 
     void DrawDevice(const SharedState& state, D2D1_RECT_F rect) {
@@ -25310,6 +25467,7 @@ class Renderer {
     ComPtr<IDWriteTextFormat> calGridFormat_;
     ComPtr<IDWriteTextFormat> timeDashboardFormat_;
     ComPtr<IDWriteTextFormat> dateDashboardFormat_;
+    ComPtr<IDWriteTextFormat> timerPillFormat_;
     ComPtr<ID2D1SolidColorBrush> accentBrush_;
     ComPtr<ID2D1SolidColorBrush> redBrush_;
     ComPtr<ID2D1SolidColorBrush> textBrush_;
@@ -25340,6 +25498,8 @@ class Renderer {
     };
     float dockTimerMix_ = 0.0f;    // 0..1, eased presence of the dock's timer chip
     double dockTimerMixAt_ = 0.0;
+    float timerActionMix_ = 0.0f;  // 0 = one Start pill, 1 = Pause + Stop split
+    double timerActionMixAt_ = 0.0;
     // Paint-time animations (bubble springs, typing matrix, dock chip easing)
     // ask the render loop for frames through this short horizon instead of
     // through g_layoutDirty, which also re-armed window-upkeep churn every
@@ -25629,8 +25789,11 @@ Activity ActivityForKind(IslandKind kind, const Settings& settings, const Shared
             activity.height = 54.0f;
             break;
         case IslandKind::Timer:
-            activity.width = 260.0f;
-            activity.height = 54.0f;
+            // Live-activity pill: ring + countdown only (see DrawTimer). The
+            // width here is the design minimum; the render loop replaces it with
+            // Renderer::MeasureTimerPill once the text format exists.
+            activity.width = 148.0f;
+            activity.height = 48.0f;
             break;
         case IslandKind::DoNotDisturb:
             activity.width = 220.0f;
@@ -26936,6 +27099,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
                 bool expanded = g_pinnedExpanded.load() || g_clickExpanded.load();
                 if (!g_settings.expandOnHover && !expanded) {
+                    // With hover-expansion off this click is the only way in. If a
+                    // timer owns the pill, land on its tab so Pause/Stop are there.
+                    if (!kinds.empty() && kinds[0] == IslandKind::Timer &&
+                        TabIndexOfId(g_settings, 7) >= 0) {
+                        SwitchToTabId(7);
+                    }
                     g_clickExpanded = true;
                     g_layoutDirty = true;
                     return 0; // consumed click to expand
@@ -27866,6 +28035,15 @@ DWORD WINAPI RenderThreadProc(void*) {
             nextSystemPoll = now + 1.0;
         }
 
+        // A running timer owns the collapsed pill, but it must not lock the
+        // island shut: the pill is a live activity, and hovering it promotes the
+        // island to the normal expanded surface (dock included) so the Timer tab
+        // and its Pause/Stop stay reachable. Collapsed, it is still the ring pill.
+        if (primary.kind == IslandKind::Timer && !isFullscreen &&
+            (pinned || isHoverExpanded)) {
+            primary.kind = IslandKind::Idle;
+        }
+
         if (primary.kind == IslandKind::Idle) {
             if (!isFullscreen && (pinned || isHoverExpanded)) {
                 const int tabId = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
@@ -27910,6 +28088,13 @@ DWORD WINAPI RenderThreadProc(void*) {
                     primary.width = (MediaPillLayout::kBaseWidth + clockSection) * g_settings.sizeScale;
                 }
             }
+        }
+
+        if (primary.kind == IslandKind::Timer) {
+            // Same measured-width idea as the idle strip: the pill hugs the
+            // countdown at any Text size setting instead of clipping at 148 px.
+            primary.width =
+                renderer.MeasureTimerPill(snapshot) * g_settings.sizeScale;
         }
 
         if (primary.kind == IslandKind::Lookup) {
