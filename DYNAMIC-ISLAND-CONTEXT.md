@@ -252,9 +252,11 @@ is one full-width accent `Start` pill that **eases over 220 ms into Pause/Resume
 (`timerActionMix_`, `paintAnimUntil_`); Stop is neutral, never red. Finished collapses the
 row back to a full-width accent `Clear`. Picker rows dim and stop hit-testing while a
 session exists. Rows are centred inside the clamped design box (`timerRect = chatRect`),
-geometry published as panel kind 7. Dock icon index 7 is the timer glyph; the sparkle is
-built AFTER the kSvg loop and overwrites slot 6, so the loop routes `kSvg[6]` to slot 7
-(`dockIconGeom_[8]`, clamp `tabId < 8`).
+geometry published as panel kind 7. Dock icons: `kSvg[8]` maps 1:1 to
+`dockIconGeom_[8]` (slot = idx, clamp `tabId < 8`) - slot 6 is `sparkles.svg`
+from the staged set, slot 7 is phosphor `clock-countdown-fill`. All paths are
+pre-normalized by `mkicons_dock.py` into the 960-box (y-down) and filled
+WINDING; the old hand-built sparkle is gone.
 
 ---
 
@@ -522,6 +524,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Hotkey mini-card collapse fixes (focus-held + open-age guards) | unverified | WA_INACTIVE + auto-collapse hardened |
 | Answer-ready toast, hotkey (Ctrl+Alt+Space), auto-collapse, persistence | done | confirmed in earlier builds |
 | Markdown rendering of answers, follow-up chips, voice, paste-back | not started | out of scope by decision |
+| Icon unification round 1: dock glyphs from `icons/` set | unverified | kSvg[8] 1:1 slots, WINDING fill, sparkle now real `sparkles.svg` |
 | Metrics / perf budget (<50 ms open, ~30 ms batching) | not started | |
 
 ---
@@ -563,6 +566,19 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Icon round 1: dock glyphs swapped to the user's set
+- `BuildDockIconGeometries`: `kSvg[7]` Material paths -> `kSvg[8]` paths
+  extracted from the staged `icons/` SVGs by `mkicons_dock.py` (normalizes each
+  file's own box into the shared 960-box y-down space, converts phosphor arcs
+  to cubics because the runtime parser has no arc command, rounds to 2 dp).
+- Slot mapping is now 1:1 (`slot = idx`); the hand-built four-point sparkle is
+  deleted - slot 6 is the real `sparkles.svg`. Dock fill rule ALTERNATE ->
+  WINDING (font-derived outlines).
+- New dock glyphs: `house.fill`, `music.note`, `calendar`,
+  `list.clipboard.fill`, `cpu.fill`, `quote.bubble.fill`, `sparkles`,
+  `clock-countdown-fill` (phosphor). The dock timer chip glyph follows slot 7.
+- Compile-clean; **unverified** until the user checks the pill visually.
 
 ### Icon set staged (no code changes yet)
 - User imported a 6,404-file SF Symbols-style set into `symbols/symbols/`
