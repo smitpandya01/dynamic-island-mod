@@ -65,4 +65,4 @@ stop, bell.badge.fill
 
 === OPEN QUESTIONS ===
 1. Ask tab: use sparkal
-2. Bluetooth: keep old Material path
+2. Bluetooth: not keep old Material path

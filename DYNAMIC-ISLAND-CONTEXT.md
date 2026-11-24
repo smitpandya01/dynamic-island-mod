@@ -524,7 +524,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Hotkey mini-card collapse fixes (focus-held + open-age guards) | unverified | WA_INACTIVE + auto-collapse hardened |
 | Answer-ready toast, hotkey (Ctrl+Alt+Space), auto-collapse, persistence | done | confirmed in earlier builds |
 | Markdown rendering of answers, follow-up chips, voice, paste-back | not started | out of scope by decision |
-| Icon unification round 1: dock glyphs from `icons/` set | unverified | kSvg[8] 1:1 slots, WINDING fill, sparkle now real `sparkles.svg` |
+| Icon unification (dock + badges + calendar/clipboard/chat UI) | unverified | all Segoe UI glyphs replaced by `icons/` set; media morphs kept |
 | Metrics / perf budget (<50 ms open, ~30 ms batching) | not started | |
 
 ---
@@ -566,6 +566,32 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Icon rounds 2-4: badges + UI symbols (done in one pass, user-approved)
+- **Badges.** `BuildLevelIconGeometries` `kSvg[11]` Material paths -> staged
+  `icons/` set, same indices so no call-site changes: `speaker.wave.2.fill`,
+  `speaker.slash.fill`, `sun.max.fill`, `list.clipboard.fill`, `bell.fill`,
+  `keyboard`, `battery.25percent`, `clock-countdown-fill` (phosphor),
+  `cable.connector`, `bluetooth-fill` (phosphor), `moon.fill`.
+- **New symbol registry.** Renderer gains `Sym*` enum (13 names), `symGeom_[]`,
+  `BuildSymbolGeometries()` + `DrawSymbol(c, s, sym, brush)` - same 960-box
+  normalization and WINDING fill, paths extracted by `mkicons_ui.py`.
+- **Calendar nav.** `drawNavBtn` font glyphs (`ç6B/E76C/E710`) -> geometry
+  `chevron.left` / `chevron.right` / `plus`; the shared `iconFormat_`
+  alignment juggling in that path is gone.
+- **Clipboard card.** `drawBtn` glyphs -> `pin`/`pin.fill` (pinned state),
+  `star`/`star.fill` (favorite state), `ellipsis`; the link card's blue circle
+  now draws `link` geometry instead of `ç1B`.
+- **Chat.** `DrawChatIconButton` hand-drawn clock/plus -> `clock` /
+  `arrow.clockwise`; composer send arrow -> `arrow.up`; streaming stop square
+  -> `stop.fill` (circle disc unchanged).
+- **Media transport untouched**: play/pause/skip are hand-built morphing
+  geometry (better than static glyphs); their Segoe glyph branch was already
+  dead code and stays for now.
+- Not yet wired (no surface draws them): `trash`, `magnifyingglass`,
+  `arrow.down`, `arrow.counterclockwise`, `cup.and.saucer.fill`, `stop`
+  outline - staged in `icons/` for future features.
+- Compile-clean, zero new warnings; **unverified** until the user's visual pass.
 
 ### Icon round 1: dock glyphs swapped to the user's set
 - `BuildDockIconGeometries`: `kSvg[7]` Material paths -> `kSvg[8]` paths
