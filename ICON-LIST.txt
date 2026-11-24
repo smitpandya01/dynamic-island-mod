@@ -10,21 +10,20 @@ Clipboard tab ........... list.clipboard.fill   (my pick)
 Stats tab ............... cpu.fill               (my pick)
 Lyrics tab .............. quote.bubble + quote.bubble.fill   (my pick, both)
 Ask tab (AI) ............ sparkles  (TEMP - AiChat01Icon missing from set!)
-Timer tab ............... timer
+Timer tab ............... clock-countdown from phosphor icons
 
 === STATUS BADGES (small icons on alert cards) ===
 Volume on ............... speaker.wave.2.fill
 Volume muted ............ speaker.slash.fill
 Brightness .............. sun.max.fill
-Clipboard alert ......... clipboard
+Clipboard alert ......... list.clipboard.fill
 Notification ............ bell.fill
 Device connect .......... cable.connector
 Battery low ............. battery.25percent
 Charging ................ battery.100percent.bolt
 Do Not Disturb .......... moon.fill
 Keyboard (placeholder) .. keyboard
-Bluetooth ............... NOTHING IN SET - need decision
-                          (option: antenna.radiowaves.left.and.right)
+Bluetooth ............... from filled phosphor icons
 
 === CALENDAR BUTTONS ===
 Previous day ............ chevron.left
@@ -38,10 +37,10 @@ Favorite (off / on) ..... star / star.fill
 More menu ............... ellipsis
 
 === MEDIA PLAYER BUTTONS ===
-Previous track .......... backward.end.fill
+Previous track .......... backward.fill
 Play .................... play.fill
 Pause ................... pause.fill
-Next track .............. forward.end.fill
+Next track .............. forward.fill
 
 === CHAT UI ===
 Send button ............. arrow.up
@@ -65,7 +64,5 @@ chevron.up, chevron.down, arrow.left, arrow.up.forward, restart,
 stop, bell.badge.fill
 
 === OPEN QUESTIONS ===
-1. Ask tab: AiChat01Icon is NOT in the symbol set. Where is it from?
-   Until answered: sparkles is the placeholder.
-2. Bluetooth: not in the set. Pick: keep old Material path OR
-   antenna.radiowaves.left.and.right.
+1. Ask tab: use sparkal
+2. Bluetooth: keep old Material path
