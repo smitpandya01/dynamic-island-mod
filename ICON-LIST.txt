@@ -9,7 +9,7 @@ Calendar tab ............ calendar
 Clipboard tab ........... list.clipboard.fill   (my pick)
 Stats tab ............... cpu.fill               (my pick)
 Lyrics tab .............. quote.bubble + quote.bubble.fill   (my pick, both)
-Ask tab (AI) ............ sparkles  (TEMP - AiChat01Icon missing from set!)
+Ask tab (AI) ............ sparkle
 Timer tab ............... clock-countdown from phosphor icons
 
 === STATUS BADGES (small icons on alert cards) ===
@@ -63,6 +63,6 @@ bell.slash.fill, wifi, bolt, checkmark, checkmark.circle, pencil,
 chevron.up, chevron.down, arrow.left, arrow.up.forward, restart,
 stop, bell.badge.fill
 
-=== OPEN QUESTIONS ===
-1. Ask tab: use sparkal
-2. Bluetooth: not keep old Material path
+=== RESOLVED ===
+1. Ask tab: sparkle (no .fill exists; outline is the one)
+2. Bluetooth: phosphor bluetooth-fill

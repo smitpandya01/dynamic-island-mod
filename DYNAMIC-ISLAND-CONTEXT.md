@@ -567,6 +567,25 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 
 ## 14. Changelog (newest first)
 
+### Icon FAIL round: optical size, sparkle, calendar nav, dock hit boxes
+User visual pass found 5 issues; all fixed in one pass (`mkicons_norm.py`):
+1. **Dock hit boxes shifted right** (felt as "must move cursor right to click"):
+   `DockHitTest` still used `ids[6]`/`n < 6` while the painter used `ids[8]`
+   (7 tabs since the timer round). Hit slots were computed for a narrower row,
+   so every target sat right of its icon. Now `ids[8]`/`n < 8` - matches the
+   painter exactly (trap 2 applies to hit arrays too, not just draw arrays).
+2. **Optical size**: the extractor normalized each glyph's CANVAS to the 960
+   box, but ink inside the canvas varied 41-82% -> some icons looked small
+   (clipboard worst). All 32 glyphs re-normalized by **ink bounding box**:
+   ink max-dim = 800/960 (83%), ink re-centred. `mkicons_norm.py` post-processes
+   the converter output; future icon swaps must run it (or inherit its step).
+3. **Ask tab glyph**: user wants `sparkle.svg` (singular), not `sparkles.svg`.
+   Slot 6 re-extracted; the composer sparkle follows automatically.
+4. **Calendar nav redesigned**: container card removed (glyph is the button),
+   glyph box btn*0.46 -> btn*0.66; unused rect deleted (warning count back to 22).
+5. **Clipboard card buttons**: pin/star/menu glyph box btn*0.44 -> btn*0.60.
+Compile-clean, 0 new warnings; **unverified** until the user's next pass.
+
 ### Icon rounds 2-4: badges + UI symbols (done in one pass, user-approved)
 - **Badges.** `BuildLevelIconGeometries` `kSvg[11]` Material paths -> staged
   `icons/` set, same indices so no call-site changes: `speaker.wave.2.fill`,
