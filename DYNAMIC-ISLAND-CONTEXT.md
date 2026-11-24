@@ -77,7 +77,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **28,729 lines, 1,325,132 bytes,
+Snapshot at the last update: `DynamicIsland (1).cpp` = **28,913 lines, 1,333,149 bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors**.
 
 ---
@@ -91,6 +91,9 @@ Project folder: `D:/Study/5th sem/gtu/dynamic-island/` (everything below is insi
 | `DynamicIsland (1).cpp` | **The only file to edit.** LF endings. Live source. |
 | `DynamicIsland.cpp` | CRLF reference copy of the original port. Never edit, never compile it. |
 | `DYNAMIC-ISLAND-CONTEXT.md` | This file. |
+| `ICON-LIST.txt` | **Source of truth for every icon**: use -> symbol file name. User-edited. |
+| `icons/` | Staged icon SVGs (57 files) copied from the raw set, matching ICON-LIST.txt. Committed to git. |
+| `symbols/` | User's raw imported symbol library, 6,404 SVGs (SF Symbols-style names). **Gitignored** - never commit, never read at runtime; icons are baked into the .cpp. |
 | `.backup-*.cpp` | Legacy snapshots, kept frozen. New safety net is **git** (below), not backups. |
 | `C:\ProgramData\Windhawk\EditorWorkspace\mod.wh.cpp` | Windhawk's editor copy. **Never write here.** |
 
@@ -104,7 +107,7 @@ Project folder: `D:/Study/5th sem/gtu/dynamic-island/` (everything below is insi
   rewrites history.
 
 - Keep **LF**. Check bytes after every big edit (`CRLF` count must stay 0).
-- Take a `.backup-*.cpp` snapshot after each accepted feature.
+- Snapshots are git commits now; do not create `.backup-*.cpp` files.
 - The user builds and visually tests in Windhawk; this machine cannot run the mod.
 - Patch with a **written `.py` file**, never with a shell heredoc. Heredocs ate
   backslashes and once truncated the source to 5 bytes.
@@ -138,11 +141,11 @@ cd /tmp/whbuild && cp "D:/Study/5th sem/gtu/dynamic-island/DynamicIsland (1).cpp
 RenderThreadProc  (owns window, message pump, and almost all mutable UI state)
 ├── poll blocks (system / media / clipboard / brightness) — throttled by NowSeconds()
 ├── springs: widthSpring, heightSpring, nudgeSpring, volumeBarSpring
-├── ChatPump()                 line 13675   hotkey retry, request start, stream drain, actions
+├── ChatPump()                 line 13733   hotkey retry, request start, stream drain, actions
 ├── renderer.Render(...)                   all D2D drawing
 └── parking: ShowWindow(SW_HIDE) when settled + auto-hidden
 
-ChatWorkerLoop (std::thread)   line 13472   WinHTTP POST + SSE parse, publishes text
+ChatWorkerLoop (std::thread)   line 13529   WinHTTP POST + SSE parse, publishes text
 Lookup worker / lyrics worker / clipboard watcher / shell hook / hotkeys
 ```
 
@@ -151,15 +154,15 @@ Thread contract: the worker never touches UI state. It writes `g_chatStreamText`
 is `g_chatJob` + `g_chatJobPending` under `g_chatJobMutex` + `g_chatJobCv`. Staleness is
 decided **only** by `g_chatStreamId != job.id`.
 
-Render-loop order that matters (≈26,900–27,300):
+Render-loop order that matters (≈27,550–28,450):
 
 ```
-apply g_chatOpenRequest (1 = compact, 2 = tab)   line 27223
+apply g_chatOpenRequest (1 = compact, 2 = tab)   line 27784
 → isHidden / isHoverExpanded
 → sizing (primary.width / primary.height from ExpandedTabContentSize)
-→ auto-collapse check
-→ ChatPump()                                     line 26977
-→ renderer.Render(...)
+→ auto-collapse check                            line 27877
+→ ChatPump()                                     line 27538
+→ renderer.Render(...)                           line 28428
 → parking decision
 ```
 
@@ -204,7 +207,7 @@ hint 404 for the tab; `ChatMini` input 36, transcript bottom 161, hint 165.
 - Dock click targets: `DockHitTest` returns a tab id ≥ 0, `-1` for nothing, and
   `kDockTimerHit (-2)` for the timer chip (a control, not a destination).
 
-**Timer chip** (`DrawDockTimerChip` 18996, drawn from `DrawDock` 18911): the pill grows a
+**Timer chip** (`DrawDockTimerChip` 19205, drawn from `DrawDock` 19120): the pill grows a
 divider + 60×24 chip (r=8) while a session exists. Running = accent progress rule +
 bright text; paused = dimmed; finished = full rule + "Focus done"/"Break done".
 Clock glyph = `DrawDockIcon(..., 7, ...)` (index 7 is the timer badge geometry).
@@ -220,13 +223,37 @@ Invariants:
    repainted once a second by the loop's `timerChipShown` / `shownSecond` tick.
 3. Width eases over 220 ms (`dockTimerMix_`, `dockTimerMixAt_` are Renderer members).
 
-**Timer tab (id 7)** (`DrawTimerDashboard`, `TimerTabLayout`, `TimerTabHitTest`,
-`HandleTimerClick`, `TimerHoverHit`; pending state `g_timerTabMinutes` /
-`g_timerTabBreak`): presets 5/10/15/25/45/60, ±1-minute stepper (1–240), Focus/Break
-chips, Start/Pause/Resume accent pill + Reset ghost (only while a session exists).
-Rows are centred inside the clamped design box (`timerRect = chatRect`), geometry
-published as panel kind 7. Dock icon index 7 is the timer glyph; the sparkle is built
-AFTER the kSvg loop and overwrites slot 6, so the loop routes `kSvg[6]` to slot 7
+**Collapsed timer pill** (`DrawTimer` 24456, ring `DrawTimerRing` 24407, size at
+`ActivityForKind` 25795, width at `MeasureTimerPill` 15610): while a session exists
+`ChooseActivities` puts `IslandKind::Timer` ahead of Media, so the collapsed island is a
+148×48 live-activity pill — a 26 px elapsed ring on the left and the remaining `m:ss` in
+19 px semibold accent, right-aligned. No badge, no label, no icon. Paused dims ring and
+digits to 45 %; finished is a full ring + `Done` until `finishedExpiresAt`. Width is
+measured from the session **total** in widest-digit form (cached), so the pill never
+resizes between seconds; 148 px is the floor, Text size can widen it. `timerPillFormat_`
+is its own trailing-aligned NO_WRAP format — never reuse `textFormat_` here (trap 7).
+
+`IslandKind::Timer` has **no expanded-size branch** (only Idle/Media do), so the render
+loop promotes it to `IslandKind::Idle` when `pinned || isHoverExpanded` (28042). Without
+that promotion the running pill pins the island at 148×48 and the dock, Timer tab and
+Pause/Stop are unreachable. With `ExpandOnHover` off, a click on the pill selects tab 7
+before expanding (27105, `WM_LBUTTONDOWN` branch).
+
+**Timer tab (id 7)** (`DrawTimerDashboard` 19346, `TimerTabLayout` 2363,
+`TimerTabHitTest` 14006, `HandleTimerClick` 14085, `TimerHoverHit` 14133; pending state
+`g_timerTabMinutes` / `g_timerTabBreak`): 380×270. Header = title left, one 92×22 pill
+right that is the **Focus/Break switch at rest** and the live state (`Focus`, `Break`,
+`Paused`, `Done`) during a session. Hero = pending `m:ss` / remaining countdown in the
+shared 40 px display format. Below it a **tick ruler** (1–60 min, 5-min ticks, longer at
+15/30/45/60) flanked by 32 px round `−` / `+` buttons; idle the knob is the pending pick
+and clicking the track sets it, during a session the same knob reports elapsed progress.
+Three text presets `5m 10m 25m` sit under it (only the selected one is tinted). Bottom row
+is one full-width accent `Start` pill that **eases over 220 ms into Pause/Resume + Stop**
+(`timerActionMix_`, `paintAnimUntil_`); Stop is neutral, never red. Finished collapses the
+row back to a full-width accent `Clear`. Picker rows dim and stop hit-testing while a
+session exists. Rows are centred inside the clamped design box (`timerRect = chatRect`),
+geometry published as panel kind 7. Dock icon index 7 is the timer glyph; the sparkle is
+built AFTER the kSvg loop and overwrites slot 6, so the loop routes `kSvg[6]` to slot 7
 (`dockIconGeom_[8]`, clamp `tabId < 8`).
 
 ---
@@ -242,11 +269,11 @@ parked (SW_HIDE)= springs settled && (hidden || fullscreen) && !chatOpen
 
 - `g_chatOpen` (1764) is the chat's **own latch**. Open-ness must not ride on
   `g_clickExpanded`/`g_pinnedExpanded`: settings reloads, toasts and mouse-out clear those.
-- Every close path goes through `ChatCloseSurface()` (12518); every interaction refresh
-  goes through `ChatTouch()` (12530).
+- Every close path goes through `ChatCloseSurface()` (12261); every interaction refresh
+  goes through `ChatTouch()` (12262).
 - `g_chatOpenRequest` (1768) is the hotkey's only effect; the render loop applies it
-  before sizing (27223) so frame one is already the card, never a grown strip.
-- Auto-collapse (27318): chat up, not streaming, quiet for ~3 s (`g_chatQuietUntil`,
+  before sizing (27784) so frame one is already the card, never a grown strip.
+- Auto-collapse (27877): chat up, not streaming, quiet for ~3 s (`g_chatQuietUntil`,
   +4 s after an answer lands), pointer off the card → compact closes, full tab collapses
   to the pill with the conversation intact. A non-empty draft keeps the full tab open.
 
@@ -256,10 +283,10 @@ parked (SW_HIDE)= springs settled && (hidden || fullscreen) && !chatOpen
 
 | Primitive | Where | Contract |
 |---|---|---|
-| Card | `DrawCard` (16397) | flat fill, radius parameter, `raisedBrush_`/`raisedStrongBrush_`. **No strokes, no 1px borders, no shadows.** |
-| Header pill | `DrawChatHeaderPill` (19318), clipboard `Clear` | `textTertiary @ 0.16` fill, radius = h/2, label `textSecondary @ 0.85`, 20–22 px |
-| Input field | `DrawLookupField` (24341), `DrawChatField` (19362) | card r=12 + accent glyph @19 px + key chip r=6 + text at +38 px + 1.5 px accent caret |
-| Ghost pill | `DrawChatGhostPill` (19341) | `textTertiary @ 0.11` fill — secondary actions only |
+| Card | `DrawCard` (16594) | flat fill, radius parameter, `raisedBrush_`/`raisedStrongBrush_`. **No strokes, no 1px borders, no shadows.** |
+| Header pill | `DrawChatHeaderPill` (19790), clipboard `Clear` | `textTertiary @ 0.16` fill, radius = h/2, label `textSecondary @ 0.85`, 20–22 px |
+| Input field | `DrawLookupField` (24874), `DrawChatField` (19834) | card r=12 + accent glyph @19 px + key chip r=6 + text at +38 px + 1.5 px accent caret |
+| Ghost pill | `DrawChatGhostPill` (19813) | `textTertiary @ 0.11` fill — secondary actions only |
 
 House rules: multiply every alpha by `settingsOpacity_`; route every user string through
 `Loc()` (2514); separators are `textTertiary @ 0.22` 1 px lines, used sparingly; empty
@@ -297,30 +324,30 @@ Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
 
 | Function | Line | Job |
 |---|---|---|
-| `ChatOpenQuickPanel` | 12210 | hotkey entry: toggle / open compact card |
-| `StartQuickLookup` | 12245 | hotkey handler — chat branch runs *before* the manual-hide gate |
-| `ChatTabIsOpen` | 12488 | latch OR island flags |
-| `ChatMiniMode` / `ChatEnterMini` | 12502 / 12509 | compact surface flag / switch surface |
-| `ChatCloseSurface` / `ChatTouch` | 12518 / 12530 | single close path / "user is here" refresh |
-| `ChatMarkTurnsDirty` | 12534 | bump `rev` so bubble layouts rebuild |
-| `SaveChatHistoryToDisk` / `LoadChatHistoryFromDisk` | 12548 / 12569 | `panels\chats.txt` (`DIWCHAT 1`) |
-| `SaveChatLiveToDisk` / `LoadChatLiveFromDisk` | 12623 / 12640 | `panels\chat-live.txt` (`DIWLIVE 1`, incl. draft) |
-| `ChatEndpointIsLocal` | 12702 | Local/Cloud badge on the model pill |
-| `ChatCycleThinking` | 12728 | Off → Fast → Think → Deep |
-| `ChatStartNewSession` | 12746 | stop stream, archive nothing, reset turns |
-| `ChatInsertText` / `ChatTrimHistory` | 12793 / 12816 | paste (newlines folded) / whole-pair trim |
-| `ChatSubmit` / `ChatStopStreaming` | 12831 / 12869 | push turns + start / settle tail |
-| `HandleChatKeyDown` / `HandleChatChar` | 12888 / 13012 | typing, Enter, Esc (stops a stream first), Tab |
-| `ChatFieldRect` / `ChatChipSize` / `ChatSendRect` | 13024 / 13038 / 13050 | composer + circular send button geometry |
-| `HandleChatClick` / `HandleChatWheel` | 13090 / 13196 | every chat control; wheel scroll |
-| `ChatPump` | 13675 | hotkey retry, job build, stream drain, actions, toast |
-| `ChatWorkerLoop` | 13472 | POST + SSE, one retry on the configured model |
-| `ChatActionBrief` / `ChatStateDigest` | 13591 / 13618 | system-prompt tail (see §9) |
-| `ChatExtractActions` / `ChatRunAction` | 14070 / 14106 | marker strip / action execution |
-| `EnsureChatBubbles` | 19200 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
-| `DrawChatTranscript` | 19568 | bubbles, grouping, springs, typing matrix, scroll |
-| `DrawAiDashboardMini` / `DrawAiDashboard` | 19759 / 19916 | compact card / full tab |
-| `DrawChatHistoryList` | 19837 | history overlay (layered over the transcript) |
+| `ChatOpenQuickPanel` | 12264 | hotkey entry: toggle / open compact card |
+| `StartQuickLookup` | 12299 | hotkey handler — chat branch runs *before* the manual-hide gate |
+| `ChatTabIsOpen` | 12260 | latch OR island flags |
+| `ChatMiniMode` / `ChatEnterMini` | 12556 / 12565 | compact surface flag / switch surface |
+| `ChatCloseSurface` / `ChatTouch` | 12261 / 12262 | single close path / "user is here" refresh |
+| `ChatMarkTurnsDirty` | 12591 | bump `rev` so bubble layouts rebuild |
+| `SaveChatHistoryToDisk` / `LoadChatHistoryFromDisk` | 12605 / 12626 | `panels\chats.txt` (`DIWCHAT 1`) |
+| `SaveChatLiveToDisk` / `LoadChatLiveFromDisk` | 12573 / 12697 | `panels\chat-live.txt` (`DIWLIVE 1`, incl. draft) |
+| `ChatEndpointIsLocal` | 12759 | Local/Cloud badge on the model pill |
+| `ChatCycleThinking` | 12785 | Off → Fast → Think → Deep |
+| `ChatStartNewSession` | 12803 | stop stream, archive nothing, reset turns |
+| `ChatInsertText` / `ChatTrimHistory` | 12850 / 12873 | paste (newlines folded) / whole-pair trim |
+| `ChatSubmit` / `ChatStopStreaming` | 12888 / 12926 | push turns + start / settle tail |
+| `HandleChatKeyDown` / `HandleChatChar` | 12945 / 13069 | typing, Enter, Esc (stops a stream first), Tab |
+| `ChatFieldRect` / `ChatChipSize` / `ChatSendRect` | 13081 / 13095 / 13107 | composer + circular send button geometry |
+| `HandleChatClick` / `HandleChatWheel` | 13147 / 13253 | every chat control; wheel scroll |
+| `ChatPump` | 13733 | hotkey retry, job build, stream drain, actions, toast |
+| `ChatWorkerLoop` | 13529 | POST + SSE, one retry on the configured model |
+| `ChatActionBrief` / `ChatStateDigest` | 13649 / 13676 | system-prompt tail (see §9) |
+| `ChatExtractActions` / `ChatRunAction` | 13642 / 13644 | marker strip / action execution |
+| `EnsureChatBubbles` | 19672 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
+| `DrawChatTranscript` | 20040 | bubbles, grouping, springs, typing matrix, scroll |
+| `DrawAiDashboardMini` / `DrawAiDashboard` | 20231 / 20388 | compact card / full tab |
+| `DrawChatHistoryList` | 20309 | history overlay (layered over the transcript) |
 
 ### 8.3 Request pipeline
 
@@ -457,6 +484,11 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 15. **Dock icon slot 6 is the sparkle**, built after the kSvg loop; the loop routes
     `kSvg[6]` (timer) to slot 7. Adding a glyph means touching both the array size and
     the slot mapping, plus `DrawDockIcon`'s clamp.
+16. **`IslandKind::Timer` has no expanded sizing.** Only Idle and Media call
+    `ExpandedTabContentSize` and draw the dock. A timer that stays primary while a
+    session runs pins the island at 148×48: no tab, no dock, no Pause. The render loop
+    promotes Timer → Idle when `pinned || isHoverExpanded` (28042); anything that
+    reintroduces a path holding Timer primary while expanded re-creates the dead end.
 
 ---
 
@@ -484,7 +516,8 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
-| Timer tab (presets, stepper, focus/break, start/pause/reset) | unverified | new; `Modules.TimerTab` |
+| Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
+| Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270 |
 | Flicker fix (paint-time animations via `paintAnimUntil_`) | unverified | loop-side `needsRender`, per-second chip tick |
 | Hotkey mini-card collapse fixes (focus-held + open-age guards) | unverified | WA_INACTIVE + auto-collapse hardened |
 | Answer-ready toast, hotkey (Ctrl+Alt+Space), auto-collapse, persistence | done | confirmed in earlier builds |
@@ -512,15 +545,83 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 11. Works with Windows "Animation effects" off (no motion, nothing misplaced).
 12. Ctrl+Alt+Space from a cold desktop, with the island hidden, and while the search
     panel is open — all three must open the card.
-13. Open the Timer tab → preset/stepper/mode chips highlight, Start begins a session,
-    the dock chip appears and ticks once a second, Pause/Resume/Reset work, the big
-    countdown matches the chip, finished state shows "Focus done" + Clear.
+13. Open the Timer tab → 380×270 card: header Focus pill toggles to Break, hero shows the
+    pending `m:ss`, the ruler knob sits at 25 and clicking the track or `−`/`+` moves it,
+    the selected preset is the only tinted one. Start → the accent pill visibly narrows
+    into Pause + Stop over ~220 ms, the hero counts down, the knob tracks elapsed progress,
+    and the picker rows dim. Pause → `Resume` + dimmed knob; Stop → back to Start.
 14. With a timer running, CPU should stay near idle (per-second repaints, not a
     continuous render loop) and the island must not flicker.
+15. Start a timer (tab or assistant) → the island collapses to the 148×48 ring pill with
+    `m:ss`, no badge or label. Hover it → the island expands to a normal tab surface
+    with the dock (previously impossible while a session ran). Pause → ring and digits
+    dim to 45 %, Resume restores them. Let it finish → full accent ring + `Done`, then
+    the pill falls back to media/idle. Set Text size to max → the digits still fit.
+16. Turn ExpandOnHover off, start a timer, click the collapsed pill → it expands, and
+    the selected tab is Timer (dock `7` highlighted).
 
 ---
 
 ## 14. Changelog (newest first)
+
+### Icon set staged (no code changes yet)
+- User imported a 6,404-file SF Symbols-style set into `symbols/symbols/`
+  (per-icon SVGs, per-file viewBox, y-up flip, nonzero fill).
+- Curated **57 SVGs** into `icons/`, committed; `symbols/` gitignored.
+  The list lives in **`ICON-LIST.txt`** (use -> name, user-maintained).
+- User picks applied: clipboard tab `list.clipboard.fill`, stats `cpu.fill`,
+  lyrics `quote.bubble` + `quote.bubble.fill`, clipboard badge `list.clipboard.fill`,
+  media prev/next `backward.fill`/`forward.fill`.
+- Two icons come from **Phosphor** (256-box, different family): timer tab
+  `clock-countdown-fill.svg`, bluetooth `bluetooth-fill.svg` - fetched from
+  `unpkg.com/@phosphor-icons/core`, staged in `icons/`.
+- Resolved: bluetooth = phosphor fill (no Material fallback). Ask tab stays
+  `sparkles` unless the user drops an `AiChat01Icon` file into `icons/`.
+- Next step when this task runs: extraction script normalizes each staged SVG
+  to a common y-down box, emits a C++ string table; parser fill rule -> WINDING;
+  then port Segoe glyph call sites. Runtime never reads the SVG files.
+
+### Timer tab rebuilt (ruler, presets, morphing actions)
+- **Layout.** 380×312 → 380×270. The 6-chip preset row, ±1-minute stepper, Focus/Break
+  chip row, progress rule and Reset ghost are gone. New stack: header title + one
+  state/Focus-Break pill; 40 px hero; tick ruler (1–60 min, 5-min ticks, 15-min majors)
+  flanked by 32 px round −/+ buttons; three text presets `5m 10m 25m`; one 38 px action
+  row. `TimerTabLayout` 2363, `DrawTimerDashboard` 19346.
+- **One control, two jobs.** Idle the ruler picks minutes (click the track, ±, presets);
+  during a session it reports elapsed progress and the picker rows dim and stop
+  hit-testing (`TimerTabHitTest` 14006, `HandleTimerClick` 14085).
+- **Action morph.** `Start` (full-width accent) eases over 220 ms into `Pause`/`Resume`
+  (left half, accent) + `Stop` (right half, neutral) via `timerActionMix_` /
+  `timerActionMixAt_` and `paintAnimUntil_` (trap 14). Finished collapses the row back to
+  a full-width accent `Clear`. Labels crossfade in two halves; Stop is never red.
+- **Header pill.** Focus/Break selector at rest; live `Focus` / `Break` / `Paused` /
+  `Done` during a session, accent-tinted while running or done.
+- **Dead code removed.** `kRuleY`, `kStep*`, `kMode*`, `kPrimaryW`, `kSecondaryW`, both
+  6-preset arrays, the progress-rule drawing, the Reset action path and the old
+  "Focus done"/"Break done" tab strings.
+
+### Collapsed timer pill (live activity)
+- **Pill rewrite.** `DrawTimer` (24456) no longer draws the badge + `Focus 12:34` alert
+  line. It is now the Image-1 live-activity pill: a 26 px elapsed ring (`DrawTimerRing`
+  24407, track `textTertiary @ 0.20`, 2.5 px accent arc from 12 o'clock) and the
+  remaining `m:ss` in a dedicated 19 px semibold accent format. Size is 148×48
+  (`ActivityForKind` 25795). Paused dims ring + digits to 45 %; finished = full ring +
+  `Done` until `finishedExpiresAt`; Focus/Break is deliberately not shown (the tab owns
+  that).
+- **Measured width.** `MeasureTimerPill` (15610) measures the session **total** in
+  widest-digit form (`timerPillWidthCache_`), so the pill holds one width for the whole
+  session instead of resizing every second; 148 px floor, grows with Text size.
+  `timerPillFormat_` is trailing-aligned + NO_WRAP so shared `textFormat_` state never
+  leaks in (trap 7).
+- **Dead end removed.** Timer primary has no expanded-size branch and no dock, so while
+  a session ran the island was locked at 260×54 and Pause/Stop were unreachable. The
+  render loop now promotes `IslandKind::Timer` → `IslandKind::Idle` when
+  `pinned || isHoverExpanded` (28042), so hovering the pill expands to the normal tab
+  surface with the dock. With ExpandOnHover off, the expand click also selects tab 7
+  (27105).
+- **Dead code removed.** The old timer badge/label path and its `"Focus Complete"` /
+  `"Break Complete"` strings are gone. `MakeStatusBadge` / `DrawAlertIconInBadge` stay:
+  the other alert pills still use them.
 
 ### Bug round: actions dead, flicker, mini-card collapse + Timer tab
 - **Actions never ran**: `ui.requestId = 0` executed before the
@@ -535,9 +636,9 @@ through `Wh_SetIntValue` + `LoadSettings()`.
   HELD foreground ≥1.2 s (`g_chatFocusHeldAt`) and the card to be ≥1.5 s old;
   auto-collapse additionally waits for the size springs to settle and 1.5 s
   (`g_chatSurfaceOpenedAt`); the hotkey request branch stamps both.
-- **Timer tab (id 7)**: full widget per §5 — presets, stepper, mode chips,
-  start/pause/reset, per-second countdown, hand cursor, dock button with a real
-  timer glyph (the chip's glyph used to fall back to the home icon).
+- **Timer tab (id 7)**: widget later rebuilt with the ruler/preset/morphing-action
+  layout (see the newest entry); dock button carries the real timer glyph (the chip's
+  glyph used to fall back to the home icon).
 
 ### Actions + dock timer chip
 `[[act: …]]` marker protocol (`ChatExtractActions` / `ChatRunAction`), action vocabulary
