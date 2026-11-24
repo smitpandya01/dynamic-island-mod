@@ -1,0 +1,2 @@
+# keep every file byte-exact: LF stays LF, no conversion either way
+* -text
