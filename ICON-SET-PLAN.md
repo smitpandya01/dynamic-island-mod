@@ -30,10 +30,10 @@ All names below were **verified to exist** in `symbols/symbols/` on 2026-11-24.
 | 0 Home | `house.fill` | fill |
 | 1 Music | `music.note` | outline (no .fill exists) |
 | 2 Calendar | `calendar` | outline (no .fill exists) |
-| 3 Clipboard | `clipboard.fill` | fill |
-| 4 Stats | `chart.bar.fill` | fill |
-| 5 Lyrics (wheel only) | `music.note.list` | fill |
-| 6 Ask | `sparkles` | fill |
+| 3 Clipboard | `list.clipboard.fill` | fill (user pick) |
+| 4 Stats | `cpu.fill` | fill (user pick) |
+| 5 Lyrics (wheel only) | `quote.bubble` / `quote.bubble.fill` | both (user pick) |
+| 6 Ask | ⚠️ `AiChat01Icon` NOT in set — provisional `sparkles` | — |
 | 7 Timer | `timer` | outline (no .fill exists) |
 
 ### B. Status badges (11)
@@ -43,7 +43,7 @@ All names below were **verified to exist** in `symbols/symbols/` on 2026-11-24.
 | Volume on | `speaker.wave.2.fill` | fill |
 | Volume muted | `speaker.slash.fill` | fill |
 | Brightness | `sun.max.fill` | fill |
-| Clipboard alert | `clipboard.fill` | fill (shared with dock) |
+| Clipboard alert | `clipboard` | outline (`.fill` doesn't exist in set) |
 | Notification | `bell.fill` | fill |
 | Device connect | `cable.connector` | outline |
 | Bluetooth | ⚠️ **missing from set** — fallback: keep current Material path, or use `antenna.radiowaves.left.and.right` | — |
@@ -97,8 +97,9 @@ All names below were **verified to exist** in `symbols/symbols/` on 2026-11-24.
 
 ## Totals
 
-- **Unique paths to extract: ~34** (several shared across surfaces)
-- All verified present except **bluetooth** (1 gap — decide fallback)
+- **Staged in `icons/`: 56 SVGs** copied from the set with the user's A-section
+  replacements applied (2026-11-24). `symbols/` is gitignored; `icons/` is committed.
+- Open decisions: Ask icon (`AiChat01Icon` not in set — where from?), bluetooth gap.
 
 ## Implementation checklist (for when we execute)
 
