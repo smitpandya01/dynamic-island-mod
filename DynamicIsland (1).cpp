@@ -909,6 +909,7 @@ namespace ImmersiveLayout {
     constexpr float kSpringDamping = 26.0f;   // ~critically damped: no wobble on line change
 }
 std::atomic<bool> g_immersiveLyrics{false};   // lyrics view requested
+std::atomic<int> g_hoveredCalNav{-1};   // calendar nav hover: 1=prev 2=next 3=add, -1 none
 std::atomic<bool> g_hoveredLyricsBtn{false};
 std::atomic<float> g_immersiveMixPub{0.0f};   // eased 0..1 mix, published by DrawMedia for hit tests
 
@@ -1949,7 +1950,12 @@ struct SpringValue {
             totalDt -= dt;
         }
 
-        if (std::fabs(value - target) < 0.01f && std::fabs(velocity) < 0.01f) {
+        // 0.05, not 0.01: at unthrottled frame rates (dt at the 1 ms clamp
+        // floor) the per-frame value change rounds below one float ULP and
+        // the spring freezes at the equilibrium disp*=damping*|vel|/stiffness
+        // with |vel| ~ 0.024 -- outside a 0.01 threshold, so it churned
+        // needsRender forever (the chat-card flicker). 0.05 px is invisible.
+        if (std::fabs(value - target) < 0.05f && std::fabs(velocity) < 0.05f) {
             value = target;
             velocity = 0.0f;
         }
@@ -2006,6 +2012,7 @@ std::atomic<int> g_lyricsEffectiveOffsetBtMs{0};      // Bluetooth output: setti
 // VolumeNotifyClient) so the Bluetooth watcher, which comes earlier in the file, can set it.
 std::atomic<bool> g_volumeEndpointStale{true};
 std::atomic<bool> g_layoutDirty = true;
+
 std::atomic<bool> g_clickExpanded = false;
 std::atomic<int> g_pressedMediaButton = -1;
 std::atomic<int> g_hoveredMediaButton = -1;
@@ -2294,6 +2301,7 @@ int AiTabIndex(const Settings& settings) {
     int base = 3;
     if (settings.clipboard) ++base;
     if (settings.hardwareMonitorModule) ++base;
+    if (settings.timerTab) ++base;   // timer sits before Ask (ExpandedTabIdAt order)
     return base + ExpandedBaseOffset(settings);
 }
 int LyricsTabIndex(const Settings& settings) {
@@ -2726,9 +2734,9 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
     const float px = (static_cast<float>(clientX) - cx) / scale + cx - left;
     const float py = (static_cast<float>(clientY) - cy) / scale + cy - top;
 
-    int ids[6]; int n = 0;
+    int ids[8]; int n = 0;
     for (int t : DockLayout::kDockTabs) {
-        if (TabIndexOfId(settings, t) >= 0 && n < 6) ids[n++] = t;
+        if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
     }
     if (n <= 0) return -1;
     // The timer block eases in and out, so the hit geometry follows the same
@@ -4401,6 +4409,16 @@ using SetWindowCompositionAttribute_t = BOOL(WINAPI*)(HWND, CompositionAttribDat
 constexpr int kAccentDisabled = 0;
 constexpr int kAccentEnableBlurBehind = 3;
 constexpr int kAccentEnableAcrylicBlurBehind = 4;
+// Win11 22H2+ host backdrop. Unlike the legacy accent states this is not a
+// separate blur sample that DWM has to re-take whenever something above the
+// window re-composites; the material is drawn as part of the window's own
+// surface, so a present above it cannot desync it (which is exactly what read
+// as "flicker while typing, even when nothing in the backdrop moved").
+constexpr int kDwmwaSystemBackdropType = 38;
+constexpr int kDwmwaWindowCornerPreference = 33;
+constexpr int kDwmsbtNone = 1;
+constexpr int kDwmsbtTransientWindow = 3;  // acrylic
+constexpr int kDwmwcpDoNotRound = 1;       // we supply the silhouette via the region
 constexpr int kWcaAccentPolicy = 19;
 constexpr int kWcaTransitionsForcedisabled = 3;
 constexpr int kMaxPills = 2;  // split / combined layouts still use one silhouette each
@@ -4420,7 +4438,8 @@ struct Slot {
 Slot g_slots[kMaxPills];
 SetWindowCompositionAttribute_t g_setWca = nullptr;
 bool g_resolved = false;
-bool g_supported = false;  // API present and Windows 10 1803 or newer
+bool g_supported = false;     // API present and Windows 10 1803 or newer
+bool g_hostBackdrop = false;  // use DWMWA_SYSTEMBACKDROP_TYPE instead of the accent blur
 bool g_classRegistered = false;
 
 // Last Sync signature so idle presents that redraw content skip SetWindowPos work.
@@ -4471,6 +4490,9 @@ void Resolve() {
                             GetProcAddress(user32, "SetWindowCompositionAttribute"))
                       : nullptr;
     g_supported = g_setWca && WindowsBuildAtLeast(17134);  // acrylic: 1803+
+    // 22H2+ has the DWM host backdrop, which is stable under re-composition.
+    g_hostBackdrop = g_supported && WindowsBuildAtLeast(22621);
+    Wh_Log(L"Backdrop: host=%d legacy=%d", (int)g_hostBackdrop, (int)g_supported);
 }
 
 // False only on Windows too old for the accent; the island then keeps its solid fill.
@@ -4497,6 +4519,22 @@ void DisableTransitions(HWND hwnd) {
 void ApplyAccent(Slot& s, int state, DWORD color) {
     if (!s.hwnd || !g_setWca) return;
     if (s.accentState == state && s.accentColor == color) return;
+    if (g_hostBackdrop) {
+        const int type = kDwmsbtTransientWindow;
+        const HRESULT hr =
+            DwmSetWindowAttribute(s.hwnd, kDwmwaSystemBackdropType, &type, sizeof(type));
+        const int corner = kDwmwcpDoNotRound;
+        DwmSetWindowAttribute(s.hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
+        static bool loggedHost = false;
+        if (!loggedHost) {
+            loggedHost = true;
+            Wh_Log(L"Backdrop: host backdrop type=%d hr=0x%08x", type,
+                   static_cast<unsigned>(hr));
+        }
+        s.accentState = state;
+        s.accentColor = color;
+        return;
+    }
     AccentPolicy policy = {};
     policy.accentState = state;
     policy.accentFlags = 0x10;  // clip the accent to the window region
@@ -4514,6 +4552,13 @@ void ClearAccent(Slot& s) {
         return;
     }
     if (s.accentState == kAccentDisabled) return;
+    if (g_hostBackdrop) {
+        const int type = kDwmsbtNone;
+        DwmSetWindowAttribute(s.hwnd, kDwmwaSystemBackdropType, &type, sizeof(type));
+        s.accentState = kAccentDisabled;
+        s.accentColor = 0;
+        return;
+    }
     AccentPolicy policy = {};
     policy.accentState = kAccentDisabled;
     CompositionAttribData data = {kWcaAccentPolicy, &policy, sizeof(policy)};
@@ -4524,12 +4569,18 @@ void ClearAccent(Slot& s) {
 
 HWND CreateBackdropWindow(HWND owner) {
     HINSTANCE inst = GetModuleHandleW(nullptr);
+    Resolve();
     if (!g_classRegistered) {
         WNDCLASSEXW wc = {};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = WndProc;
         wc.hInstance = inst;
-        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));  // black = clear for accent
+        // Host backdrop: no brush at all, WM_ERASEBKGND already returns 1, so the
+        // DWM material shows through the client area. Legacy accent: black is the
+        // "clear" colour the accent blur replaces.
+        wc.hbrBackground = g_hostBackdrop
+                               ? nullptr
+                               : static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         wc.lpszClassName = kClassName;
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             return nullptr;
@@ -4608,8 +4659,14 @@ void EnsureBehind(HWND island) {
     HWND prev = island;
     for (Slot& s : g_slots) {
         if (s.hwnd && s.visible) {
-            SetWindowPos(s.hwnd, prev, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            // Only restack when the backdrop is actually out of place: an
+            // unconditional SetWindowPos makes DWM re-composite the accent blur,
+            // which flashes visibly when upkeep runs during render churn.
+            HWND between = GetWindow(prev, GW_HWNDNEXT);
+            if (between != s.hwnd && (!between || IsWindowVisible(between))) {
+                SetWindowPos(s.hwnd, prev, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
             prev = s.hwnd;
         }
     }
@@ -4685,8 +4742,14 @@ void Sync(HWND island, POINT origin, const D2D1_RECT_F* rects, const float* radi
                      g_lastSync.color == color && g_lastSync.state == state &&
                      g_lastSync.notch == notch;
     if (unchanged && count > 0 && g_slots[0].hwnd && g_slots[0].visible) {
-        // If another always-on-top window slipped between the island and its backdrop, restack.
-        if (GetWindow(island, GW_HWNDNEXT) != g_slots[0].hwnd) {
+        // If another always-on-top window slipped between the island and its
+        // backdrop, restack -- but only when that window is VISIBLE. An
+        // invisible interloper occludes nothing, and reacting to it with a
+        // SetWindowPos disturbs the band again (the invisible window floats
+        // back), producing a self-sustaining restack loop whose per-event DWM
+        // blur recomposite is visible as flicker.
+        HWND between = GetWindow(island, GW_HWNDNEXT);
+        if (between != g_slots[0].hwnd && between && IsWindowVisible(between)) {
             unchanged = false;
         }
     }
@@ -4701,8 +4764,11 @@ void Sync(HWND island, POINT origin, const D2D1_RECT_F* rects, const float* radi
             }
             if (g_lastSync.x[i] != geom[i].x || g_lastSync.y[i] != geom[i].y ||
                 g_lastSync.w[i] != geom[i].w || g_lastSync.h[i] != geom[i].h ||
-                g_lastSync.radius[i] != geom[i].radius || g_lastSync.lift[i] != geom[i].lift ||
-                !g_slots[i].visible || g_slots[i].topMost != wantTopMost) {
+                g_lastSync.radius[i] != geom[i].radius || g_lastSync.lift[i] != geom[i].lift) {
+                unchanged = false;
+                break;
+            }
+            if (!g_slots[i].visible || g_slots[i].topMost != wantTopMost) {
                 unchanged = false;
                 break;
             }
@@ -4973,20 +5039,26 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     return s;
 }
 
+void EnsureTopmost(HWND hwnd, const RECT* pillScreenRect);
+
 // z-order / owner / backdrop-region upkeep only. Position and size are NOT touched
 // here: UpdateLayeredWindow sets them together with the new pixels, so the window
 // never moves or resizes in a separate step from its content.
 void ApplyOverlayZOrder(HWND hwnd, int width, int height) {
-    HWND zOrder = g_settings.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
-
-    // Yield to the screen-clip overlay.
-    const bool yieldToClipUi = Backdrop::ClipUiActiveCached();
-    SetWindowPos(hwnd, yieldToClipUi ? nullptr : zOrder, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
-                     (yieldToClipUi ? SWP_NOZORDER : SWP_SHOWWINDOW));
-    if (!yieldToClipUi) {
-        DwmBackdrop::EnsureBehind(hwnd);
+    (void)width;
+    (void)height;
+    if (Backdrop::ClipUiActiveCached()) {
+        return;  // yield to the screen-clip overlay
     }
+    // NEVER blanket-SetWindowPos the island here. Tested with GetWindow(GW_HWNDPREV)
+    // alone, "displaced" is true nearly always (some topmost window is always above
+    // us), so this ran 4x/sec during streaming and every call re-sorted the topmost
+    // band, making DWM re-composite the accent blur behind the island -- a flash.
+    // SWP_SHOWWINDOW was worse: on a layered window it is itself a recomposite
+    // trigger. EnsureTopmost does the real test (a visible, non-shell, overlapping
+    // topmost window actually covering us) and touches z-order only then.
+    EnsureTopmost(hwnd, nullptr);
+    DwmBackdrop::EnsureBehind(hwnd);
 }
 
 // Windows' own shell surfaces are all WS_EX_TOPMOST, and they are *supposed* to
@@ -13058,10 +13130,6 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
             ui.selectAll = !ui.draft.empty();
             moved = true;
             break;
-        case 'V':
-            if (!ctrl) return false;
-            ChatInsertText(ReadClipboardText(hwnd, 4000));
-            return true;
         default:
             return false;
     }
@@ -15316,10 +15384,12 @@ class Renderer {
         const bool sizeChanged = pixelWidth != bitmapWidth_ || pixelHeight != bitmapHeight_;
         const bool moved = stage.origin.x != lastOrigin_.x || stage.origin.y != lastOrigin_.y;
 
-        // Full repaint when anything about the window itself changed, plus once a
-        // second as a safety net (sleep/resume, display changes).
+        // Full repaint when anything about the window itself changed. There used
+        // to be a once-a-second safety net here; every one of those full-stage
+        // presents re-composited the blur behind the island and read as a pulse,
+        // so real invalidation (size/move/alpha/settings) has to be enough.
         const bool fullPaint = !kUseDirtyRect || !stageValid_ || sizeChanged || moved ||
-                               alpha != lastAlpha_ || (now - lastFullPaint_) > 1.0;
+                               alpha != lastAlpha_;
 
         if (sizeChanged) {
             if (!CreateBackingBitmap(pixelWidth, pixelHeight)) {
@@ -15333,9 +15403,11 @@ class Renderer {
                 upkeepPending_ = false;
                 lastUpkeepAt_ = now;
                 ApplyOverlayZOrder(hwnd_, pixelWidth, pixelHeight);
-            } else {
-                g_layoutDirty = true;  // retry once the throttle expires
             }
+            // No retry pump: forcing g_layoutDirty here re-armed upkeepPending_
+            // on the very next frame, so once armed the loop presented frames
+            // forever (waste ULW presents over the blur = flicker). upkeep
+            // simply runs on the next frame that happens for a real reason.
         }
 
         // Region that can contain pixels this frame: the pill plus its shadow and
@@ -15438,7 +15510,16 @@ class Renderer {
         info.pptSrc = &src;
         info.pblend = &blend;
         info.dwFlags = ULW_ALPHA;
-        info.prcDirty = fullPaint ? nullptr : &dirty;  // only this rect is re-composited
+        // A dirty-rect present only re-composites that one rectangle. With an
+        // accent blur window sitting behind the island, DWM has to rebuild the
+        // blur for just that patch, which reads as a small flash of background
+        // at the present rate (typing, caret blink, hover -- anything that
+        // dirties a few hundred px). So while a material is active every present
+        // is a full-stage present: the card is small and presents are throttled,
+        // the saved pixels are worth far less than the artifact.
+        const bool fullPresent =
+            fullPaint || settings.backdropMaterial != BackdropMaterial::None;
+        info.prcDirty = fullPresent ? nullptr : &dirty;  // only this rect is re-composited
 
         const bool presented = UpdateLayeredWindowIndirect(hwnd_, &info) != FALSE;
         if (presented) {
@@ -15453,10 +15534,35 @@ class Renderer {
         }
 
         if (presented) {
-            DwmBackdrop::Sync(hwnd_, stage.origin, pillRects_, pillRadii_, pillCount_,
-                              settings.notchStyle, settings.backdropMaterial, pillBgColor_,
-                              settings.backdropTint *
-                                  (1.0f - 0.35f * Clamp(settings.backdropBlurStrength, 0.0f, 1.0f)));
+            // The backdrop must never chase the springs. Every SetWindowPos /
+            // SetWindowRgn on an accent window makes DWM rebuild the blur surface,
+            // and doing that once per animation frame reads as a strobe (measured:
+            // 100+ reprimes per second while a card grows or collapses). So while
+            // the card geometry is still moving the blur is switched off and the
+            // island's own translucent fill carries the card; it is placed once the
+            // geometry has been unchanged for a moment. The paint horizon keeps a
+            // frame coming so the blur actually comes back after the card settles.
+            static float s_bdW = -1.0f, s_bdH = -1.0f, s_bdNudge = -1.0f;
+            static int s_bdCount = -1;
+            static double s_bdMovedAt = -1.0;
+            if (s_bdMovedAt < 0.0 || std::fabs(width - s_bdW) > 0.01f ||
+                std::fabs(height - s_bdH) > 0.01f || std::fabs(nudge - s_bdNudge) > 0.01f ||
+                pillCount_ != s_bdCount) {
+                s_bdW = width;
+                s_bdH = height;
+                s_bdNudge = nudge;
+                s_bdCount = pillCount_;
+                s_bdMovedAt = now;
+            }
+            if (now - s_bdMovedAt > 0.08) {
+                DwmBackdrop::Sync(hwnd_, stage.origin, pillRects_, pillRadii_, pillCount_,
+                                  settings.notchStyle, settings.backdropMaterial, pillBgColor_,
+                                  settings.backdropTint *
+                                      (1.0f - 0.35f * Clamp(settings.backdropBlurStrength, 0.0f, 1.0f)));
+            } else {
+                DwmBackdrop::HideAll();
+                paintAnimUntil_ = std::max(paintAnimUntil_, now + 0.15);
+            }
         }
         return presented;
     }
@@ -17123,22 +17229,20 @@ class Renderer {
             }
         }
 
-        auto drawNavBtn = [&](float x, const wchar_t* glyph) {
-            const D2D1_RECT_F b = D2D1::RectF(x, btnY, x + btn, btnY + btn);
-            DrawCard(b, 7.0f * scale);
-            if (iconFormat_) {
-                iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                ID2D1SolidColorBrush* gb = AcquireBrush(WithAlpha(material_.textSecondary, 0.9f * settingsOpacity_));
-                target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(), b, gb,
-                                   D2D1_DRAW_TEXT_OPTIONS_NONE);
-                iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        auto drawNavBtn = [&](float x, int sym, int action) {
+            // No container card: the glyph is the button (user request).
+            // 75% white at rest, 100% white under the cursor.
+            const bool hov =
+                (g_hoveredCalNav.load(std::memory_order_relaxed) == action);
+            if (ID2D1SolidColorBrush* gb =
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                           (hov ? 1.0f : 0.75f) * settingsOpacity_))) {
+                DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.66f, sym, gb);
             }
         };
-        drawNavBtn(prevX, L"\xE76B");  // chevron left
-        drawNavBtn(nextX, L"\xE76C");  // chevron right
-        drawNavBtn(addX, L"\xE710");   // add (+)
+        drawNavBtn(prevX, SymChevronLeft, 1);
+        drawNavBtn(nextX, SymChevronRight, 2);
+        drawNavBtn(addX, SymPlus, 3);
 
         // ── "Today" pill, left of the month-grid header ───────────────────
         // Before this the only way back to the real date was clicking a chevron
@@ -18849,36 +18953,36 @@ class Renderer {
             dotBrush);
     }
 
-    // Builds the six Material Design dock icons once, from SVG path data, into
-    // cached geometries in 0..24 viewBox space (nonzero winding, like the web).
+    // Builds the eight dock icons once, from the staged icons/ set (see
+    // ICON-LIST.txt), into cached geometries in the 960-box space (y-down).
     void BuildDockIconGeometries() {
-        // Material Symbols, Rounded style (weight 400), viewBox "0 -960 960 960".
-        static const char* const kSvg[7] = {
+        // Path data pre-normalized to this box by mkicons_dock.py.
+        static const char* const kSvg[8] = {
             // home
-            "M220-180h150v-220q0-12.75 8.63-21.38Q387.25-430 400-430h160q12.75 0 21.38 8.62Q590-412.75 590-400v220h150v-390L480-765 220-570v390Zm-60 0v-390q0-14.25 6.38-27 6.37-12.75 17.62-21l260-195q15.68-12 35.84-12Q500-825 516-813l260 195q11.25 8.25 17.63 21 6.37 12.75 6.37 27v390q0 24.75-17.62 42.37Q764.75-120 740-120H560q-12.75 0-21.37-8.63Q530-137.25 530-150v-220H430v220q0 12.75-8.62 21.37Q412.75-120 400-120H220q-24.75 0-42.37-17.63Q160-155.25 160-180Zm320-293Z",
+            "M 387.06 -171.21L 572.94 -171.21L 572.94 -376.19Q 572.94 -387.32 566.31 -393.95Q 559.68 -400.58 548.55 -400.58L 411.71 -400.58Q 400.58 -400.58 393.82 -393.95Q 387.06 -387.32 387.06 -376.19ZM 181.29 -195.87L 181.29 -481.72L 458.92 -714.27Q 468.73 -722.76 479.6 -722.89Q 490.47 -723.02 500.82 -714.27L 778.71 -481.19L 778.71 -195.87Q 778.71 -161.93 759.49 -143.11Q 740.27 -124.27 706.05 -124.27L 253.95 -124.27Q 219.73 -124.27 200.51 -143.11Q 181.29 -161.93 181.29 -195.87ZM 105.19 -482.25Q 93.26 -482.25 86.63 -489.41Q 80 -496.57 80 -505.32Q 80 -510.63 82.25 -515.66Q 84.51 -520.7 89.54 -524.95L 441.68 -820.35Q 459.71 -835.73 479.87 -835.73Q 500.29 -835.73 518.32 -820.35L 870.46 -524.95Q 875.49 -520.7 877.75 -515.66Q 880 -510.63 880 -505.32Q 880 -496.57 873.37 -489.41Q 866.74 -482.25 854.81 -482.25Q 848.71 -482.25 843.8 -485.04Q 838.9 -487.82 834.39 -491.53L 492.86 -778.18Q 486.76 -783.22 479.87 -783.22Q 473.24 -783.22 467.14 -778.18L 125.61 -491.53Q 121.1 -487.82 116.2 -485.04Q 111.29 -482.25 105.19 -482.25ZM 706.05 -648.25L 706.05 -733.37Q 706.05 -743.18 712.29 -749.15Q 718.52 -755.11 728.33 -755.11L 762 -755.11Q 772.09 -755.11 778.05 -749.15Q 784.01 -743.18 784.01 -733.37L 784.01 -582.49Z",
             // music_note
-            "M286.5-163.5Q243-207 243-270t43.5-106.5Q330-420 393-420q28 0 50.5 8t39.5 22v-420q0-13 8.5-21.5T513-840h174q13 0 21.5 8.5T717-810v75q0 13-8.5 21.5T687-705H543v435q0 63-43.5 106.5T393-120q-63 0-106.5-43.5Z",
-            // calendar_month
-            "M180-80q-24 0-42-18t-18-42v-620q0-24 18-42t42-18h65v-28q0-13.6 9-22.8 9-9.2 23.02-9.2t23.5 9.2Q310-861.6 310-848v28h340v-28q0-13.6 9-22.8 9-9.2 23.02-9.2t23.5 9.2Q715-861.6 715-848v28h65q24 0 42 18t18 42v620q0 24-18 42t-42 18H180Zm0-60h600v-430H180v430Zm0-490h600v-130H180v130Zm0 0v-130 130Zm300 230q-17 0-28.5-11.5T440-440q0-17 11.5-28.5T480-480q17 0 28.5 11.5T520-440q0 17-11.5 28.5T480-400Zm-188.5-11.5Q280-423 280-440t11.5-28.5Q303-480 320-480t28.5 11.5Q360-457 360-440t-11.5 28.5Q337-400 320-400t-28.5-11.5ZM640-400q-17 0-28.5-11.5T600-440q0-17 11.5-28.5T640-480q17 0 28.5 11.5T680-440q0 17-11.5 28.5T640-400ZM480-240q-17 0-28.5-11.5T440-280q0-17 11.5-28.5T480-320q17 0 28.5 11.5T520-280q0 17-11.5 28.5T480-240Zm-188.5-11.5Q280-263 280-280t11.5-28.5Q303-320 320-320t28.5 11.5Q360-297 360-280t-11.5 28.5Q337-240 320-240t-28.5-11.5ZM640-240q-17 0-28.5-11.5T600-280q0-17 11.5-28.5T640-320q17 0 28.5 11.5T680-280q0 17-11.5 28.5T640-240Z",
-            // content_paste (clipboard)
-            "M180-120q-26 0-43-17t-17-43v-600q0-26 17-43t43-17h202q7-35 34.5-57.5T480-920q36 0 63.5 22.5T578-840h202q26 0 43 17t17 43v600q0 26-17 43t-43 17H180Zm0-60h600v-600h-60v60q0 12.75-8.62 21.37Q702.75-690 690-690H270q-12.75 0-21.37-8.63Q240-707.25 240-720v-60h-60v600Zm328.5-611.5Q520-803 520-820t-11.5-28.5Q497-860 480-860t-28.5 11.5Q440-837 440-820t11.5 28.5Q463-780 480-780t28.5-11.5Z",
-            // bar_chart (stats)
-            "M690-160q-12.75 0-21.37-8.63Q660-177.25 660-190v-220q0-12.75 8.63-21.38Q677.25-440 690-440h80q12.75 0 21.38 8.62Q800-422.75 800-410v220q0 12.75-8.62 21.37Q782.75-160 770-160h-80Zm-250 0q-12.75 0-21.37-8.63Q410-177.25 410-190v-580q0-12.75 8.63-21.38Q427.25-800 440-800h80q12.75 0 21.38 8.62Q550-782.75 550-770v580q0 12.75-8.62 21.37Q532.75-160 520-160h-80Zm-250 0q-12.75 0-21.37-8.63Q160-177.25 160-190v-380q0-12.75 8.63-21.38Q177.25-600 190-600h80q12.75 0 21.38 8.62Q300-582.75 300-570v380q0 12.75-8.62 21.37Q282.75-160 270-160h-80Z",
-            // fallback: filled circle for any other tab id
-            "M480-120q-75 0-127.5-52.5T300-300q0-75 52.5-127.5T480-480q75 0 127.5 52.5T660-300q0 75-52.5 127.5T480-120Z",
-            // timer (tab 7; also the dock chip's glyph)
-            "M390-860q-13 0-21.5-8.5T360-890q0-13 8.5-21.5T390-920h180q13 0 21.5 8.5T600-890q0 13-8.5 21.5T570-860H390Zm111.5 438.5Q510-430 510-443v-170q0-13-8.5-21.5T480-643q-13 0-21.5 8.5T450-613v170q0 13 8.5 21.5T480-413q13 0 21.5-8.5Zm-161 312Q275-138 226-187t-77.5-114.5Q120-367 120-441t28.5-139.5Q177-646 226-695t114.5-77.5Q406-801 480-801q67 0 126 22.5T711-716l30-30q9-9 21-9t21 9q9 9 9 21t-9 21l-30 30q36 40 61.5 97T840-441q0 74-28.5 139.5T734-187q-49 49-114.5 77.5T480-81q-74 0-139.5-28.5Zm352-119Q780-316 780-441t-87.5-212.5Q605-741 480-741t-212.5 87.5Q180-566 180-441t87.5 212.5Q355-141 480-141t212.5-87.5ZM480-440Z",
+            "M 720.06 -699.13Q 720.06 -689.45 714.59 -682.89Q 709.13 -676.33 699.75 -674.15L 521.39 -635.1Q 506.08 -631.66 501.09 -625.57Q 496.09 -619.47 496.09 -602.61L 496.09 -237.75Q 496.09 -194.64 482.03 -164.5Q 467.97 -134.35 445.64 -115.77Q 423.3 -97.18 398.31 -88.6Q 373.32 -80 351.46 -80Q 318.66 -80 293.52 -92.96Q 268.37 -105.92 254.15 -128.89Q 239.94 -151.85 239.94 -181.84Q 239.94 -226.82 268.37 -256.18Q 296.79 -285.55 356.14 -297.72L 420.19 -311.16Q 433.93 -313.97 441.11 -324.12Q 448.3 -334.28 447.05 -349.9L 446.11 -794.09Q 446.11 -825.33 482.65 -833.14L 684.44 -877.19Q 699.13 -880 709.59 -871.56Q 720.06 -863.13 720.06 -848.14Z",
+            // calendar
+            "M 201.47 -113.1Q 141.2 -113.1 110.6 -143.23Q 80 -173.36 80 -233.32L 80 -726.68Q 80 -786.64 110.6 -816.77Q 141.2 -846.9 201.47 -846.9L 758.22 -846.9Q 818.8 -846.9 849.4 -816.61Q 880 -786.32 880 -726.68L 880 -233.32Q 880 -173.68 849.4 -143.39Q 818.8 -113.1 758.22 -113.1ZM 197.1 -168.37L 762.28 -168.37Q 791.94 -168.37 808.18 -184.14Q 824.42 -199.91 824.42 -230.83L 824.42 -603.34Q 824.42 -634.25 808.18 -650.02Q 791.94 -665.79 762.28 -665.79L 197.1 -665.79Q 167.12 -665.79 151.19 -650.02Q 135.28 -634.25 135.28 -603.34L 135.28 -230.83Q 135.28 -199.91 151.19 -184.14Q 167.12 -168.37 197.1 -168.37ZM 400.38 -522.15Q 390.38 -522.15 386.79 -525.58Q 383.2 -529.02 383.2 -538.7L 383.2 -562.43Q 383.2 -572.11 386.79 -575.55Q 390.38 -578.98 400.38 -578.98L 424.11 -578.98Q 434.1 -578.98 437.69 -575.55Q 441.28 -572.11 441.28 -562.43L 441.28 -538.7Q 441.28 -529.02 437.69 -525.58Q 434.1 -522.15 424.11 -522.15ZM 535.89 -522.15Q 526.21 -522.15 522.63 -525.58Q 519.03 -529.02 519.03 -538.7L 519.03 -562.43Q 519.03 -572.11 522.63 -575.55Q 526.21 -578.98 535.89 -578.98L 559.62 -578.98Q 569.62 -578.98 573.21 -575.55Q 576.8 -572.11 576.8 -562.43L 576.8 -538.7Q 576.8 -529.02 573.21 -525.58Q 569.62 -522.15 559.62 -522.15ZM 671.72 -522.15Q 661.74 -522.15 658.14 -525.58Q 654.55 -529.02 654.55 -538.7L 654.55 -562.43Q 654.55 -572.11 658.14 -575.55Q 661.74 -578.98 671.72 -578.98L 695.45 -578.98Q 705.14 -578.98 708.73 -575.55Q 712.31 -572.11 712.31 -562.43L 712.31 -538.7Q 712.31 -529.02 708.73 -525.58Q 705.14 -522.15 695.45 -522.15ZM 264.85 -388.51Q 254.86 -388.51 251.27 -391.95Q 247.69 -395.38 247.69 -405.06L 247.69 -428.8Q 247.69 -438.78 251.27 -442.06Q 254.86 -445.34 264.85 -445.34L 288.58 -445.34Q 298.26 -445.34 301.86 -442.06Q 305.45 -438.78 305.45 -428.8L 305.45 -405.06Q 305.45 -395.38 301.86 -391.95Q 298.26 -388.51 288.58 -388.51ZM 400.38 -388.51Q 390.38 -388.51 386.79 -391.95Q 383.2 -395.38 383.2 -405.06L 383.2 -428.8Q 383.2 -438.78 386.79 -442.06Q 390.38 -445.34 400.38 -445.34L 424.11 -445.34Q 434.1 -445.34 437.69 -442.06Q 441.28 -438.78 441.28 -428.8L 441.28 -405.06Q 441.28 -395.38 437.69 -391.95Q 434.1 -388.51 424.11 -388.51ZM 535.89 -388.51Q 526.21 -388.51 522.63 -391.95Q 519.03 -395.38 519.03 -405.06L 519.03 -428.8Q 519.03 -438.78 522.63 -442.06Q 526.21 -445.34 535.89 -445.34L 559.62 -445.34Q 569.62 -445.34 573.21 -442.06Q 576.8 -438.78 576.8 -428.8L 576.8 -405.06Q 576.8 -395.38 573.21 -391.95Q 569.62 -388.51 559.62 -388.51ZM 671.72 -388.51Q 661.74 -388.51 658.14 -391.95Q 654.55 -395.38 654.55 -405.06L 654.55 -428.8Q 654.55 -438.78 658.14 -442.06Q 661.74 -445.34 671.72 -445.34L 695.45 -445.34Q 705.14 -445.34 708.73 -442.06Q 712.31 -438.78 712.31 -428.8L 712.31 -405.06Q 712.31 -395.38 708.73 -391.95Q 705.14 -388.51 695.45 -388.51ZM 264.85 -255.18Q 254.86 -255.18 251.27 -258.46Q 247.69 -261.74 247.69 -271.72L 247.69 -295.15Q 247.69 -305.14 251.27 -308.57Q 254.86 -312.01 264.85 -312.01L 288.58 -312.01Q 298.26 -312.01 301.86 -308.57Q 305.45 -305.14 305.45 -295.15L 305.45 -271.72Q 305.45 -261.74 301.86 -258.46Q 298.26 -255.18 288.58 -255.18ZM 400.38 -255.18Q 390.38 -255.18 386.79 -258.46Q 383.2 -261.74 383.2 -271.72L 383.2 -295.15Q 383.2 -305.14 386.79 -308.57Q 390.38 -312.01 400.38 -312.01L 424.11 -312.01Q 434.1 -312.01 437.69 -308.57Q 441.28 -305.14 441.28 -295.15L 441.28 -271.72Q 441.28 -261.74 437.69 -258.46Q 434.1 -255.18 424.11 -255.18ZM 535.89 -255.18Q 526.21 -255.18 522.63 -258.46Q 519.03 -261.74 519.03 -271.72L 519.03 -295.15Q 519.03 -305.14 522.63 -308.57Q 526.21 -312.01 535.89 -312.01L 559.62 -312.01Q 569.62 -312.01 573.21 -308.57Q 576.8 -305.14 576.8 -295.15L 576.8 -271.72Q 576.8 -261.74 573.21 -258.46Q 569.62 -255.18 559.62 -255.18Z",
+            // clipboard
+            "M 326.73 -515.12L 633.27 -515.12Q 641.01 -515.12 646.56 -520.67Q 652.11 -526.22 652.11 -533.72Q 652.11 -541.72 646.56 -547.27Q 641.01 -552.82 633.27 -552.82L 326.73 -552.82Q 318.99 -552.82 313.44 -547.27Q 307.89 -541.72 307.89 -533.72Q 307.89 -526.22 313.44 -520.67Q 318.99 -515.12 326.73 -515.12ZM 326.73 -392.97L 633.27 -392.97Q 641.26 -392.97 646.68 -398.4Q 652.11 -403.82 652.11 -411.56Q 652.11 -419.32 646.68 -424.73Q 641.26 -430.16 633.27 -430.16L 326.73 -430.16Q 318.99 -430.16 313.44 -424.73Q 307.89 -419.32 307.89 -411.56Q 307.89 -403.82 313.44 -398.4Q 318.99 -392.97 326.73 -392.97ZM 326.73 -263.6L 485.81 -263.6Q 493.3 -263.6 498.85 -269.28Q 504.4 -274.97 504.4 -282.45Q 504.4 -290.2 498.98 -295.62Q 493.55 -301.04 485.81 -301.04L 326.73 -301.04Q 318.99 -301.04 313.44 -295.62Q 307.89 -290.2 307.89 -282.45Q 307.89 -274.97 313.44 -269.28Q 318.99 -263.6 326.73 -263.6ZM 302.21 -80Q 252.63 -80 227.71 -105.18Q 202.78 -130.35 202.78 -180.46L 202.78 -691.24Q 202.78 -741.33 227.44 -766.64Q 252.11 -791.94 299.63 -791.94L 313.06 -791.94Q 313.06 -790.91 313.06 -789.75Q 313.06 -788.58 313.06 -787.55L 313.06 -749.86Q 313.06 -720.93 331 -702.33Q 348.95 -683.74 377.87 -683.74L 582.13 -683.74Q 611.05 -683.74 629 -702.33Q 646.94 -720.93 646.94 -749.86L 646.94 -787.55Q 646.94 -788.58 646.94 -789.75Q 646.94 -790.91 646.94 -791.94L 660.37 -791.94Q 707.89 -791.94 732.56 -766.64Q 757.22 -741.33 757.22 -691.24L 757.22 -180.46Q 757.22 -130.35 732.29 -105.18Q 707.37 -80 657.79 -80ZM 377.87 -719.9Q 364.18 -719.9 356.43 -727.78Q 348.69 -735.65 348.69 -749.86L 348.69 -784.46Q 348.69 -798.4 356.43 -806.4Q 364.18 -814.41 377.87 -814.41L 411.18 -814.41Q 412.21 -832.49 421.64 -847.33Q 431.06 -862.18 446.3 -871.09Q 461.53 -880 480.12 -880Q 498.47 -880 513.7 -871.09Q 528.94 -862.18 538.36 -847.33Q 547.79 -832.49 548.82 -814.41L 582.13 -814.41Q 595.82 -814.41 603.57 -806.4Q 611.31 -798.4 611.31 -784.46L 611.31 -749.86Q 611.31 -735.65 603.57 -727.78Q 595.82 -719.9 582.13 -719.9ZM 480.12 -782.91Q 492.26 -782.91 500.91 -791.68Q 509.56 -800.47 509.56 -812.35Q 509.56 -824.73 500.91 -833.38Q 492.26 -842.03 480.12 -842.03Q 467.74 -842.03 459.09 -833.38Q 450.44 -824.73 450.44 -812.35Q 450.44 -800.47 459.09 -791.68Q 467.74 -782.91 480.12 -782.91Z",
+            // stats
+            "M 80 -343.2Q 80 -355.8 87.72 -363.53Q 95.45 -371.25 108.06 -371.25L 151.87 -371.25L 151.87 -452.58L 108.06 -452.58Q 95.45 -452.58 87.72 -460.3Q 80 -468.03 80 -480.31Q 80 -492.93 87.72 -500.64Q 95.45 -508.37 108.06 -508.37L 151.87 -508.37L 151.87 -589.69L 108.06 -589.69Q 95.45 -589.69 87.72 -597.42Q 80 -605.14 80 -617.44Q 80 -630.04 87.72 -637.77Q 95.45 -645.48 108.06 -645.48L 151.87 -645.48L 151.87 -778.82Q 151.87 -792.06 159.9 -800.1Q 167.94 -808.13 181.18 -808.13L 315.14 -808.13L 315.14 -851.94Q 315.14 -864.55 322.87 -872.28Q 330.59 -880 342.89 -880Q 355.49 -880 363.22 -872.28Q 370.94 -864.55 370.94 -851.94L 370.94 -808.13L 451.94 -808.13L 451.94 -851.94Q 451.94 -864.55 459.82 -872.28Q 467.7 -880 480 -880Q 492.3 -880 500.18 -872.28Q 508.06 -864.55 508.06 -851.94L 508.06 -808.13L 589.06 -808.13L 589.06 -851.94Q 589.06 -864.55 596.78 -872.28Q 604.51 -880 617.11 -880Q 629.41 -880 637.13 -872.28Q 644.86 -864.55 644.86 -851.94L 644.86 -808.13L 778.82 -808.13Q 792.06 -808.13 800.1 -800.1Q 808.13 -792.06 808.13 -778.82L 808.13 -645.8L 851.94 -645.8Q 864.55 -645.8 872.28 -638.08Q 880 -630.35 880 -617.75Q 880 -605.45 872.28 -597.73Q 864.55 -590.01 851.94 -590.01L 808.13 -590.01L 808.13 -508.69L 851.94 -508.69Q 864.55 -508.69 872.28 -500.96Q 880 -493.24 880 -480.63Q 880 -468.34 872.28 -460.61Q 864.55 -452.89 851.94 -452.89L 808.13 -452.89L 808.13 -371.56L 851.94 -371.56Q 864.55 -371.56 872.28 -363.85Q 880 -356.13 880 -343.52Q 880 -331.22 872.28 -323.5Q 864.55 -315.77 851.94 -315.77L 808.13 -315.77L 808.13 -181.18Q 808.13 -167.94 800.1 -159.9Q 792.06 -151.87 778.82 -151.87L 644.86 -151.87L 644.86 -108.06Q 644.86 -95.45 637.13 -87.72Q 629.41 -80 617.11 -80Q 604.51 -80 596.78 -87.72Q 589.06 -95.45 589.06 -108.06L 589.06 -151.87L 508.06 -151.87L 508.06 -108.06Q 508.06 -95.45 500.18 -87.72Q 492.3 -80 480 -80Q 467.7 -80 459.82 -87.72Q 451.94 -95.45 451.94 -108.06L 451.94 -151.87L 370.94 -151.87L 370.94 -108.06Q 370.94 -95.45 363.22 -87.72Q 355.49 -80 342.89 -80Q 330.59 -80 322.87 -87.72Q 315.14 -95.45 315.14 -108.06L 315.14 -151.87L 181.18 -151.87Q 167.94 -151.87 159.9 -159.9Q 151.87 -167.94 151.87 -181.18L 151.87 -315.46L 108.06 -315.46Q 95.45 -315.46 87.72 -323.19Q 80 -330.91 80 -343.2ZM 318.62 -289.62L 641.71 -289.62Q 656.2 -289.62 663.45 -296.86Q 670.71 -304.11 670.71 -318.93L 670.71 -641.07Q 670.71 -655.89 663.45 -663.14Q 656.2 -670.38 641.71 -670.38L 318.62 -670.38Q 304.11 -670.38 296.86 -663.14Q 289.62 -655.89 289.62 -641.07L 289.62 -318.93Q 289.62 -304.11 296.86 -296.86Q 304.11 -289.62 318.62 -289.62ZM 337.53 -346.98L 337.53 -613.02Q 337.53 -622.78 347.29 -622.78L 613.02 -622.78Q 622.78 -622.78 622.78 -613.02L 622.78 -346.98Q 622.78 -337.53 613.02 -337.53L 347.29 -337.53Q 337.53 -337.53 337.53 -346.98Z",
+            // lyrics
+            "M 289.87 -105.55Q 276.24 -105.55 268.71 -114.5Q 261.18 -123.44 261.18 -138.5L 261.18 -244.99L 240.17 -244.99Q 188.77 -244.99 152.98 -263.73Q 117.19 -282.48 98.6 -318.13Q 80 -353.76 80 -404.59L 80 -694.28Q 80 -745.11 98.6 -780.89Q 117.19 -816.67 152.98 -835.57Q 188.77 -854.45 240.17 -854.45L 719.83 -854.45Q 771.23 -854.45 807.02 -835.57Q 842.81 -816.67 861.4 -780.89Q 880 -745.11 880 -694.28L 880 -404.59Q 880 -354.04 861.4 -318.27Q 842.81 -282.48 807.02 -263.73Q 771.23 -244.99 719.83 -244.99L 458.85 -244.99L 326.22 -125.44Q 315.15 -115.49 307.19 -110.52Q 299.24 -105.55 289.87 -105.55ZM 298.38 -588.34Q 298.38 -556.54 317.13 -534.95Q 335.87 -513.37 367.68 -513.37Q 379.89 -513.37 390.97 -516.78Q 402.04 -520.19 409.72 -529.56L 412.84 -529.56Q 406.01 -513.09 394.37 -500.87Q 382.73 -488.66 369.53 -480.85Q 356.32 -473.04 344.96 -469.92Q 334.74 -467.37 331.19 -462.96Q 327.64 -458.56 327.64 -452.31Q 327.64 -445.49 332.61 -440.66Q 337.58 -435.84 345.24 -435.84Q 358.59 -435.84 377.62 -444.07Q 396.64 -452.31 415.11 -469.49Q 433.57 -486.67 445.92 -512.8Q 458.28 -538.93 458.28 -574.43Q 458.28 -600.28 447.76 -620.58Q 437.26 -640.88 418.94 -652.53Q 400.62 -664.17 376.77 -664.17Q 354.61 -664.17 336.87 -654.38Q 319.12 -644.57 308.75 -627.39Q 298.38 -610.21 298.38 -588.34ZM 502.29 -588.34Q 502.29 -556.54 521.04 -534.95Q 539.78 -513.37 571.3 -513.37Q 583.51 -513.37 594.73 -516.78Q 605.96 -520.19 613.62 -529.56L 616.74 -529.56Q 609.93 -513.09 598.28 -500.87Q 586.64 -488.66 573.43 -480.85Q 560.23 -473.04 548.58 -469.92Q 538.64 -467.37 535.09 -462.96Q 531.54 -458.56 531.54 -452.31Q 531.54 -445.49 536.51 -440.66Q 541.48 -435.84 549.15 -435.84Q 562.5 -435.84 581.53 -444.07Q 600.56 -452.31 619.02 -469.49Q 637.47 -486.67 649.69 -512.8Q 661.9 -538.93 661.9 -574.43Q 661.9 -600.28 651.39 -620.58Q 640.88 -640.88 622.42 -652.53Q 603.97 -664.17 580.39 -664.17Q 558.24 -664.17 540.49 -654.38Q 522.74 -644.57 512.52 -627.39Q 502.29 -610.21 502.29 -588.34Z",
+            // ask
+            "M 480.15 -80.32Q 469.34 -80.32 461.53 -87.32Q 453.74 -94.33 451.83 -105.79Q 442.6 -176.46 432.41 -227.39Q 422.22 -278.33 407.25 -313.34Q 392.29 -348.36 368.89 -371.44Q 345.5 -394.52 310.48 -409.01Q 275.46 -423.49 225.48 -433.36Q 175.5 -443.23 106.74 -451.83Q 94.96 -453.42 87.48 -461.06Q 80 -468.7 80 -479.85Q 80 -490.98 87.48 -498.94Q 94.96 -506.9 106.74 -507.85Q 175.5 -515.18 225.8 -524.26Q 276.1 -533.32 311.28 -547.81Q 346.45 -562.3 370.01 -585.85Q 393.56 -609.41 408.53 -645.22Q 423.49 -681.03 433.36 -732.29Q 443.23 -783.54 451.83 -853.89Q 453.74 -865.36 461.53 -872.52Q 469.34 -879.68 480.15 -879.68Q 490.98 -879.68 498.78 -872.52Q 506.58 -865.36 508.17 -853.89Q 516.77 -783.54 526.64 -732.29Q 536.51 -681.03 551.63 -645.22Q 566.74 -609.41 590.15 -585.85Q 613.55 -562.3 648.72 -547.81Q 683.9 -533.32 734.2 -524.26Q 784.5 -515.18 853.58 -507.85Q 865.04 -506.9 872.52 -498.94Q 880 -490.98 880 -479.85Q 880 -468.7 872.52 -460.9Q 865.04 -453.1 853.58 -451.83Q 784.5 -444.82 734.2 -435.74Q 683.9 -426.68 648.72 -412.03Q 613.55 -397.4 590.15 -373.99Q 566.74 -350.59 551.63 -314.78Q 536.51 -278.97 526.64 -227.71Q 516.77 -176.46 508.17 -105.79Q 506.58 -94.33 498.78 -87.32Q 490.98 -80.32 480.15 -80.32Z",
+            // timer
+            "M 787.42 -604C 787.42 -629.28 807.92 -649.77 833.19 -649.77C 858.46 -649.77 878.96 -629.28 878.96 -604C 878.96 -578.73 858.46 -558.24 833.19 -558.24C 807.92 -558.24 787.42 -578.73 787.42 -604ZM 741.66 -695.54C 766.93 -695.54 787.42 -716.03 787.42 -741.31C 787.42 -766.58 766.93 -787.07 741.66 -787.07C 716.38 -787.07 695.89 -766.58 695.89 -741.31C 695.89 -716.03 716.38 -695.54 741.66 -695.54ZM 850.96 -481.96C 834.18 -483.34 819.44 -470.86 818.05 -454.08C 802.85 -276.56 651.78 -141.76 473.69 -146.79C 295.61 -151.82 152.39 -294.95 147.24 -473.04C 142.11 -651.12 276.81 -802.28 454.32 -817.58C 471.16 -818.98 483.7 -833.76 482.31 -850.62C 480.92 -867.46 466.13 -880 449.27 -878.61C 239.56 -860.56 80.35 -682.01 86.37 -471.6C 92.38 -261.2 261.55 -92.03 471.96 -86.02C 682.36 -80 860.92 -239.21 878.96 -448.93C 879.65 -457.03 877.09 -465.06 871.84 -471.27C 866.58 -477.47 859.06 -481.32 850.96 -481.96ZM 482.31 -756.56C 633.97 -756.56 756.91 -633.62 756.91 -481.96C 756.91 -330.3 633.97 -207.35 482.31 -207.35C 330.65 -207.35 207.71 -330.3 207.71 -481.96C 207.88 -633.55 330.72 -756.39 482.31 -756.56ZM 451.8 -481.96C 451.8 -465.11 465.46 -451.45 482.31 -451.45L 665.38 -451.45C 682.23 -451.45 695.89 -465.11 695.89 -481.96C 695.89 -498.81 682.23 -512.47 665.38 -512.47L 512.82 -512.47L 512.82 -665.03C 512.82 -681.88 499.16 -695.54 482.31 -695.54C 465.46 -695.54 451.8 -681.88 451.8 -665.03ZM 604.35 -787.07C 629.63 -787.07 650.12 -807.57 650.12 -832.84C 650.12 -858.11 629.63 -878.61 604.35 -878.61C 579.08 -878.61 558.59 -858.11 558.59 -832.84C 558.59 -807.57 579.08 -787.07 604.35 -787.07Z",
         };
         if (!d2dFactory_) return;
-        for (int idx = 0; idx < 7; ++idx) {
-            // kSvg[6] is the timer glyph and lands in slot 7; slot 6 stays
-            // reserved for the sparkle built right after this loop.
-            const int slot = (idx == 6) ? 7 : idx;
+        for (int idx = 0; idx < 8; ++idx) {
+            const int slot = idx;
             ComPtr<ID2D1PathGeometry> g;
             if (FAILED(d2dFactory_->CreatePathGeometry(&g)) || !g) continue;
             ComPtr<ID2D1GeometrySink> sink;
             if (FAILED(g->Open(&sink)) || !sink) continue;
-            sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+            sink->SetFillMode(D2D1_FILL_MODE_WINDING);
             const char* p = kSvg[idx];
             float cx = 0, cy = 0, sx = 0, sy = 0, lcx = 0, lcy = 0, lqx = 0, lqy = 0;
             char cmd = 0, prevC = 0;
@@ -18964,35 +19068,6 @@ class Renderer {
             dockIconGeom_[slot] = g;
         }
 
-        // Tab 6 (Ask) has no SVG source: it is a four-point sparkle built from
-        // quadratics so it matches the rounded weight of the Material glyphs
-        // above without shipping another path string.
-        {
-            ComPtr<ID2D1PathGeometry> sparkle;
-            if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&sparkle)) && sparkle) {
-                ComPtr<ID2D1GeometrySink> sink;
-                if (SUCCEEDED(sparkle->Open(&sink)) && sink) {
-                    sink->SetFillMode(D2D1_FILL_MODE_WINDING);
-                    const D2D1_POINT_2F top = D2D1::Point2F(480.0f, -880.0f);
-                    const D2D1_POINT_2F right = D2D1::Point2F(880.0f, -480.0f);
-                    const D2D1_POINT_2F bottom = D2D1::Point2F(480.0f, -80.0f);
-                    const D2D1_POINT_2F left = D2D1::Point2F(80.0f, -480.0f);
-                    sink->BeginFigure(top, D2D1_FIGURE_BEGIN_FILLED);
-                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-                        D2D1::Point2F(600.0f, -600.0f), right));
-                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-                        D2D1::Point2F(600.0f, -360.0f), bottom));
-                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-                        D2D1::Point2F(360.0f, -360.0f), left));
-                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-                        D2D1::Point2F(360.0f, -600.0f), top));
-                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                    if (SUCCEEDED(sink->Close())) {
-                        dockIconGeom_[6] = sparkle;
-                    }
-                }
-            }
-        }
     }
 
     // Draws one cached Material icon, scaled about `c` to fit the `s` box.
@@ -19013,33 +19088,33 @@ class Renderer {
         target_->SetTransform(old);
     }
 
-    // Volume / brightness glyphs: Material Symbols Rounded filled paths (960 box),
-    // parsed like the dock icons but filled with NONZERO winding so the solid
+    // Volume / brightness + alert badge glyphs, from the staged icons/ set
+    // (ICON-LIST.txt), pre-normalized into the 960 box by mkicons_ui.py.
     // speaker/sun shapes stay solid (exactly how the SVGs render on the web).
     void BuildLevelIconGeometries() {
         static const char* const kSvg[11] = {
             // volume_up
-            "M780-481q0-94-52.5-169T590-759q-12-5-17-16t0-22q5-12 17.5-16.5t25.5.5q101 41 162.5 131T840-481q0 111-61.5 201T616-149q-13 5-25.5.5T573-165q-5-11 0-22t17-16q85-34 137.5-109T780-481ZM280-360H150q-13 0-21.5-8.5T120-390v-180q0-13 8.5-21.5T150-600h130l149-149q14-14 32.5-6.5T480-728v496q0 20-18.5 27.5T429-211L280-360Zm380-120q0 52-26 94t-73 64q-8 4-14.5-1t-6.5-13v-289q0-8 6.5-13t14.5-1q47 22 73 65t26 94ZM420-648 307-540H180v120h127l113 109v-337ZM298-480Z",
+            "M 469.14 -163.11Q 457.57 -163.11 447.41 -168.18Q 437.25 -173.27 426.24 -183.71L 268.51 -332.98Q 264.83 -336.93 258.34 -336.93L 151.39 -336.93Q 117.53 -336.93 98.77 -355.98Q 80 -375.03 80 -410.87L 80 -547.44Q 80 -583.28 98.77 -602.46Q 117.53 -621.65 151.39 -621.65L 258.34 -621.65Q 264.83 -621.65 268.51 -625.32L 426.24 -774.88Q 438.38 -786.17 447.69 -791.53Q 457.01 -796.89 468.57 -796.89Q 485.51 -796.89 495.8 -785.47Q 506.1 -774.03 506.1 -757.95L 506.1 -200.64Q 506.1 -184.55 495.8 -173.83Q 485.51 -163.11 469.14 -163.11ZM 640.98 -326.49Q 631.67 -333.26 630.4 -343.57Q 629.13 -353.86 636.19 -363.45Q 653.12 -387.73 662.29 -417.21Q 671.46 -446.7 671.46 -480.29Q 671.46 -513.86 662.43 -543.64Q 653.4 -573.4 636.19 -597.11Q 628.85 -606.7 630.27 -617Q 631.67 -627.3 640.98 -634.07Q 648.88 -639.71 658.48 -637.88Q 668.07 -636.05 674.56 -627.3Q 695.44 -599.64 707.59 -561.41Q 719.72 -523.18 719.72 -480.29Q 719.72 -437.67 707.59 -399.3Q 695.44 -360.92 674.56 -333.55Q 668.07 -324.51 658.48 -322.82Q 648.88 -321.13 640.98 -326.49ZM 771.36 -231.4Q 762.61 -237.04 761.48 -246.92Q 760.35 -256.79 767.12 -266.38Q 797.6 -309.85 814.67 -365.16Q 831.74 -420.46 831.74 -480.29Q 831.74 -540.39 814.95 -595.7Q 798.16 -651 767.12 -694.18Q 760.06 -704.06 761.34 -713.79Q 762.61 -723.52 771.36 -729.45Q 779.82 -735.38 789.42 -733.54Q 799.01 -731.71 805.5 -722.68Q 828.92 -691.64 845.57 -652.41Q 862.22 -613.19 871.1 -569.45Q 880 -525.71 880 -480.29Q 880 -435.13 871.1 -391.39Q 862.22 -347.66 845.42 -308.57Q 828.63 -269.49 805.5 -237.88Q 799.01 -229.13 789.42 -227.31Q 779.82 -225.47 771.36 -231.4Z",
             // volume_off
-            "M681-188q-17 12-35.5 22T607-148q-12 5-24.5 0T565-165q-5-11 .5-22t17.5-16q15-5 28.5-12t26.5-17L473-397v165q0 20-18.5 27.5T422-211L273-360H143q-13 0-21.5-8.5T113-390v-180q0-13 8.5-21.5T143-600h126L70-799q-9-9-8.5-21.5T71-842q9-9 21.5-9t21.5 9l721 721q9 9 9 21.5T835-78q-9 9-22 9t-22-9L681-188Zm92-293q0-93-52.5-168.5T583-759q-12-5-17-16t0-22q5-12 17.5-16.5t25.5.5q101 41 162.5 130.5T833-481q0 38-7.5 75T802-334q-8 17-19.5 20.5T760-315q-11-5-16.5-14.5t.5-20.5q15-30 22-63t7-68ZM576-628q38 23 57.5 63.5T653-480v15q0 7-2 15-2 10-11 13t-17-5l-61-61q-5-5-7-10t-2-11v-91q0-9 7.5-13.5t15.5.5Zm-196-57q-5-5-5-11t5-11l42-42q14-14 32.5-6.5T473-728v100q0 10-9.5 13.5T447-618l-67-67Zm33 379v-150l-84-84H173v120h126l114 114Zm-42-192Z",
-            // wb_sunny (brightness)
-            "M450-840v-50q0-13 8.5-21.5T480-920q13 0 21.5 8.5T510-890v50q0 13-8.5 21.5T480-810q-13 0-21.5-8.5T450-840Zm0 770v-50q0-13 8.5-21.5T480-150q13 0 21.5 8.5T510-120v50q0 13-8.5 21.5T480-40q-13 0-21.5-8.5T450-70Zm440-380h-50q-13 0-21.5-8.5T810-480q0-13 8.5-21.5T840-510h50q13 0 21.5 8.5T920-480q0 13-8.5 21.5T890-450Zm-770 0H70q-13 0-21.5-8.5T40-480q0-13 8.5-21.5T70-510h50q13 0 21.5 8.5T150-480q0 13-8.5 21.5T120-450Zm667-295-24 24q-9 9-21 8.5t-21-9.5q-9-9-9-21.5t9-21.5l23-23q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5ZM240-196l-24 24q-9 9-21 8.5t-21-9.5q-9-9-9-21.5t9-21.5l23-23q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5Zm504 23-24-23q-9-9-8.5-21.5T721-239q9-9 21.5-9t21.5 9l23 24q9 9 9 21t-9 21q-9 9-21.5 9t-21.5-9ZM197-722l-24-23q-9-9-8.5-21.5T174-788q9-9 21.5-9t21.5 9l23 24q9 9 9 21t-9 21q-9 9-21.5 9t-21.5-9Zm123.5 401.5Q255-386 255-480t65.5-159.5Q386-705 480-705t159.5 65.5Q705-574 705-480t-65.5 159.5Q574-255 480-255t-159.5-65.5ZM597-363q48-48 48-117t-48-117q-48-48-117-48t-117 48q-48 48-48 117t48 117q48 48 117 48t117-48ZM480-480Z",
-            // content_paste (clipboard)
-            "M180-120q-26 0-43-17t-17-43v-600q0-26 17-43t43-17h202q7-35 34.5-57.5T480-920q36 0 63.5 22.5T578-840h202q26 0 43 17t17 43v600q0 26-17 43t-43 17H180Zm0-60h600v-600h-60v60q0 12.75-8.62 21.37Q702.75-690 690-690H270q-12.75 0-21.37-8.63Q240-707.25 240-720v-60h-60v600Zm328.5-611.5Q520-803 520-820t-11.5-28.5Q497-860 480-860t-28.5 11.5Q440-837 440-820t11.5 28.5Q463-780 480-780t28.5-11.5Z",
-            // notifications (bell)
-            "M190-200q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h50v-304q0-84 49.5-150.5T420-798v-22q0-25 17.5-42.5T480-880q25 0 42.5 17.5T540-820v22q81 17 130.5 83.5T720-564v304h50q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H190Zm290-302Zm0 422q-33 0-56.5-23.5T400-160h160q0 33-23.5 56.5T480-80ZM300-260h360v-304q0-75-52.5-127.5T480-744q-75 0-127.5 52.5T300-564v304Z",
-            // keyboard (toggle key glyph, retained to keep the icon indices stable)
-            "M270-240q-13 0-21.5-8.5T240-270q0-13 8.5-21.5T270-300h420q13 0 21.5 8.5T720-270q0 13-8.5 21.5T690-240H270Zm210-410L313-483q-9 9-21 8.5t-21-9.5q-9-9-9-21.5t9-21.5l188-188q9-9 21-9t21 9l193 193q9 9 9 21t-9 21q-9 9-21.5 9t-21.5-9L480-650Z",
-            // battery_alert
-            "M310-80q-12.75 0-21.37-8.63Q280-97.25 280-110v-676q0-12.75 8.63-21.38Q297.25-816 310-816h90v-34q0-12.75 8.63-21.38Q417.25-880 430-880h100q12.75 0 21.38 8.62Q560-862.75 560-850v34h90q12.75 0 21.38 8.62Q680-798.75 680-786v676q0 12.75-8.62 21.37Q662.75-80 650-80H310Zm30-60h280v-616H340v616Zm0 0h280-280Zm161.5-271.63q8.5-8.62 8.5-21.37v-180q0-12.75-8.68-21.38-8.67-8.62-21.5-8.62-12.82 0-21.32 8.62-8.5 8.63-8.5 21.38v180q0 12.75 8.68 21.37 8.67 8.63 21.5 8.63 12.82 0 21.32-8.63ZM480.5-253q12.5 0 21-9t8.5-21.5q0-12.5-8.62-21-8.63-8.5-21.38-8.5-12 0-21 8.62-9 8.63-9 21.38 0 12 9 21t21.5 9Z",
+            "M 255.49 -337.91Q 215.6 -337.91 195.66 -358.19Q 175.72 -378.46 175.72 -421L 175.72 -589.85Q 175.72 -630.39 194.33 -650.01L 675.27 -169.4Q 671.28 -151.78 660.48 -142.48Q 649.67 -133.18 633.39 -133.18Q 620.1 -133.18 608.29 -139.16Q 596.49 -145.13 583.53 -157.43L 392.75 -333.26Q 387.76 -337.91 380.78 -337.91ZM 677.59 -376.8L 370.49 -682.91L 393.42 -682.91Q 398.74 -682.91 402.73 -686.89L 583.53 -853.75Q 597.49 -866.71 608.46 -873.36Q 619.43 -880 633.39 -880Q 653 -880 665.29 -866.38Q 677.59 -852.75 677.59 -833.8ZM 820.51 -88.3L 98.94 -809.21Q 90.97 -817.19 90.97 -829.16Q 90.97 -841.12 98.94 -849.1Q 107.58 -857.74 119.38 -857.57Q 131.17 -857.41 139.49 -849.1L 860.73 -128.19Q 869.03 -119.88 869.03 -108.24Q 869.03 -96.61 860.73 -88.3Q 852.42 -80 840.62 -80Q 828.83 -80 820.51 -88.3Z",
+            // brightness
+            "M 479.85 -741.73Q 468.65 -741.73 460.74 -749.79Q 452.84 -757.83 452.84 -769.04L 452.84 -852.69Q 452.84 -863.91 460.74 -871.95Q 468.65 -880 479.85 -880Q 491.07 -880 499.11 -871.95Q 507.16 -863.91 507.16 -852.69L 507.16 -769.04Q 507.16 -757.83 499.11 -749.79Q 491.07 -741.73 479.85 -741.73ZM 664.69 -664.69Q 656.93 -672.75 656.93 -683.95Q 656.93 -695.17 664.69 -703.22L 724.2 -762.72Q 732.25 -770.48 743.46 -770.48Q 754.68 -770.48 762.72 -762.72Q 770.48 -754.68 770.48 -743.32Q 770.48 -731.96 762.72 -723.91L 703.5 -664.69Q 695.46 -656.65 684.1 -656.79Q 672.75 -656.93 664.69 -664.69ZM 741.16 -479.85Q 741.16 -491.07 749.21 -499.11Q 757.25 -507.16 768.47 -507.16L 851.83 -507.16Q 863.04 -507.16 871.09 -499.11Q 879.15 -491.07 879.15 -479.85Q 879.15 -468.65 871.09 -460.74Q 863.04 -452.84 851.83 -452.84L 768.47 -452.84Q 757.25 -452.84 749.21 -460.74Q 741.16 -468.65 741.16 -479.85ZM 664.69 -295.01Q 672.75 -302.77 683.95 -302.77Q 695.17 -302.77 703.22 -295.01L 762.72 -235.51Q 770.48 -227.75 770.48 -216.39Q 770.48 -205.04 762.72 -197.28Q 754.68 -189.52 743.46 -189.23Q 732.25 -188.94 724.2 -197L 664.69 -256.5Q 656.93 -264.26 656.93 -275.61Q 656.93 -286.97 664.69 -295.01ZM 479.85 -217.97Q 491.07 -217.97 499.11 -210.08Q 507.16 -202.17 507.16 -190.96L 507.16 -107.31Q 507.16 -95.81 499.11 -87.9Q 491.07 -80 479.85 -80Q 468.65 -80 460.74 -87.9Q 452.84 -95.81 452.84 -107.31L 452.84 -190.96Q 452.84 -202.17 460.74 -210.08Q 468.65 -217.97 479.85 -217.97ZM 295.31 -295.01Q 302.77 -286.97 302.77 -275.61Q 302.77 -264.26 295.01 -256.5L 235.51 -197.28Q 227.75 -189.23 216.26 -189.52Q 204.76 -189.8 197 -197.56Q 189.52 -205.32 189.37 -216.68Q 189.23 -228.04 197.28 -235.8L 256.5 -295.01Q 264.26 -302.77 275.76 -302.77Q 287.25 -302.77 295.31 -295.01ZM 218.55 -479.85Q 218.55 -468.65 210.64 -460.74Q 202.75 -452.84 191.53 -452.84L 108.17 -452.84Q 96.96 -452.84 88.91 -460.74Q 80.85 -468.65 80.85 -479.85Q 80.85 -491.07 88.91 -499.11Q 96.96 -507.16 108.17 -507.16L 191.53 -507.16Q 202.75 -507.16 210.64 -499.11Q 218.55 -491.07 218.55 -479.85ZM 295.01 -664.69Q 286.97 -656.93 275.61 -656.93Q 264.26 -656.93 256.5 -664.69L 197.28 -724.2Q 189.52 -731.96 189.67 -743.32Q 189.8 -754.68 197.56 -762.72Q 205.32 -770.48 216.83 -770.48Q 228.33 -770.48 235.8 -762.72L 295.31 -703.22Q 302.77 -695.46 302.77 -683.95Q 302.77 -672.45 295.01 -664.69ZM 479.57 -295.01Q 441.34 -295.01 407.85 -309.39Q 374.36 -323.76 348.91 -349.21Q 323.48 -374.64 309.1 -408.13Q 294.73 -441.62 294.73 -479.85Q 294.73 -518.09 309.1 -551.72Q 323.48 -585.36 348.91 -610.79Q 374.36 -636.24 407.85 -650.61Q 441.34 -664.99 479.57 -664.99Q 517.8 -664.99 551.29 -650.61Q 584.78 -636.24 610.36 -610.79Q 635.95 -585.36 650.32 -551.72Q 664.69 -518.09 664.69 -479.85Q 664.69 -441.62 650.32 -408.13Q 635.95 -374.64 610.36 -349.21Q 584.78 -323.76 551.29 -309.39Q 517.8 -295.01 479.57 -295.01Z",
+            // clipboard
+            "M 326.73 -515.12L 633.27 -515.12Q 641.01 -515.12 646.56 -520.67Q 652.11 -526.22 652.11 -533.72Q 652.11 -541.72 646.56 -547.27Q 641.01 -552.82 633.27 -552.82L 326.73 -552.82Q 318.99 -552.82 313.44 -547.27Q 307.89 -541.72 307.89 -533.72Q 307.89 -526.22 313.44 -520.67Q 318.99 -515.12 326.73 -515.12ZM 326.73 -392.97L 633.27 -392.97Q 641.26 -392.97 646.68 -398.4Q 652.11 -403.82 652.11 -411.56Q 652.11 -419.32 646.68 -424.73Q 641.26 -430.16 633.27 -430.16L 326.73 -430.16Q 318.99 -430.16 313.44 -424.73Q 307.89 -419.32 307.89 -411.56Q 307.89 -403.82 313.44 -398.4Q 318.99 -392.97 326.73 -392.97ZM 326.73 -263.6L 485.81 -263.6Q 493.3 -263.6 498.85 -269.28Q 504.4 -274.97 504.4 -282.45Q 504.4 -290.2 498.98 -295.62Q 493.55 -301.04 485.81 -301.04L 326.73 -301.04Q 318.99 -301.04 313.44 -295.62Q 307.89 -290.2 307.89 -282.45Q 307.89 -274.97 313.44 -269.28Q 318.99 -263.6 326.73 -263.6ZM 302.21 -80Q 252.63 -80 227.71 -105.18Q 202.78 -130.35 202.78 -180.46L 202.78 -691.24Q 202.78 -741.33 227.44 -766.64Q 252.11 -791.94 299.63 -791.94L 313.06 -791.94Q 313.06 -790.91 313.06 -789.75Q 313.06 -788.58 313.06 -787.55L 313.06 -749.86Q 313.06 -720.93 331 -702.33Q 348.95 -683.74 377.87 -683.74L 582.13 -683.74Q 611.05 -683.74 629 -702.33Q 646.94 -720.93 646.94 -749.86L 646.94 -787.55Q 646.94 -788.58 646.94 -789.75Q 646.94 -790.91 646.94 -791.94L 660.37 -791.94Q 707.89 -791.94 732.56 -766.64Q 757.22 -741.33 757.22 -691.24L 757.22 -180.46Q 757.22 -130.35 732.29 -105.18Q 707.37 -80 657.79 -80ZM 377.87 -719.9Q 364.18 -719.9 356.43 -727.78Q 348.69 -735.65 348.69 -749.86L 348.69 -784.46Q 348.69 -798.4 356.43 -806.4Q 364.18 -814.41 377.87 -814.41L 411.18 -814.41Q 412.21 -832.49 421.64 -847.33Q 431.06 -862.18 446.3 -871.09Q 461.53 -880 480.12 -880Q 498.47 -880 513.7 -871.09Q 528.94 -862.18 538.36 -847.33Q 547.79 -832.49 548.82 -814.41L 582.13 -814.41Q 595.82 -814.41 603.57 -806.4Q 611.31 -798.4 611.31 -784.46L 611.31 -749.86Q 611.31 -735.65 603.57 -727.78Q 595.82 -719.9 582.13 -719.9ZM 480.12 -782.91Q 492.26 -782.91 500.91 -791.68Q 509.56 -800.47 509.56 -812.35Q 509.56 -824.73 500.91 -833.38Q 492.26 -842.03 480.12 -842.03Q 467.74 -842.03 459.09 -833.38Q 450.44 -824.73 450.44 -812.35Q 450.44 -800.47 459.09 -791.68Q 467.74 -782.91 480.12 -782.91Z",
+            // notification
+            "M 169.2 -226.13Q 146.19 -226.13 132.9 -237.35Q 119.59 -248.55 119.59 -267.08Q 119.59 -286.5 130.5 -304.43Q 141.41 -322.36 157.7 -339.7Q 173.99 -357.02 190.42 -374.06Q 201.48 -386.01 208.2 -403.04Q 214.93 -420.08 218.82 -440.41Q 222.7 -460.73 225.09 -482.09Q 227.48 -503.46 229.27 -524.08Q 231.96 -592.21 246.9 -646Q 261.84 -699.8 292.47 -736.56Q 323.1 -773.31 373.01 -790.35Q 382.88 -828.6 410.82 -854.3Q 438.76 -880 480 -880Q 520.94 -880 549.03 -854.3Q 577.12 -828.6 586.99 -790.35Q 636.59 -773.31 667.37 -736.56Q 698.16 -699.8 713.1 -646Q 728.04 -592.21 730.73 -524.08Q 732.52 -503.46 734.77 -482.09Q 737.01 -460.73 741.04 -440.41Q 745.07 -420.08 751.8 -403.04Q 758.52 -386.01 769.58 -374.06Q 786.01 -357.02 802.3 -339.7Q 818.59 -322.36 829.5 -304.43Q 840.41 -286.5 840.41 -267.08Q 840.41 -248.55 827.1 -237.35Q 813.81 -226.13 790.49 -226.13ZM 480 -80Q 448.32 -80 423.38 -93.75Q 398.42 -107.49 383.03 -129.9Q 367.64 -152.32 364.64 -178.62L 595.36 -178.62Q 592.36 -152.32 576.97 -129.9Q 561.58 -107.49 536.62 -93.75Q 511.68 -80 480 -80Z",
+            // keyboard
+            "M 176.62 -229.64Q 128.43 -229.64 104.22 -253.74Q 80 -277.83 80 -325.51L 80 -634.49Q 80 -682.17 104.22 -706.26Q 128.43 -730.36 176.62 -730.36L 783.38 -730.36Q 831.32 -730.36 855.65 -706.14Q 880 -681.93 880 -634.49L 880 -325.51Q 880 -278.07 855.65 -253.86Q 831.32 -229.64 783.38 -229.64ZM 177.62 -273.61L 782.38 -273.61Q 807.97 -273.61 822 -287.27Q 836.03 -300.92 836.03 -327.75L 836.03 -632.25Q 836.03 -659.08 822 -672.61Q 807.97 -686.14 782.38 -686.14L 177.62 -686.14Q 151.53 -686.14 137.74 -672.61Q 123.97 -659.08 123.97 -632.25L 123.97 -327.75Q 123.97 -300.92 137.74 -287.27Q 151.53 -273.61 177.62 -273.61ZM 207.17 -555.75Q 193.26 -555.75 193.26 -569.66L 193.26 -597.73Q 193.26 -611.89 207.17 -611.89L 235.23 -611.89Q 249.14 -611.89 249.14 -597.73L 249.14 -569.66Q 249.14 -555.75 235.23 -555.75ZM 310.24 -555.75Q 296.33 -555.75 296.33 -569.66L 296.33 -597.73Q 296.33 -611.89 310.24 -611.89L 338.31 -611.89Q 352.47 -611.89 352.47 -597.73L 352.47 -569.66Q 352.47 -555.75 338.31 -555.75ZM 413.31 -555.75Q 399.4 -555.75 399.4 -569.66L 399.4 -597.73Q 399.4 -611.89 413.31 -611.89L 441.38 -611.89Q 455.53 -611.89 455.53 -597.73L 455.53 -569.66Q 455.53 -555.75 441.38 -555.75ZM 516.39 -555.75Q 502.48 -555.75 502.48 -569.66L 502.48 -597.73Q 502.48 -611.89 516.39 -611.89L 544.45 -611.89Q 558.61 -611.89 558.61 -597.73L 558.61 -569.66Q 558.61 -555.75 544.45 -555.75ZM 619.46 -555.75Q 605.55 -555.75 605.55 -569.66L 605.55 -597.73Q 605.55 -611.89 619.46 -611.89L 647.52 -611.89Q 661.68 -611.89 661.68 -597.73L 661.68 -569.66Q 661.68 -555.75 647.52 -555.75ZM 722.53 -555.75Q 708.62 -555.75 708.62 -569.66L 708.62 -597.73Q 708.62 -611.89 722.53 -611.89L 750.6 -611.89Q 764.75 -611.89 764.75 -597.73L 764.75 -569.66Q 764.75 -555.75 750.6 -555.75ZM 207.17 -452.68Q 193.26 -452.68 193.26 -466.59L 193.26 -494.65Q 193.26 -508.56 207.17 -508.56L 235.23 -508.56Q 249.14 -508.56 249.14 -494.65L 249.14 -466.59Q 249.14 -452.68 235.23 -452.68ZM 310.24 -452.68Q 296.33 -452.68 296.33 -466.59L 296.33 -494.65Q 296.33 -508.56 310.24 -508.56L 338.31 -508.56Q 352.47 -508.56 352.47 -494.65L 352.47 -466.59Q 352.47 -452.68 338.31 -452.68ZM 413.31 -452.68Q 399.4 -452.68 399.4 -466.59L 399.4 -494.65Q 399.4 -508.56 413.31 -508.56L 441.38 -508.56Q 455.53 -508.56 455.53 -494.65L 455.53 -466.59Q 455.53 -452.68 441.38 -452.68ZM 516.39 -452.68Q 502.48 -452.68 502.48 -466.59L 502.48 -494.65Q 502.48 -508.56 516.39 -508.56L 544.45 -508.56Q 558.61 -508.56 558.61 -494.65L 558.61 -466.59Q 558.61 -452.68 544.45 -452.68ZM 619.46 -452.68Q 605.55 -452.68 605.55 -466.59L 605.55 -494.65Q 605.55 -508.56 619.46 -508.56L 647.52 -508.56Q 661.68 -508.56 661.68 -494.65L 661.68 -466.59Q 661.68 -452.68 647.52 -452.68ZM 722.53 -452.68Q 708.62 -452.68 708.62 -466.59L 708.62 -494.65Q 708.62 -508.56 722.53 -508.56L 750.6 -508.56Q 764.75 -508.56 764.75 -494.65L 764.75 -466.59Q 764.75 -452.68 750.6 -452.68ZM 207.17 -349.36Q 193.26 -349.36 193.26 -363.52L 193.26 -391.58Q 193.26 -405.49 207.17 -405.49L 235.23 -405.49Q 249.14 -405.49 249.14 -391.58L 249.14 -363.52Q 249.14 -349.36 235.23 -349.36ZM 312.73 -349.36Q 296.33 -349.36 296.33 -366L 296.33 -389.1Q 296.33 -405.49 312.73 -405.49L 645.04 -405.49Q 661.68 -405.49 661.68 -389.1L 661.68 -366Q 661.68 -349.36 645.04 -349.36ZM 722.53 -349.36Q 708.62 -349.36 708.62 -363.52L 708.62 -391.58Q 708.62 -405.49 722.53 -405.49L 750.6 -405.49Q 764.75 -405.49 764.75 -391.58L 764.75 -363.52Q 764.75 -349.36 750.6 -349.36Z",
+            // battery_low
+            "M 204.68 -365.88Q 187.82 -365.88 177.14 -368.77Q 166.47 -371.65 159.85 -378.06Q 153.23 -384.67 150.35 -395.24Q 147.47 -405.81 147.47 -422.89L 147.47 -535.62Q 147.47 -553.34 150.35 -564.33Q 153.23 -575.33 159.85 -581.94Q 166.26 -588.35 177.14 -591.12Q 188.04 -593.91 205.97 -593.91L 247.39 -593.91Q 264.26 -593.91 275.03 -591.03Q 285.82 -588.14 292.43 -581.74Q 298.84 -575.12 301.72 -564.55Q 304.61 -553.98 304.61 -536.9L 304.61 -422.89Q 304.61 -406.02 301.72 -395.35Q 298.84 -384.67 292.23 -378.06Q 285.82 -371.43 275.14 -368.66Q 264.47 -365.88 247.39 -365.88ZM 223.69 -298.42Q 199.14 -298.42 178.64 -300.76Q 158.14 -303.11 141.39 -309.95Q 124.62 -316.78 111.17 -330.01Q 97.94 -343.04 91.32 -359.79Q 84.69 -376.56 82.35 -396.94Q 80 -417.34 80 -441.89L 80 -519.18Q 80 -554.84 85.76 -582.38Q 91.53 -609.91 111.39 -629.77Q 131.24 -649.63 159 -655.61Q 186.75 -661.58 222.19 -661.58L 653.25 -661.58Q 677.82 -661.58 698.31 -659.13Q 718.8 -656.67 735.57 -649.95Q 752.33 -643.22 765.77 -629.99Q 779.02 -616.75 785.63 -600.1Q 792.25 -583.44 794.6 -562.95Q 796.94 -542.45 796.94 -517.89L 796.94 -441.89Q 796.94 -417.34 794.6 -396.94Q 792.25 -376.56 785.63 -359.79Q 779.02 -343.04 765.77 -330.01Q 752.53 -316.78 735.67 -309.95Q 718.8 -303.11 698.31 -300.76Q 677.82 -298.42 653.25 -298.42ZM 216.21 -336.2L 660.73 -336.2Q 684.01 -336.2 704.72 -340.58Q 725.43 -344.96 738.02 -357.77Q 750.4 -370.36 754.78 -390.75Q 759.16 -411.15 759.16 -434.42L 759.16 -525.37Q 759.16 -548.65 754.89 -569.14Q 750.61 -589.64 738.02 -602.23Q 725.43 -614.83 704.72 -619.2Q 684.01 -623.58 660.73 -623.58L 217.5 -623.58Q 193.58 -623.58 172.55 -619.31Q 151.53 -615.04 138.93 -602.23Q 126.33 -589.64 122.06 -568.82Q 117.79 -548 117.79 -523.88L 117.79 -434.42Q 117.79 -411.15 122.06 -390.75Q 126.33 -370.36 138.93 -357.77Q 151.53 -344.96 172.24 -340.58Q 192.95 -336.2 216.21 -336.2ZM 830.89 -411.35L 830.89 -548.43Q 841.57 -547.78 852.88 -539.14Q 864.2 -530.49 872.1 -515.34Q 880 -500.17 880 -479.89Q 880 -459.61 872.1 -444.45Q 864.2 -429.29 852.88 -420.64Q 841.57 -412 830.89 -411.35Z",
             // timer
-            "M390-860q-13 0-21.5-8.5T360-890q0-13 8.5-21.5T390-920h180q13 0 21.5 8.5T600-890q0 13-8.5 21.5T570-860H390Zm111.5 438.5Q510-430 510-443v-170q0-13-8.5-21.5T480-643q-13 0-21.5 8.5T450-613v170q0 13 8.5 21.5T480-413q13 0 21.5-8.5Zm-161 312Q275-138 226-187t-77.5-114.5Q120-367 120-441t28.5-139.5Q177-646 226-695t114.5-77.5Q406-801 480-801q67 0 126 22.5T711-716l30-30q9-9 21-9t21 9q9 9 9 21t-9 21l-30 30q36 40 61.5 97T840-441q0 74-28.5 139.5T734-187q-49 49-114.5 77.5T480-81q-74 0-139.5-28.5Zm352-119Q780-316 780-441t-87.5-212.5Q605-741 480-741t-212.5 87.5Q180-566 180-441t87.5 212.5Q355-141 480-141t212.5-87.5ZM480-440Z",
-            // usb
-            "M428-100q-20-20-20-52 0-22 11-40t31-29v-111H302q-24 0-42-18t-18-42v-109q-20-9-31-26.5T200-568q0-32 20-52t52-20q32 0 52 20t20 52q0 23-11 40.5T302-501v109h148v-340h-50q-9 0-13-8t1-16l80-109q5-6 12-6t12 6l80 109q5 8 1 16t-13 8h-50v340h148v-104h-27q-6 0-10.5-4.5T616-511v-114q0-6 4.5-10.5T631-640h114q6 0 10.5 4.5T760-625v114q0 6-4.5 10.5T745-496h-27v104q0 24-18 42t-42 18H510v111q20 11 31 30t11 39q0 32-20 52t-52 20q-32 0-52-20Z",
+            "M 787.42 -604C 787.42 -629.28 807.92 -649.77 833.19 -649.77C 858.46 -649.77 878.96 -629.28 878.96 -604C 878.96 -578.73 858.46 -558.24 833.19 -558.24C 807.92 -558.24 787.42 -578.73 787.42 -604ZM 741.66 -695.54C 766.93 -695.54 787.42 -716.03 787.42 -741.31C 787.42 -766.58 766.93 -787.07 741.66 -787.07C 716.38 -787.07 695.89 -766.58 695.89 -741.31C 695.89 -716.03 716.38 -695.54 741.66 -695.54ZM 850.96 -481.96C 834.18 -483.34 819.44 -470.86 818.05 -454.08C 802.85 -276.56 651.78 -141.76 473.69 -146.79C 295.61 -151.82 152.39 -294.95 147.24 -473.04C 142.11 -651.12 276.81 -802.28 454.32 -817.58C 471.16 -818.98 483.7 -833.76 482.31 -850.62C 480.92 -867.46 466.13 -880 449.27 -878.61C 239.56 -860.56 80.35 -682.01 86.37 -471.6C 92.38 -261.2 261.55 -92.03 471.96 -86.02C 682.36 -80 860.92 -239.21 878.96 -448.93C 879.65 -457.03 877.09 -465.06 871.84 -471.27C 866.58 -477.47 859.06 -481.32 850.96 -481.96ZM 482.31 -756.56C 633.97 -756.56 756.91 -633.62 756.91 -481.96C 756.91 -330.3 633.97 -207.35 482.31 -207.35C 330.65 -207.35 207.71 -330.3 207.71 -481.96C 207.88 -633.55 330.72 -756.39 482.31 -756.56ZM 451.8 -481.96C 451.8 -465.11 465.46 -451.45 482.31 -451.45L 665.38 -451.45C 682.23 -451.45 695.89 -465.11 695.89 -481.96C 695.89 -498.81 682.23 -512.47 665.38 -512.47L 512.82 -512.47L 512.82 -665.03C 512.82 -681.88 499.16 -695.54 482.31 -695.54C 465.46 -695.54 451.8 -681.88 451.8 -665.03ZM 604.35 -787.07C 629.63 -787.07 650.12 -807.57 650.12 -832.84C 650.12 -858.11 629.63 -878.61 604.35 -878.61C 579.08 -878.61 558.59 -858.11 558.59 -832.84C 558.59 -807.57 579.08 -787.07 604.35 -787.07Z",
+            // device_usb
+            "M 453.94 -80L 453.94 -417.54L 506.33 -417.54L 506.33 -80ZM 407.06 -364.04Q 385 -364.04 375.21 -373.83Q 365.42 -383.62 365.42 -405.41L 365.42 -681.45Q 365.42 -703.23 375.21 -713.16Q 385 -723.09 407.06 -723.09L 552.94 -723.09Q 575 -723.09 584.79 -713.16Q 594.58 -703.23 594.58 -681.45L 594.58 -405.41Q 594.58 -383.62 584.79 -373.83Q 575 -364.04 552.94 -364.04ZM 412.85 -761.42L 412.85 -838.63Q 412.85 -860.42 422.91 -870.21Q 432.98 -880 454.77 -880L 505.23 -880Q 527.02 -880 537.09 -870.21Q 547.15 -860.42 547.15 -838.63L 547.15 -761.42Z",
             // bluetooth
-            "M450-136v-272L277-235q-9 9-21 9t-21-9q-9-9-9-21t9-21l203-203-203-203q-9-9-9-21t9-21q9-9 21-9t21 9l173 173v-272q0-14 9.5-22t20.5-8q5 0 10.5 2t10.5 7l172 172q5 5 7 10t2 11q0 6-2 11t-7 10L522-480l151 151q5 5 7 10t2 11q0 6-2 11t-7 10L501-115q-5 5-10.5 7t-10.5 2q-11 0-20.5-8t-9.5-22Zm60-416 100-100-100-98v198Zm0 342 100-98-100-100v198Z",
-            // do_not_disturb_on
-            "M310-453h340q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5H310q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5ZM480.27-80q-82.74 0-155.5-31.5Q252-143 197.5-197.5t-86-127.34Q80-397.68 80-480.5t31.5-155.66Q143-709 197.5-763t127.34-85.5Q397.68-880 480.5-880t155.66 31.5Q709-817 763-763t85.5 127Q880-563 880-480.27q0 82.74-31.5 155.5Q817-252 763-197.68q-54 54.31-127 86Q563-80 480.27-80Zm.23-60Q622-140 721-239.5t99-241Q820-622 721.19-721T480-820q-141 0-240.5 98.81T140-480q0 141 99.5 240.5t241 99.5Zm-.5-340Z",
+            "M 758.26 -294.86C 758.26 -285.2 753.71 -276.1 745.98 -270.3L 500.43 -86.14C 495.12 -82.16 488.66 -80 482.02 -80C 465.06 -80 451.32 -93.74 451.32 -110.69L 451.32 -417.63L 254.88 -270.3C 241.32 -260.13 222.08 -262.89 211.91 -276.44C 201.74 -290 204.49 -309.24 218.05 -319.41L 430.87 -479.02L 218.05 -638.63C 204.49 -648.8 201.74 -668.05 211.91 -681.6C 222.08 -695.16 241.32 -697.91 254.88 -687.74L 451.32 -540.41L 451.32 -847.35C 451.32 -858.97 457.89 -869.6 468.29 -874.8C 478.69 -880 491.13 -878.88 500.43 -871.91L 745.98 -687.74C 753.71 -681.94 758.26 -672.85 758.26 -663.19C 758.26 -653.53 753.71 -644.43 745.98 -638.63L 533.16 -479.02L 745.98 -319.41C 753.71 -313.61 758.26 -304.52 758.26 -294.86Z",
+            // do_not_disturb
+            "M 709.28 -337.12Q 748.41 -337.12 781.67 -343.96Q 814.92 -350.8 838.79 -358.77Q 843.88 -360.36 847.22 -360.99Q 850.56 -361.62 854.06 -361.62Q 862.66 -361.62 869.33 -355.26Q 876.02 -348.9 876.02 -338.08Q 876.02 -335.22 875.23 -329.32Q 874.43 -323.44 871.88 -316.75Q 852.16 -267.43 816.2 -224.63Q 780.23 -181.84 731.39 -149.21Q 682.55 -116.6 623.99 -98.3Q 565.44 -80 500.52 -80Q 431.47 -80 369.1 -101Q 306.73 -122.01 254.55 -160.19Q 202.36 -198.38 164.17 -250.41Q 125.98 -302.44 104.98 -364.96Q 83.98 -427.5 83.98 -496.23Q 83.98 -558.6 101.8 -616.83Q 119.62 -675.06 152.56 -725.51Q 185.5 -775.94 231.16 -814.61Q 276.82 -853.27 332.19 -875.86Q 337.92 -878.41 343.8 -879.2Q 349.69 -880 352.87 -880Q 364.02 -880 369.9 -872.99Q 375.78 -866 375.78 -858.35Q 375.78 -855.82 375.15 -851.68Q 374.52 -847.54 371.65 -841.49Q 364.33 -823.67 358.6 -800.44Q 352.87 -777.21 349.69 -751.12Q 346.51 -725.03 346.51 -697.98Q 346.51 -615.56 372.28 -549.05Q 398.06 -482.55 445.8 -435.13Q 493.53 -387.72 560.34 -362.43Q 627.17 -337.12 709.28 -337.12Z",
         };
         if (!d2dFactory_) return;
         for (int idx = 0; idx < 11; ++idx) {
@@ -19136,6 +19211,155 @@ class Renderer {
         if (!levelIconsBuilt_) { BuildLevelIconGeometries(); levelIconsBuilt_ = true; }
         if (idx < 0 || idx > 10) idx = 0;
         ID2D1Geometry* g = levelIconGeom_[idx].Get();
+        if (!g) return;
+        const float sc = s / 960.0f;
+        D2D1_MATRIX_3X2_F old;
+        target_->GetTransform(&old);
+        const D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) *
+            D2D1::Matrix3x2F::Translation(c.x - 480.0f * sc, c.y + 480.0f * sc);
+        target_->SetTransform(m * old);
+        target_->FillGeometry(g, brush);
+        target_->SetTransform(old);
+    }
+
+    // Named UI symbols shared by the calendar, clipboard and chat surfaces
+    // (ICON-LIST.txt). Paths come from the staged icons/ set, normalized
+    // into the same 960-box as the dock glyphs by mkicons_ui.py.
+    enum {
+        SymChevronLeft = 0, SymChevronRight, SymPlus, SymLink, SymPin, SymPinFill,
+        SymStar, SymStarFill, SymEllipsis, SymClock, SymRestart, SymArrowUp,
+        SymStopFill, kSymCount
+    };
+    ComPtr<ID2D1PathGeometry> symGeom_[kSymCount];
+    bool symsBuilt_ = false;
+
+    void BuildSymbolGeometries() {
+        static const char* const kSymSvg[kSymCount] = {
+            // chevron.left
+            "M 254.33 -480Q 254.33 -488.06 257.26 -494.66Q 260.19 -501.27 266.06 -506.76L 642.98 -869.37Q 653.6 -880 669 -880Q 679.26 -880 687.52 -875.24Q 695.77 -870.48 700.72 -862.22Q 705.67 -853.97 705.67 -843.71Q 705.67 -829.05 695.03 -818.04L 343.79 -480L 695.03 -142.33Q 705.67 -131.32 705.67 -116.66Q 705.67 -106.03 700.72 -97.78Q 695.77 -89.52 687.52 -84.76Q 679.26 -80 669 -80Q 653.6 -80 642.98 -90.63L 266.06 -453.24Q 260.19 -458.73 257.26 -465.51Q 254.33 -472.31 254.33 -480Z",
+            // chevron.right
+            "M 705.67 -480Q 705.67 -472.31 702.74 -465.51Q 699.81 -458.73 693.94 -453.24L 317.02 -90.63Q 306.4 -80 291 -80Q 280.74 -80 272.48 -84.76Q 264.23 -89.52 259.28 -97.78Q 254.33 -106.03 254.33 -116.66Q 254.33 -131.32 264.97 -142.33L 616.21 -480L 264.97 -818.04Q 254.33 -829.05 254.33 -843.71Q 254.33 -853.97 259.28 -862.22Q 264.23 -870.48 272.48 -875.24Q 280.74 -880 291 -880Q 306.4 -880 317.02 -869.37L 693.94 -506.76Q 699.81 -501.27 702.74 -494.66Q 705.67 -488.06 705.67 -480Z",
+            // plus
+            "M 80 -479.81Q 80 -490.07 85.12 -498.43Q 90.26 -506.8 98.62 -511.92Q 106.98 -517.05 117.24 -517.05L 442.95 -517.05L 442.95 -842.76Q 442.95 -852.65 447.88 -861.19Q 452.83 -869.74 461.38 -874.88Q 469.93 -880 479.81 -880Q 490.07 -880 498.62 -874.88Q 507.17 -869.74 512.12 -861.19Q 517.05 -852.65 517.05 -842.76L 517.05 -517.05L 842.76 -517.05Q 853.02 -517.05 861.38 -511.92Q 869.74 -506.8 874.88 -498.43Q 880 -490.07 880 -479.81Q 880 -469.93 874.88 -461.38Q 869.74 -452.83 861.38 -447.88Q 853.02 -442.95 842.76 -442.95L 517.05 -442.95L 517.05 -117.24Q 517.05 -106.98 512.12 -98.62Q 507.17 -90.26 498.62 -85.12Q 490.07 -80 479.81 -80Q 469.93 -80 461.38 -85.12Q 452.83 -90.26 447.88 -98.62Q 442.95 -106.98 442.95 -117.24L 442.95 -442.95L 117.24 -442.95Q 106.98 -442.95 98.62 -447.88Q 90.26 -452.83 85.12 -461.38Q 80 -469.93 80 -479.81Z",
+            // link
+            "M 471.11 -635.05Q 511.4 -630.61 538.19 -617.73Q 565 -604.84 585.14 -584.7Q 619.21 -550.64 635.94 -511.25Q 652.68 -471.85 652.68 -430.83Q 652.68 -389.81 635.79 -350.57Q 618.91 -311.32 585.44 -277.86L 454.82 -147.24Q 421.65 -113.77 382.4 -96.88Q 343.17 -80 302.14 -80Q 261.12 -80 221.73 -96.74Q 182.34 -113.48 148.28 -147.54Q 114.22 -181.59 97.48 -220.99Q 80.74 -260.38 80.74 -301.4Q 80.74 -342.43 97.62 -381.66Q 114.51 -420.91 147.97 -454.08L 265.27 -571.37Q 262 -554.79 263.79 -537.16Q 265.56 -519.54 272.07 -504.44L 187.96 -420.02Q 153.9 -385.96 142.35 -344.8Q 130.8 -303.62 142.06 -262.31Q 153.3 -220.99 187.67 -186.64Q 221.44 -152.87 262.75 -141.61Q 304.07 -130.36 345.38 -141.91Q 386.7 -153.46 420.76 -187.52L 545.46 -312.21Q 579.52 -345.97 590.92 -387.3Q 602.33 -428.61 591.07 -470.08Q 579.81 -511.54 545.75 -545.31Q 525.02 -566.34 496.59 -577.89Q 468.16 -589.44 426.98 -590.62ZM 488.89 -324.95Q 448.6 -329.39 421.81 -342.27Q 395 -355.16 374.86 -375.3Q 340.79 -409.36 324.06 -448.75Q 307.32 -488.15 307.32 -529.17Q 307.32 -570.19 324.21 -609.43Q 341.09 -648.68 374.56 -682.14L 505.18 -812.76Q 538.35 -846.23 577.44 -863.12Q 616.54 -880 657.7 -880Q 698.88 -880 738.27 -863.26Q 777.66 -846.52 811.72 -812.46Q 845.49 -778.41 862.38 -739.01Q 879.26 -699.62 879.26 -658.6Q 879.26 -617.57 862.38 -578.34Q 845.49 -539.09 812.03 -505.92L 694.73 -388.63Q 698 -405.21 696.21 -422.84Q 694.44 -440.46 687.93 -455.56L 772.04 -539.98Q 806.1 -574.04 817.51 -615.2Q 828.9 -656.38 817.65 -697.69Q 806.39 -739.01 772.33 -773.36Q 738.27 -807.13 697.11 -818.39Q 655.93 -829.64 614.62 -818.09Q 573.3 -806.54 539.24 -772.48L 414.54 -647.79Q 380.48 -614.03 369.08 -572.7Q 357.67 -531.39 368.93 -489.92Q 380.19 -448.46 414.25 -414.69Q 434.98 -393.66 463.26 -382.11Q 491.55 -370.56 532.72 -369.38Z",
+            // pin
+            "M 480 -80Q 477.04 -80 472.61 -86.86Q 468.17 -93.71 463.74 -105.69Q 459.29 -117.65 456.2 -133.39Q 453.11 -149.11 453.11 -166.6L 453.11 -366.12L 506.89 -366.12L 506.89 -166.6Q 506.89 -149.11 503.94 -133.39Q 500.98 -117.65 496.4 -105.69Q 491.83 -93.71 487.39 -86.86Q 482.96 -80 480 -80ZM 264.61 -342.18Q 242.83 -342.18 230.05 -354.43Q 217.28 -366.66 217.28 -386.55Q 217.28 -424.75 236.77 -460.63Q 256.27 -496.53 291.77 -525.31Q 327.26 -554.08 375.13 -571.15Q 423 -588.23 480 -588.23Q 537 -588.23 585.01 -571.15Q 633.01 -554.08 668.37 -525.31Q 703.73 -496.53 723.23 -460.63Q 742.72 -424.75 742.72 -386.55Q 742.72 -366.66 729.95 -354.43Q 717.17 -342.18 695.66 -342.18ZM 275.36 -387.1L 684.64 -387.1Q 697.28 -387.1 695.66 -401.08Q 693.51 -426.9 677.24 -452.3Q 660.97 -477.71 632.6 -498.56Q 604.23 -519.39 565.64 -532.03Q 527.06 -544.67 480 -544.67Q 433.21 -544.67 394.49 -532.03Q 355.77 -519.39 327.4 -498.56Q 299.03 -477.71 282.76 -452.3Q 266.49 -426.9 264.34 -401.08Q 262.72 -387.1 275.36 -387.1ZM 264.07 -845.85Q 264.07 -860.63 274.42 -870.32Q 284.78 -880 301.98 -880L 658.29 -880Q 675.22 -880 685.58 -870.32Q 695.93 -860.63 695.93 -845.85Q 695.93 -830.79 683.82 -814.65Q 674.95 -802.55 658.96 -788.31Q 642.95 -774.05 623.19 -759.26Q 603.42 -744.47 582.72 -731.02L 595.36 -549.51L 548.03 -549.51L 535.4 -751.99Q 534.85 -757.92 538.63 -760.07Q 557.44 -769.75 574.26 -780.5Q 591.06 -791.25 604.23 -801.34Q 617.41 -811.43 625.34 -819.09Q 633.27 -826.76 634.08 -830.24Q 635.69 -833.48 634.08 -835.63Q 632.47 -837.78 629.24 -837.78L 330.76 -837.78Q 327.53 -837.78 325.92 -835.63Q 324.31 -833.48 325.92 -830.24Q 326.73 -826.76 334.66 -819.09Q 342.59 -811.43 355.77 -801.34Q 368.94 -791.25 385.88 -780.5Q 402.83 -769.75 421.37 -760.07Q 425.15 -757.92 424.6 -751.99L 412.23 -549.51L 364.91 -549.51L 377.28 -731.02Q 356.58 -744.47 336.81 -759.26Q 317.05 -774.05 301.04 -788.31Q 285.05 -802.55 276.18 -814.65Q 264.07 -830.79 264.07 -845.85Z",
+            // pin.fill
+            "M 217.28 -386.55Q 217.28 -423.66 235.97 -459.29Q 254.66 -494.92 289.21 -523.96Q 323.77 -553.01 371.36 -570.21L 382.65 -731.02Q 359.53 -744.2 338.69 -758.86Q 317.84 -773.51 301.71 -787.76Q 285.58 -802.02 276.7 -814.11Q 270.25 -822.45 267.16 -830.52Q 264.07 -838.59 264.07 -845.85Q 264.07 -860.63 274.42 -870.32Q 284.78 -880 301.98 -880L 658.29 -880Q 675.22 -880 685.58 -870.32Q 695.93 -860.63 695.93 -845.85Q 695.93 -838.59 692.84 -830.52Q 689.75 -822.45 683.57 -814.11Q 674.42 -802.02 658.29 -787.89Q 642.16 -773.78 621.31 -759.13Q 600.47 -744.47 577.35 -731.02L 588.64 -570.21Q 636.5 -553.01 671.06 -523.96Q 705.61 -494.92 724.17 -459.29Q 742.72 -423.66 742.72 -386.55Q 742.72 -366.66 729.95 -354.43Q 717.17 -342.18 695.66 -342.18L 506.89 -342.18L 506.89 -166.6Q 506.89 -149.11 503.94 -133.39Q 500.98 -117.65 496.4 -105.69Q 491.83 -93.71 487.39 -86.86Q 482.96 -80 480 -80Q 477.04 -80 472.61 -86.86Q 468.17 -93.71 463.74 -105.69Q 459.29 -117.65 456.2 -133.39Q 453.11 -149.11 453.11 -166.6L 453.11 -342.18L 264.61 -342.18Q 242.83 -342.18 230.05 -354.43Q 217.28 -366.66 217.28 -386.55Z",
+            // star
+            "M 234.78 -106.69Q 224.94 -113.99 222.84 -126.35Q 220.73 -138.71 226.63 -156.4L 303.32 -386.19L 106.41 -527.75Q 91.51 -538.43 85.76 -549.66Q 80 -560.9 83.94 -572.69Q 87.59 -584.22 98.82 -590.11Q 110.06 -596.01 128.59 -595.73L 370.46 -594.33L 444.32 -825.22Q 449.94 -842.92 458.8 -851.77Q 467.64 -860.62 480 -860.62Q 492.36 -860.62 501.07 -851.77Q 509.77 -842.92 515.68 -825.22L 589.27 -594.33L 831.12 -595.73Q 849.94 -596.01 861.03 -590.11Q 872.13 -584.22 876.06 -572.69Q 880 -560.9 874.24 -549.66Q 868.49 -538.43 853.31 -527.75L 656.4 -386.19L 733.09 -156.4Q 739.27 -138.71 737.03 -126.35Q 734.78 -113.99 725.22 -106.69Q 715.11 -99.38 702.75 -101.49Q 690.39 -103.6 675.23 -114.55L 480 -257.81L 284.49 -114.55Q 269.33 -103.6 256.97 -101.49Q 244.61 -99.38 234.78 -106.69ZM 278.6 -166.79Q 279.44 -165.67 282.25 -167.64L 463.42 -304.72Q 471.29 -310.9 479.86 -310.9Q 488.42 -310.9 496.58 -304.72L 677.47 -167.64Q 680.56 -165.67 681.4 -166.79Q 681.97 -167.36 681.12 -170.46L 607.52 -385.34Q 605.28 -391.8 605.56 -397.42Q 605.84 -403.04 608.65 -407.81Q 611.46 -412.58 617.36 -416.52L 803.32 -546.57Q 806.12 -548.54 805.56 -549.66Q 805.28 -550.79 801.9 -550.79L 574.66 -547.69Q 564.55 -547.42 558.08 -551.91Q 551.63 -556.4 548.26 -566.24L 482.25 -783.37Q 481.4 -786.74 480 -786.74Q 478.6 -786.74 477.47 -783.37L 411.46 -566.24Q 408.37 -556.4 401.77 -551.91Q 395.17 -547.42 385.06 -547.69L 158.1 -550.79Q 154.72 -550.79 154.16 -549.66Q 153.6 -548.54 156.4 -546.57L 342.64 -416.52Q 348.26 -412.58 351.21 -407.81Q 354.16 -403.04 354.3 -397.42Q 354.44 -391.8 352.19 -385.34L 278.6 -170.46Q 277.75 -167.36 278.6 -166.79Z",
+            // star.fill
+            "M 234.78 -106.69Q 224.94 -113.99 222.84 -126.35Q 220.73 -138.71 226.63 -156.4L 303.32 -386.19L 106.41 -527.75Q 91.51 -538.43 85.76 -549.66Q 80 -560.9 83.94 -572.69Q 87.59 -584.22 98.82 -589.97Q 110.06 -595.73 128.59 -595.73L 370.46 -595.73L 444.32 -825.22Q 449.94 -842.92 458.8 -851.77Q 467.64 -860.62 480 -860.62Q 492.36 -860.62 501.07 -851.77Q 509.77 -842.92 515.68 -825.22L 589.27 -595.73L 831.12 -595.73Q 849.94 -595.73 861.03 -589.97Q 872.13 -584.22 876.06 -572.69Q 880 -560.9 874.24 -549.66Q 868.49 -538.43 853.31 -527.75L 656.4 -386.19L 733.09 -156.4Q 739.27 -138.71 737.03 -126.35Q 734.78 -113.99 725.22 -106.69Q 715.11 -99.38 702.75 -101.49Q 690.39 -103.6 675.23 -114.55L 480 -257.81L 284.49 -114.55Q 269.33 -103.6 256.97 -101.49Q 244.61 -99.38 234.78 -106.69Z",
+            // ellipsis
+            "M 160.18 -400Q 137.91 -400 119.75 -410.79Q 101.59 -421.59 90.8 -439.74Q 80 -457.9 80 -479.83Q 80 -502.1 90.8 -520.26Q 101.59 -538.41 119.75 -549.21Q 137.91 -560 160.18 -560Q 182.11 -560 200.43 -549.21Q 218.76 -538.41 229.55 -520.26Q 240.34 -502.1 240.34 -479.83Q 240.34 -457.9 229.55 -439.74Q 218.76 -421.59 200.43 -410.79Q 182.11 -400 160.18 -400ZM 479.83 -400Q 457.9 -400 439.74 -410.79Q 421.59 -421.59 410.79 -439.74Q 400 -457.9 400 -479.83Q 400 -502.1 410.79 -520.26Q 421.59 -538.41 439.74 -549.21Q 457.9 -560 479.83 -560Q 502.1 -560 520.26 -549.21Q 538.41 -538.41 549.21 -520.26Q 560 -502.1 560 -479.83Q 560 -457.9 549.21 -439.74Q 538.41 -421.59 520.26 -410.79Q 502.1 -400 479.83 -400ZM 799.82 -400Q 777.89 -400 759.57 -410.79Q 741.24 -421.59 730.45 -439.74Q 719.66 -457.9 719.66 -479.83Q 719.66 -502.1 730.45 -520.26Q 741.24 -538.41 759.57 -549.21Q 777.89 -560 799.82 -560Q 822.09 -560 840.25 -549.21Q 858.41 -538.41 869.2 -520.26Q 880 -502.1 880 -479.83Q 880 -457.9 869.2 -439.74Q 858.41 -421.59 840.25 -410.79Q 822.09 -400 799.82 -400Z",
+            // clock
+            "M 267.34 -439.62Q 257.19 -439.62 250.44 -446.53Q 243.68 -453.43 243.68 -463.57Q 243.68 -473.4 250.44 -480.3Q 257.19 -487.21 267.34 -487.21L 455.89 -487.21L 455.89 -737.51Q 455.89 -747.33 462.8 -754.25Q 469.71 -761.15 479.54 -761.15Q 489.67 -761.15 496.58 -754.25Q 503.5 -747.33 503.5 -737.51L 503.5 -463.57Q 503.5 -453.43 496.58 -446.53Q 489.67 -439.62 479.54 -439.62ZM 479.84 -80Q 413.82 -80 353.78 -100.11Q 293.74 -120.23 243.84 -157.08Q 193.94 -193.94 157.08 -243.84Q 120.23 -293.74 100.11 -353.78Q 80 -413.82 80 -479.84Q 80 -546.18 100.11 -606.07Q 120.23 -665.95 157.08 -716.01Q 193.94 -766.06 243.84 -802.76Q 293.74 -839.46 353.78 -859.73Q 413.82 -880 479.84 -880Q 546.18 -880 606.07 -859.73Q 665.95 -839.46 716.01 -802.76Q 766.06 -766.06 802.76 -716.01Q 839.46 -665.95 859.73 -606.07Q 880 -546.18 880 -479.84Q 880 -413.82 859.73 -353.78Q 839.46 -293.74 802.76 -243.84Q 766.06 -193.94 716.01 -157.08Q 665.95 -120.23 606.07 -100.11Q 546.18 -80 479.84 -80ZM 479.84 -137.11Q 536.66 -137.11 588.1 -154.47Q 639.54 -171.82 682.38 -203.3Q 725.22 -234.78 756.7 -277.62Q 788.18 -320.46 805.37 -371.75Q 822.57 -423.03 822.57 -479.84Q 822.57 -536.66 805.37 -588.1Q 788.18 -639.54 756.7 -682.38Q 725.22 -725.22 682.38 -756.7Q 639.54 -788.18 588.1 -805.37Q 536.66 -822.57 479.84 -822.57Q 423.03 -822.57 371.75 -805.37Q 320.46 -788.18 277.62 -756.7Q 234.78 -725.22 203.3 -682.38Q 171.82 -639.54 154.47 -588.1Q 137.11 -536.66 137.11 -479.84Q 137.11 -423.03 154.47 -371.75Q 171.82 -320.46 203.3 -277.62Q 234.78 -234.78 277.62 -203.3Q 320.46 -171.82 371.75 -154.47Q 423.03 -137.11 479.84 -137.11Z",
+            // arrow.clockwise
+            "M 153.91 -406.24Q 153.91 -460.22 170.36 -509.01Q 186.83 -557.8 216.7 -598.65Q 246.59 -639.51 287.44 -669.39Q 328.29 -699.27 377.08 -715.72Q 425.87 -732.18 479.85 -732.18Q 500.64 -732.18 519.99 -729.87Q 539.33 -727.56 555.2 -724.1L 444.05 -835.53Q 440.59 -839.57 438.86 -844.2Q 437.13 -848.82 437.13 -854.02Q 437.13 -864.98 444.2 -872.49Q 451.27 -880 461.96 -880Q 473.79 -880 480.73 -872.2L 637.49 -712.55Q 646.43 -703.6 646.43 -692.34Q 646.43 -687.14 644.41 -682.09Q 642.39 -677.03 637.49 -672.13L 480.73 -513.93Q 472.93 -506.71 462.24 -506.71Q 451.57 -506.71 444.35 -513.93Q 437.13 -521.14 437.13 -532.11Q 437.13 -537.02 438.86 -541.78Q 440.59 -546.55 444.35 -550.3L 566.76 -672.41Q 548.57 -677.03 526.34 -679.2Q 504.11 -681.37 479.85 -681.37Q 422.98 -681.37 373.18 -660Q 323.38 -638.64 285.57 -600.82Q 247.74 -563 226.37 -513.2Q 205.02 -463.4 205.02 -406.53Q 205.02 -349.37 226.37 -299.57Q 247.74 -249.76 285.57 -211.94Q 323.38 -174.12 373.18 -152.75Q 422.98 -131.39 479.85 -131.39Q 537.02 -131.39 586.82 -152.75Q 636.62 -174.12 674.43 -211.94Q 712.26 -249.76 733.63 -299.57Q 754.98 -349.37 754.98 -406.53Q 754.98 -417.79 761.63 -425.29Q 768.27 -432.8 779.53 -432.8Q 791.36 -432.8 798.72 -425.29Q 806.09 -417.79 806.09 -406.24Q 806.09 -351.97 789.64 -303.18Q 773.17 -254.39 743.15 -213.67Q 713.13 -172.96 672.41 -142.94Q 631.71 -112.92 582.92 -96.46Q 534.13 -80 479.85 -80Q 425.87 -80 377.08 -96.46Q 328.29 -112.92 287.44 -142.94Q 246.59 -172.96 216.7 -213.67Q 186.83 -254.39 170.36 -303.18Q 153.91 -351.97 153.91 -406.24Z",
+            // arrow.up
+            "M 480 -80Q 466.15 -80 457.08 -88.91Q 448 -97.82 448 -111.67L 448 -691.96L 451.63 -811.71L 470.76 -804.79L 331.54 -653.36L 214.43 -537.57Q 210.14 -533.61 204.21 -531.3Q 198.27 -528.99 191.67 -528.99Q 178.48 -528.99 169.57 -538.06Q 160.66 -547.13 160.66 -560.66Q 160.66 -573.52 170.56 -583.76L 455.92 -869.11Q 461.2 -874.39 467.3 -877.19Q 473.4 -880 480 -880Q 486.6 -880 492.7 -877.19Q 498.8 -874.39 504.08 -869.11L 789.44 -583.76Q 799.34 -573.52 799.34 -560.66Q 799.34 -547.13 790.43 -538.06Q 781.52 -528.99 768.33 -528.99Q 761.73 -528.99 755.79 -531.3Q 749.86 -533.61 745.57 -537.57L 628.46 -653.36L 488.91 -804.79L 508.37 -811.71L 512 -691.96L 512 -111.67Q 512 -97.82 502.92 -88.91Q 493.85 -80 480 -80Z",
+            // stop.fill
+            "M 80.19 -184.19L 80.19 -775.81Q 80.19 -824.82 108.17 -852.41Q 136.15 -880 185.93 -880L 774.07 -880Q 824.24 -880 852.03 -852.41Q 879.81 -824.82 879.81 -775.81L 879.81 -184.19Q 879.81 -135.18 852.03 -107.59Q 824.24 -80 774.07 -80L 185.93 -80Q 136.15 -80 108.17 -107.59Q 80.19 -135.18 80.19 -184.19Z",
+        };
+        if (!d2dFactory_) return;
+        for (int idx = 0; idx < kSymCount; ++idx) {
+            ComPtr<ID2D1PathGeometry> g;
+            if (FAILED(d2dFactory_->CreatePathGeometry(&g)) || !g) continue;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(g->Open(&sink)) || !sink) continue;
+            sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+            const char* p = kSymSvg[idx];
+            float cx = 0, cy = 0, sx = 0, sy = 0, lcx = 0, lcy = 0, lqx = 0, lqy = 0;
+            char cmd = 0, prevC = 0;
+            bool fig = false;
+            auto skip = [&]() { while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n') ++p; };
+            auto num = [&](float& v) -> bool {
+                skip();
+                char* e = nullptr;
+                double d = strtod(p, &e);
+                if (e == p) return false;
+                v = static_cast<float>(d); p = e; return true;
+            };
+            auto isCmd = [](char ch) -> bool {
+                return ch != '\0' && strchr("MmLlHhVvCcSsQqTtZz", ch) != nullptr;
+            };
+            auto closeFig = [&]() { if (fig) { sink->EndFigure(D2D1_FIGURE_END_CLOSED); fig = false; } };
+            while (*p) {
+                skip();
+                if (!*p) break;
+                if (isCmd(*p)) { cmd = *p; ++p; }
+                if (!cmd) break;
+                const bool rel = (cmd >= 'a' && cmd <= 'z');
+                const char C = rel ? static_cast<char>(cmd - 32) : cmd;
+                if (C == 'M') {
+                    float x, y; if (!(num(x) && num(y))) break;
+                    if (rel) { x += cx; y += cy; }
+                    closeFig();
+                    sink->BeginFigure(D2D1::Point2F(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                    fig = true; cx = x; cy = y; sx = x; sy = y;
+                    cmd = rel ? 'l' : 'L';
+                } else if (C == 'L') {
+                    float x, y; if (!(num(x) && num(y))) break;
+                    if (rel) { x += cx; y += cy; }
+                    sink->AddLine(D2D1::Point2F(x, y)); cx = x; cy = y;
+                } else if (C == 'H') {
+                    float x; if (!num(x)) break; if (rel) x += cx;
+                    sink->AddLine(D2D1::Point2F(x, cy)); cx = x;
+                } else if (C == 'V') {
+                    float y; if (!num(y)) break; if (rel) y += cy;
+                    sink->AddLine(D2D1::Point2F(cx, y)); cy = y;
+                } else if (C == 'C') {
+                    float x1, y1, x2, y2, x, y;
+                    if (!(num(x1) && num(y1) && num(x2) && num(y2) && num(x) && num(y))) break;
+                    if (rel) { x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy; }
+                    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2),
+                                                        D2D1::Point2F(x, y)));
+                    lcx = x2; lcy = y2; cx = x; cy = y;
+                } else if (C == 'S') {
+                    float x2, y2, x, y;
+                    if (!(num(x2) && num(y2) && num(x) && num(y))) break;
+                    if (rel) { x2 += cx; y2 += cy; x += cx; y += cy; }
+                    const bool sm = (prevC == 'C' || prevC == 'S');
+                    const float x1 = sm ? 2 * cx - lcx : cx;
+                    const float y1 = sm ? 2 * cy - lcy : cy;
+                    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2),
+                                                        D2D1::Point2F(x, y)));
+                    lcx = x2; lcy = y2; cx = x; cy = y;
+                } else if (C == 'Q') {
+                    float x1, y1, x, y;
+                    if (!(num(x1) && num(y1) && num(x) && num(y))) break;
+                    if (rel) { x1 += cx; y1 += cy; x += cx; y += cy; }
+                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(x1, y1),
+                                                          D2D1::Point2F(x, y)));
+                    lqx = x1; lqy = y1; cx = x; cy = y;
+                } else if (C == 'T') {
+                    float x, y; if (!(num(x) && num(y))) break;
+                    if (rel) { x += cx; y += cy; }
+                    const bool sm = (prevC == 'Q' || prevC == 'T');
+                    const float x1 = sm ? 2 * cx - lqx : cx;
+                    const float y1 = sm ? 2 * cy - lqy : cy;
+                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(x1, y1),
+                                                          D2D1::Point2F(x, y)));
+                    lqx = x1; lqy = y1; cx = x; cy = y;
+                } else if (C == 'Z') {
+                    closeFig(); cx = sx; cy = sy;
+                } else {
+                    break;  // unsupported command: stop parsing this path
+                }
+                prevC = C;
+            }
+            closeFig();
+            if (FAILED(sink->Close())) { symGeom_[idx].Reset(); continue; }
+            symGeom_[idx] = g;
+        }
+    }
+
+    // Draws one named symbol, scaled about `c` to fit the `s` box.
+    void DrawSymbol(D2D1_POINT_2F c, float s, int sym, ID2D1Brush* brush) {
+        if (!brush || sym < 0 || sym >= kSymCount) return;
+        if (!symsBuilt_) { BuildSymbolGeometries(); symsBuilt_ = true; }
+        ID2D1Geometry* g = symGeom_[sym].Get();
         if (!g) return;
         const float sc = s / 960.0f;
         D2D1_MATRIX_3X2_F old;
@@ -19827,27 +20051,17 @@ class Renderer {
     // as the dock: a filled shape with no stroke, and a stroked glyph inside.
     // kind 0 = history (clock), 1 = new chat (plus).
     void DrawChatIconButton(D2D1_RECT_F r, int kind, bool accent) {
-        const float rad = std::min(r.right - r.left, r.bottom - r.top) * 0.5f;
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(r, rad, rad),
-            AcquireBrush(accent ? WithAlpha(currentAccent_, 0.95f * settingsOpacity_)
-                                : WithAlpha(material_.textTertiary, 0.20f * settingsOpacity_)));
+        // No pill behind the glyph, and the glyph itself ~40% bigger than the
+        // old boxed version; "on" state reads through the accent ink instead
+        // of a filled background.
         ID2D1SolidColorBrush* ink = AcquireBrush(
-            WithAlpha(accent ? D2D1::ColorF(1.0f, 1.0f, 1.0f) : material_.textPrimary,
+            WithAlpha(accent ? currentAccent_ : material_.textPrimary,
                       (accent ? 0.98f : 0.90f) * settingsOpacity_));
         if (!ink) return;
         const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
-        const float s = std::min(r.right - r.left, r.bottom - r.top) * 0.21f;
-        const float t = std::max(1.2f, s * 0.30f);
-        if (kind == 0) {
-            target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s, s), ink, t);
-            target_->DrawLine(D2D1::Point2F(cx, cy - s * 0.55f), D2D1::Point2F(cx, cy), ink, t);
-            target_->DrawLine(D2D1::Point2F(cx, cy), D2D1::Point2F(cx + s * 0.5f, cy + s * 0.25f),
-                              ink, t);
-        } else {
-            target_->DrawLine(D2D1::Point2F(cx - s, cy), D2D1::Point2F(cx + s, cy), ink, t);
-            target_->DrawLine(D2D1::Point2F(cx, cy - s), D2D1::Point2F(cx, cy + s), ink, t);
-        }
+        DrawSymbol(D2D1::Point2F(cx, cy),
+                   std::min(r.right - r.left, r.bottom - r.top) * 0.64f,
+                   (kind == 0) ? SymClock : SymRestart, ink);
     }
 
     void DrawChatHeaderPill(D2D1_RECT_F pill, const std::wstring& label, bool accent) {
@@ -19901,16 +20115,12 @@ class Renderer {
 
         // Alignment is inherited state on the shared DWrite formats, and other
         // tabs leave them centred or trailing. Pin both for the whole field so
-        // the caret, the placeholder and the draft all start where the sparkle is.
+        // the caret, the placeholder and the draft all start at the field's
+        // left edge.
         IDWriteTextFormat* fieldFmt = textFormat_.Get();
         if (fieldFmt) {
             fieldFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             fieldFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        }
-
-        if (ID2D1SolidColorBrush* glyph = AcquireBrush(
-                WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
-            DrawDockIcon(D2D1::Point2F(field.left + 19.0f, midY), 15.0f, 6, glyph);
         }
 
         // Send: a filled accent circle with an arrow, which becomes a stop square
@@ -19932,25 +20142,11 @@ class Renderer {
                 WithAlpha(sending ? material_.textPrimary : D2D1::ColorF(1.0f, 1.0f, 1.0f),
                           0.96f * settingsOpacity_))) {
             const float ccx = (chip.left + chip.right) * 0.5f;
-            if (sending) {
-                const float sq = discD * 0.20f;
-                target_->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(ccx - sq, midY - sq, ccx + sq, midY + sq),
-                                      1.5f, 1.5f),
-                    ink);
-            } else {
-                const float tip = discD * 0.26f;
-                const float th = std::max(1.5f, discD * 0.075f);
-                target_->DrawLine(D2D1::Point2F(ccx, midY + tip), D2D1::Point2F(ccx, midY - tip),
-                                  ink, th);
-                target_->DrawLine(D2D1::Point2F(ccx, midY - tip),
-                                  D2D1::Point2F(ccx - tip * 0.62f, midY - tip * 0.30f), ink, th);
-                target_->DrawLine(D2D1::Point2F(ccx, midY - tip),
-                                  D2D1::Point2F(ccx + tip * 0.62f, midY - tip * 0.30f), ink, th);
-            }
+            DrawSymbol(D2D1::Point2F(ccx, midY), discD * (sending ? 0.56f : 0.50f),
+                       sending ? SymStopFill : SymArrowUp, ink);
         }
 
-        const float areaLeft = field.left + 38.0f;
+        const float areaLeft = field.left + 14.0f;
         const float areaRight = chip.left - 10.0f;
         const float areaW = std::max(8.0f, areaRight - areaLeft);
 
@@ -20268,7 +20464,7 @@ class Renderer {
                 }
             }
 
-            if (!turn.note.empty()) {
+            if (!turn.note.empty() && turn.acted) {
                 if (IDWriteTextFormat* nf = smallTextFormat_.Get()) {
                     nf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     nf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -20347,8 +20543,8 @@ class Renderer {
             const std::wstring keys = FitText(keysText, tf, keysW);
             target_->DrawTextW(keys.c_str(), static_cast<UINT32>(keys.size()), tf,
                                D2D1::RectF(keysX, hintTop, keysX + keysW, hintTop + f.hintH),
-                               AcquireBrush(WithAlpha(material_.textTertiary,
-                                                      0.85f * settingsOpacity_)),
+                               AcquireBrush(WithAlpha(material_.textSecondary,
+                                                      0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -20356,8 +20552,8 @@ class Renderer {
             target_->DrawTextW(modelFit.c_str(), static_cast<UINT32>(modelFit.size()), tf,
                                D2D1::RectF(modelX, hintTop, rect.right - padX,
                                            hintTop + f.hintH),
-                               AcquireBrush(WithAlpha(material_.textTertiary,
-                                                      0.85f * settingsOpacity_)),
+                               AcquireBrush(WithAlpha(material_.textSecondary,
+                                                      0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -20439,8 +20635,8 @@ class Renderer {
                 target_->DrawTextW(meta, static_cast<UINT32>(wcslen(meta)), tf,
                                    D2D1::RectF(row.left + 8.0f, row.top + 21.0f,
                                                row.right - 8.0f, row.top + rowH - 1.0f),
-                                   AcquireBrush(WithAlpha(material_.textTertiary,
-                                                          0.85f * settingsOpacity_)),
+                                   AcquireBrush(WithAlpha(material_.textSecondary,
+                                                          0.95f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             g_chatHistoryRows[g_chatHistoryRowCount++] = ChatHitRect(row, g_chatCardRect);
@@ -20465,7 +20661,6 @@ class Renderer {
         const float padX = f.padX;
         const float rightEdge = rect.right - padX;
         const float headerCy = T + f.headerTop + f.headerH * 0.5f;
-        const float pillH = ChatLayout::kChipH;
 
         // Clip to the card. A frame that lands mid-spring (the card is still
         // growing) must never paint the composer or a bubble over the dock and
@@ -20493,30 +20688,10 @@ class Renderer {
         }
 
         {
-            const std::wstring model = ChatModelName(settings);
-            const bool local = ChatEndpointIsLocal(settings.lookupBaseUrl);
-            static const wchar_t* kThinkingLabels[4] = {L"Off", L"Fast", L"Think", L"Deep"};
-            const std::wstring thinking = Loc(kThinkingLabels[ChatThinkingLevel(settings)]);
-
-            const float padPill = 8.0f;
-            IDWriteTextFormat* pillFmt = smallTextFormat_.Get();
-            const float thinkW = MeasureAdvance(thinking, pillFmt) + padPill * 2.0f;
-            // Two square icon buttons: History and New chat.
+            // Two square icon buttons: History and New chat. The model id and
+            // the thinking level moved to the line under the composer.
             const float histW = 26.0f;
             const float newW = 26.0f;
-            // The model id is the widest thing in the card and the only part that
-            // can be arbitrarily long ("nvidia/nemotron-3.5-bolt-e4b"). It gets
-            // whatever the title and the other two pills leave, ellipsized, so the
-            // header can never run into the title on a narrow card.
-            const float titleRoom =
-                MeasureAdvance(Loc(L"Ask"),
-                               boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) +
-                16.0f;
-            const float modelRoom = std::max(
-                54.0f, rightEdge - (L + padX + titleRoom) - thinkW - histW - newW - 18.0f);
-            const std::wstring modelLabel =
-                FitText(model + L"  " + (local ? L"Local" : L"Cloud"), pillFmt, modelRoom);
-            const float modelW = MeasureAdvance(modelLabel, pillFmt) + padPill * 2.0f;
 
             const float newLeft = rightEdge - newW;
             const D2D1_RECT_F newRect =
@@ -20524,26 +20699,14 @@ class Renderer {
             const float histLeft = newLeft - 6.0f - histW;
             const D2D1_RECT_F histRect =
                 D2D1::RectF(histLeft, headerCy - 12.0f, histLeft + histW, headerCy + 12.0f);
-            const float thinkLeft = histLeft - 6.0f - thinkW;
-            const D2D1_RECT_F thinkRect =
-                D2D1::RectF(thinkLeft, headerCy - pillH * 0.5f, thinkLeft + thinkW,
-                            headerCy + pillH * 0.5f);
-            const float modelLeft = thinkLeft - 6.0f - modelW;
-            const D2D1_RECT_F modelRect =
-                D2D1::RectF(modelLeft, headerCy - pillH * 0.5f, modelLeft + modelW,
-                            headerCy + pillH * 0.5f);
 
             // Painted in stage pixels, remembered card-relative: ChatPoint resolves a
             // client click to the card's own origin, and the fixed stage parks the
             // card hundreds of pixels away from it. Storing the stage rects is what
             // made every pill ignore its clicks.
-            g_chatChipModelRect = ChatHitRect(modelRect, rect);
-            g_chatChipThinkRect = ChatHitRect(thinkRect, rect);
             g_chatHistoryRect = ChatHitRect(histRect, rect);
             g_chatClearRect = ChatHitRect(newRect, rect);
 
-            DrawChatHeaderPill(modelRect, modelLabel, false);
-            DrawChatHeaderPill(thinkRect, thinking, false);
             DrawChatIconButton(histRect, 0, g_chatHistoryOpen);
             DrawChatIconButton(newRect, 1, false);
         }
@@ -20626,14 +20789,55 @@ class Renderer {
                                               T + f.composerTop + f.composerH);
         DrawChatField(field, now, L"Ask anything", false);
 
+        // Below the box: keys on the left; on the right the model id and the
+        // thinking level, still clickable (they publish the chip rects the old
+        // header pills used to fill). This is where the model name belongs --
+        // not printed under every bubble.
         if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-            const std::wstring hint = Loc(L"Enter sends  \u00b7  Esc closes  \u00b7  Ctrl+V pastes");
+            const std::wstring hint = Loc(L"Enter sends  \u00b7  Esc closes");
+            const float hintTop = T + f.hintTop;
+            const std::wstring model = ChatModelName(settings);
+            const bool local = ChatEndpointIsLocal(settings.lookupBaseUrl);
+            static const wchar_t* kThinkingLabels[4] = {L"Off", L"Fast", L"Think", L"Deep"};
+            const std::wstring thinking = Loc(kThinkingLabels[ChatThinkingLevel(settings)]);
+            const std::wstring modelLabel = model + L"  " + (local ? L"Local" : L"Cloud");
+            const float thinkW = MeasureAdvance(thinking, tf);
+            const float modelW = MeasureAdvance(modelLabel, tf);
+            const float thinkRight = field.right;
+            const float thinkLeft = thinkRight - thinkW;
+            const float modelRight = thinkLeft - 12.0f;
+            const float modelLeft = modelRight - modelW;
+            const D2D1_RECT_F thinkRect =
+                D2D1::RectF(thinkLeft, hintTop, thinkRight, hintTop + f.hintH);
+            const D2D1_RECT_F modelRect =
+                D2D1::RectF(modelLeft, hintTop, modelRight, hintTop + f.hintH);
+
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             target_->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()), tf,
-                               D2D1::RectF(field.left, T + f.hintTop, field.right,
-                                           T + f.hintTop + f.hintH),
-                               AcquireBrush(WithAlpha(material_.textTertiary,
-                                                      0.82f * settingsOpacity_)),
+                               D2D1::RectF(field.left, hintTop,
+                                           std::max(field.left + 8.0f, modelLeft - 10.0f),
+                                           hintTop + f.hintH),
+                               AcquireBrush(WithAlpha(material_.textSecondary,
+                                                      0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            target_->DrawTextW(modelLabel.c_str(), static_cast<UINT32>(modelLabel.size()),
+                               tf, modelRect,
+                               AcquireBrush(WithAlpha(material_.textSecondary,
+                                                      0.95f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            target_->DrawTextW(thinking.c_str(), static_cast<UINT32>(thinking.size()),
+                               tf, thinkRect,
+                               AcquireBrush(WithAlpha(material_.textSecondary,
+                                                      0.95f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+            // Same card-relative rule as the header buttons above.
+            g_chatChipModelRect = ChatHitRect(modelRect, rect);
+            g_chatChipThinkRect = ChatHitRect(thinkRect, rect);
         }
 
         target_->PopAxisAlignedClip();
@@ -20868,14 +21072,9 @@ class Renderer {
                 const float bcx = cardLeft + cardW * 0.5f, bcy = (bodyTop + bodyBottom) * 0.5f, br = 18.0f;
                 target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bcx, bcy), br, br),
                     AcquireBrush(WithAlpha(D2D1::ColorF(0.2f, 0.5f, 1.0f), 0.9f * settingsOpacity_)));
-                if (iconFormat_) {
-                    iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    target_->DrawTextW(L"\xE71B", 1, iconFormat_.Get(),
-                        D2D1::RectF(bcx - br, bcy - br, bcx + br, bcy + br),
-                        AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * settingsOpacity_)), D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                    iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                if (ID2D1SolidColorBrush* lb =
+                        AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * settingsOpacity_))) {
+                    DrawSymbol(D2D1::Point2F(bcx, bcy), br * 1.05f, SymLink, lb);
                 }
                 if (smallTextFormat_) {
                     smallTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -20941,7 +21140,7 @@ class Renderer {
             const D2D1_COLOR_F btnIdleColor = onDarkFill
                                                   ? WithAlpha(D2D1::ColorF(0.05f, 0.05f, 0.08f), 0.55f * settingsOpacity_)
                                                   : WithAlpha(material_.textTertiary, 0.55f * settingsOpacity_);
-            auto drawBtn = [&](float x, const wchar_t* glyph, const D2D1_COLOR_F& color, bool filled) {
+            auto drawBtn = [&](float x, int sym, const D2D1_COLOR_F& color, bool filled) {
                 const D2D1_RECT_F b = D2D1::RectF(x, btnY, x + btn, btnY + btn);
                 if (filled) {
                     target_->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f, 8.0f),
@@ -20950,21 +21149,17 @@ class Renderer {
                                                   AcquireBrush(WithAlpha(color, 0.55f * btnAlpha * settingsOpacity_)),
                                                   1.0f);
                 }
-                if (iconFormat_) {
-                    iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    D2D1_COLOR_F c = color;
-                    c.a *= btnAlpha;
-                    target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(), b,
-                                       AcquireBrush(c), D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                    iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                D2D1_COLOR_F c = color;
+                c.a *= btnAlpha;
+                if (ID2D1SolidColorBrush* gb = AcquireBrush(c)) {
+                    DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.60f, sym, gb);
                 }
             };
-            drawBtn(pinX, L"\xE718", it.pin ? pinColor : (onDarkFill ? btnOnColor : btnIdleColor), it.pin);
-            drawBtn(favX, it.fav ? L"\xE735" : L"\xE734",
+            drawBtn(pinX, it.pin ? SymPinFill : SymPin,
+                    it.pin ? pinColor : (onDarkFill ? btnOnColor : btnIdleColor), it.pin);
+            drawBtn(favX, it.fav ? SymStarFill : SymStar,
                     it.fav ? favColor : (onDarkFill ? btnOnColor : btnIdleColor), it.fav);
-            drawBtn(menuX, L"\xE712", onDarkFill ? btnOnColor : WithAlpha(material_.textSecondary, 0.8f * settingsOpacity_), false);
+            drawBtn(menuX, SymEllipsis, onDarkFill ? btnOnColor : WithAlpha(material_.textSecondary, 0.8f * settingsOpacity_), false);
         }
         target_->PopAxisAlignedClip();
 
@@ -26908,6 +27103,20 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
             }
 
+            // Calendar nav hover (prev/next/add): the glyph brightens to full
+            // white under the cursor; CalendarHitTest owns the same rects as
+            // the click path, so hover and hit can never disagree.
+            {
+                int calNav = -1;
+                if (ExpandedTabIdAt(g_settings, currentTab) == 2) {
+                    const CalHit ch = CalendarHitTest(xPos, yPos);
+                    if (ch.action >= 1 && ch.action <= 3) calNav = ch.action;
+                }
+                if (g_hoveredCalNav.exchange(calNav) != calNav) {
+                    g_layoutDirty = true;
+                }
+            }
+
             int hoveredSlot = -1;
             if (mediaActive && currentTab == MediaTabIndex(g_settings)) {
                 const MediaContentPoint mediaPt = MediaContentFromClient(xPos, yPos);
@@ -26944,6 +27153,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (g_hoveredLyricsBtn.exchange(false)) {
                 g_layoutDirty = true;
+            if (g_hoveredCalNav.exchange(-1) != -1) {
+                g_layoutDirty = true;
+            }
             }
             // The clipboard card highlight used to stay stuck on the last card
             // after the pointer left the island entirely.
@@ -27780,9 +27992,30 @@ DWORD WINAPI RenderThreadProc(void*) {
         }
 
         const std::vector<IslandKind> kinds = ChooseActivities(snapshot, g_settings, now);
-        g_lyricsTabAvailable.store(
-            g_settings.lyrics && g_settings.media && snapshot.media.available,
-            std::memory_order_relaxed);
+        // Lyrics availability must not flap. Media sessions (browser, Spotify)
+        // drop in and out between polls, and every tab index depends on this
+        // flag: a single-frame flip shifted the Ask tab's index and made
+        // ChatSyncKeyboard grab/release the foreground every frame, which read
+        // as the whole card flashing. Hysteresis: available turns on at once
+        // and turns off only after the session has been gone for 5 seconds.
+        {
+            const bool lyricsNow = g_settings.lyrics && g_settings.media &&
+                                   snapshot.media.available;
+            static double lyricsDownSince = 0.0;
+            const bool lyricsPrev = g_lyricsTabAvailable.load(std::memory_order_relaxed);
+            if (lyricsNow) {
+                lyricsDownSince = 0.0;
+                if (!lyricsPrev) {
+                    g_lyricsTabAvailable.store(true, std::memory_order_relaxed);
+                }
+            } else if (lyricsPrev) {
+                if (lyricsDownSince <= 0.0) lyricsDownSince = now;
+                if (now - lyricsDownSince > 5.0) {
+                    g_lyricsTabAvailable.store(false, std::memory_order_relaxed);
+                    lyricsDownSince = 0.0;
+                }
+            }
+        }
         Activity primary = ActivityForKind(kinds[0], g_settings, snapshot);
         std::optional<Activity> secondary;
         if (kinds.size() >= 2) {
@@ -28207,20 +28440,22 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         const bool draggingOrHover = hover || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 && PtInRect(&pillRect, cursor));
 
-        // Ctrl+hover see-through: holding Ctrl while hovering makes the island
-        // transparent and click-through in ANY state, so clicks pass through
-        // to windows underneath. Releasing Ctrl or moving away restores it.
-        const bool ctrlHeld = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        const bool ctrlHoverCT = hover && ctrlHeld && !g_lookupUi.open;
-
-        SetClickThrough(hwnd, (primary.kind == IslandKind::Idle && !draggingOrHover && !pinned) || ctrlHoverCT);
+        SetClickThrough(hwnd, primary.kind == IslandKind::Idle && !draggingOrHover && !pinned);
 
         // Check if animating structurally
-        if (std::abs(widthSpring.velocity) > 0.01f || std::abs(widthSpring.target - widthSpring.value) > 0.01f ||
-            std::abs(heightSpring.velocity) > 0.01f || std::abs(heightSpring.target - heightSpring.value) > 0.01f ||
-            std::abs(nudgeSpring.velocity) > 0.01f || std::abs(nudgeSpring.target - nudgeSpring.value) > 0.01f ||
-            std::abs(volumeBarSpring.velocity) > 0.01f || std::abs(volumeBarSpring.target - volumeBarSpring.value) > 0.01f ||
-            renderer.IsMorphAnimating()) {
+        if (std::abs(widthSpring.velocity) > 0.01f || std::abs(widthSpring.target - widthSpring.value) > 0.01f) {
+            needsRender = true;
+        }
+        if (std::abs(heightSpring.velocity) > 0.01f || std::abs(heightSpring.target - heightSpring.value) > 0.01f) {
+            needsRender = true;
+        }
+        if (std::abs(nudgeSpring.velocity) > 0.01f || std::abs(nudgeSpring.target - nudgeSpring.value) > 0.01f) {
+            needsRender = true;
+        }
+        if (std::abs(volumeBarSpring.velocity) > 0.01f || std::abs(volumeBarSpring.target - volumeBarSpring.value) > 0.01f) {
+            needsRender = true;
+        }
+        if (renderer.IsMorphAnimating()) {
             needsRender = true;
         }
 
@@ -28468,20 +28703,9 @@ DWORD WINAPI RenderThreadProc(void*) {
             prevProg = snapshot.progress.percent;
         }
 
-        // Track whether Ctrl+hover click-through state changed so we re-render
-        static bool prevCtrlHoverCT = false;
-        if (ctrlHoverCT != prevCtrlHoverCT) {
-            needsRender = true;
-            prevCtrlHoverCT = ctrlHoverCT;
-        }
-
         if (needsRender) {
-            // When Ctrl+hover click-through is active, reduce pill opacity so the
-            // island becomes visually see-through to match the pass-through behavior.
             Settings renderSettings = GetSettingsCopy();
-            if (ctrlHoverCT) {
-                renderSettings.pillOpacity = Clamp(renderSettings.pillOpacity * 0.35f, 0.15f, 0.45f);
-            } else if (renderSettings.themePreset == ThemePreset::Graphite && g_pillOpacityOverride.load() < 0) {
+            if (renderSettings.themePreset == ThemePreset::Graphite && g_pillOpacityOverride.load() < 0) {
                 const bool isExpanded = isHoverExpanded || pinned || isTransientAlert || (widthSpring.value > 260.0f);
                 renderSettings.pillOpacity = isExpanded ? 0.98f : 0.88f;
             }
@@ -28602,10 +28826,19 @@ DWORD WINAPI RenderThreadProc(void*) {
                         std::this_thread::yield();
                     }
                 }
-            } else {
-                // If we fell behind, reset target to avoid speed-up catch-up loop
+            } else if (nextFrameTarget < nowTime - std::chrono::milliseconds(50)) {
+                // Fell far behind (a stall or a heavy frame): resync once so we
+                // do not burst. Resetting on EVERY behind-frame -- the old
+                // behaviour -- let a persistently heavy frame (chat card at a
+                // high Target FPS) disable pacing outright: the loop then ran
+                // unthrottled, dt hit the 1 ms clamp floor and the springs
+                // froze mid-settle below the snap threshold, which kept
+                // needsRender true forever (the chat-card flicker). Mild lag
+                // now just re-paces via the += above.
                 nextFrameTarget = nowTime;
             }
+            // else: slightly behind -- keep the schedule; the += above re-paces
+            // and the loop naturally throttles back to the target frame rate.
         }
     }
 

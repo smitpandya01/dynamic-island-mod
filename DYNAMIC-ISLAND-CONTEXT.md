@@ -496,6 +496,52 @@ through `Wh_SetIntValue` + `LoadSettings()`.
     `TimerTabIndex`, so every `SwitchToTabId(6)` (hotkey, dock Ask click) opened Timer.
     Adding a tab = update `ExpandedTabIdAt` AND every `XxxTabIndex` after it, and keep
     hit arrays and draw arrays at the same cap (`ids[8]` both sides).
+18. **Flags that feed tab indices must be debounced.** `g_lyricsTabAvailable` was
+    recomputed every frame from `snapshot.media.available`; media sessions drop in
+    and out between polls, the flag flapped, every tab index shifted by 1
+    alternately, `ChatTabIsOpen()` flipped per frame, and `ChatSyncKeyboard`
+    grabbed/released foreground + `WS_EX_NOACTIVATE` + `FRAMECHANGED` every frame
+    = the whole card flashing. Now: on immediately, off only after 5 s of
+    continuous absence. Rule: anything that changes `ExpandedBaseOffset` or any
+    `XxxTabIndex` must be hysteresis-stable, never per-frame.
+
+19. **Springs must be able to settle at ANY frame rate.** The chat-card flicker
+    was the render loop unthrottling itself: a heavy frame put the pacer behind,
+    its every-frame "fell behind -> reset target" branch disabled pacing, `dt`
+    hit the 1 ms clamp floor, and `value += vel*dt` rounded below one float ULP
+    so the springs froze at the equilibrium `disp* = damping*|vel|/stiffness`
+    (~+0.0034 px, vel ~ -0.0244 px/s) -- OUTSIDE the 0.01 snap threshold. The
+    spring `needsRender` condition then fired every frame forever = churn loop.
+    Fix: snap threshold 0.05 (px and px/s), and the pacer resyncs only when
+    >50 ms behind. Rule: any "settle" detector must tolerate frozen micro-state,
+    and a pacer must never reset its schedule every frame.
+
+20. **`Wh_Log(L"...%hs...", wchar_tBuf)` is undefined behaviour, and the garbage
+    it prints is worse than no log at all.** A diagnostic that logged a window
+    class/title with `%hs` plus `wchar_t` buffers produced `cls=M title=M`, which
+    sent a whole round of debugging after a phantom "M" window that never
+    existed. Only the `vis=0` field in that line was real. Rule: wide strings go
+    through `%s` in `Wh_Log`; `%hs` is only for `char*`. When a log line looks
+    impossibly clean or nonsensical, suspect the format string before the system.
+
+21. **The legacy accent blur is not a material, it is a surface with a re-sampled
+    sample. Do not use WCA accent states (3/4) under a window that updates.**
+    `ACCENT_ENABLE_BLURBEHIND` / `..._ACRYLICBLURBEHIND` are a separate composited
+    surface; DWM re-takes the blur sample whenever anything above the window
+    re-composites, so every keystroke / caret blink / hover present above the island
+    could land mid-resample and show as a flash. No amount of SetWindowPos hygiene
+    fixes it (counters proved `accent=0 zord=0 placeSP=0` while it flashed). On
+    Win11 22H2+ use `DWMWA_SYSTEMBACKDROP_TYPE` (38) = `DWMSBT_TRANSIENTWINDOW` (3)
+    with `DWMWA_WINDOW_CORNER_PREFERENCE` (33) = `DWMWCP_DONOTROUND` (1) so the
+    window region still owns the silhouette, and register the class with a null
+    `hbrBackground` so nothing paints over the material.
+
+22. **A live A/B harness invalidates the verdicts it was built to collect.** The
+    bisect block hid the blur and painted a red dot every 10 s, and it stayed in
+    the build across five user test rounds -- so "still flickers" partly meant
+    "the harness is currently showing phase 2". Rule: a diagnostic that changes
+    what the user sees must be given a short life and removed before any verdict
+    is accepted; prefer counters (invisible) over mode switching (visible).
 
 ---
 
@@ -520,12 +566,16 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | History archive (20) + searchable list | partial | list + restore + age; **no search / pin / rename / delete** |
 | Persistence of archive + live chat + draft | done | `chats.txt`, `chat-live.txt` |
 | Bubble material, grouping, springs, typing matrix, open-by-clip | unverified | user has not seen this pass rendered yet |
+| Flicker (the whole saga) | **PASS** | root cause = legacy accent blur surface; fixed with the DWM host backdrop (22H2+). All diagnostics removed; `grep FLICK\|BISECT\|flickReason` = 0 |
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
 | Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
 | Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270 |
 | Flicker fix (paint-time animations via `paintAnimUntil_`) | unverified | loop-side `needsRender`, per-second chip tick |
+| Flicker root cause (lyrics-availability flap -> focus war) | unverified | 5 s hysteresis on `g_lyricsTabAvailable`; trap 18 |
+| Ctrl+hover see-through | removed | user request; `SetClickThrough` back to idle-only |
+| Chat composer redesign (model/thinking under box, no sparkle, no bubble model names) | unverified | chips still clickable from the footer line |
 | Hotkey mini-card collapse fixes (focus-held + open-age guards) | unverified | WA_INACTIVE + auto-collapse hardened |
 | Answer-ready toast, hotkey (Ctrl+Alt+Space), auto-collapse, persistence | done | confirmed in earlier builds |
 | Markdown rendering of answers, follow-up chips, voice, paste-back | not started | out of scope by decision |
@@ -571,6 +621,219 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Flicker root cause #2: EnsureBehind unconditional backdrop restack (FIXED, pending PASS)
+- Bisection verdict from the user: flicker stops in **phase 1 (no-backdrop)** --
+  the DWM blur backdrop windows are the culprit. Code read found the mechanism:
+  `DwmBackdrop::EnsureBehind` called `SetWindowPos` on the backdrop window
+  unconditionally, every time `ApplyOverlayZOrder` ran -- which is every 0.25 s
+  during chat churn (the upkeep throttle in the render loop). Each restack makes
+  DWM re-composite the accent blur behind the layered island -> a visible flash
+  every 0.25 s while the chat is busy. HideAll (phase 1) sets visible=false so
+  EnsureBehind skipped -> no flicker, which matched the user's report exactly.
+- Fix: `EnsureBehind` now only restacks when the backdrop is actually out of
+  place (`GetWindow(prev, GW_HWNDNEXT) != s.hwnd`), the same guard `PlaceSlot`
+  already used. Patch `.fix_flicker2.py` (1 edit, compile 0 errors / 22 baseline
+  warnings, LF intact).
+
+### Flicker: SOLVED (PASS) -- legacy accent blur surface, fixed with the DWM host backdrop
+- Third-party code review (no logs, pure read) independently landed on the same
+  conclusion the counters had already shown and that I had under-weighted:
+  the backdrop was being re-positioned/re-regioned PER FRAME during every
+  geometry animation (`geom=103 placeSP=103` inside one second in the log), and
+  every `SetWindowPos`/`SetWindowRgn` on an accent window makes DWM rebuild the
+  blur surface -> strobe at animation frame rate.
+- Also confirmed: `ApplyOverlayZOrder`'s `GetWindow(GW_HWNDPREV)` test is true
+  almost always (some topmost window is always above), so the island was being
+  blanket-SetWindowPos'd 4x/sec during streaming, WITH `SWP_SHOWWINDOW` (itself
+  a recomposite trigger on a layered window).
+- Widest error of the whole saga: the BISECT harness was STILL LIVE and
+  deliberately hid the blur and drew a red dot every 10 s. Every visual verdict
+  the user gave was measured on an island that glitched itself twice a minute.
+- Fixes (`.strip_and_fix.py`, 46 edits, compile 0 errors / 22 baseline, LF intact):
+  A. Backdrop no longer chases the springs. While card geometry moves the blur is
+     switched off (`HideAll`) and the island's own translucent fill carries the
+     card; `Sync` runs only once the geometry has been unchanged for ~80 ms, and
+     `paintAnimUntil_` is extended 0.15 s while moving so a frame always arrives
+     to bring the blur back. One mode switch per animation instead of 60-100
+     window ops per second.
+  B. `ApplyOverlayZOrder` no longer issues its own `SetWindowPos` at all: it
+     delegates to `EnsureTopmost` (overlap-tested: a visible, non-shell, actually
+     covering topmost window), so `SWP_SHOWWINDOW` and the band re-sort are gone.
+  C. The once-a-second forced full-stage repaint is gone.
+- Diagnostics fully removed: bisect globals + auto-cycle block, red dot marker,
+  `SyncCounters`/`LogSyncCounters` and every counter bump, `BISECT sync restack`,
+  the band-intruder probe, `FLICK`/`FLICK2`/`FLICK3` logs, `flickReason` and all
+  19 assignments, the `FLICK` logs in SwitchToTabId / ChatSyncKeyboard /
+  WA_INACTIVE / chat auto-collapse / auto-park. `grep` count is now 0.
+
+**The actual root cause (5) and the fix that ended it.**
+- Decisive evidence chain: `BackdropMaterial = none` -> ZERO flicker (typing, resize,
+  idle) with everything else identical. Same test as bisect phase 1, but done on the
+  real build with no harness: the legacy accent blur WINDOW is the whole problem.
+- Nothing we did TO that window helped (`accent=0 zord=0 placeSP=0` while it flashed,
+  full-stage presents, no 1 Hz repaint), because the artifact is not ours: the legacy
+  accent states (3 blur / 4 acrylic) are a **separate composited surface, and DWM
+  re-takes the blur sample every time anything above the window re-composites**. A
+  keystroke, a caret blink or a hover present above the island is enough. That is why
+  typing flashed even when the backdrop had not been touched for seconds, and why
+  switching acrylic -> blur changed nothing.
+- Fix: on Win11 22H2+ (build >= 22621) `DwmBackdrop::Resolve()` sets `g_hostBackdrop`
+  and `ApplyAccent` applies `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW` +
+  `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND` (our region still supplies the
+  pill/notch silhouette) instead of a WCA accent policy, and the backdrop window class
+  registers with `hbrBackground = nullptr` so nothing paints over the material. The
+  host backdrop is drawn as part of the window's OWN surface, so there is no sample to
+  re-take and nothing to desync under re-composition. Legacy accent path is kept as a
+  fallback for Win10 / pre-22H2 Win11 (`g_hostBackdrop == false`).
+- User verdict after rebuild: **no flicker** (typing, open/collapse, idle, acrylic).
+- Supporting-but-not-sufficient fixes kept from the same investigation (all real churn,
+  just not THE cause): backdrop only tracks settled card geometry (A), `ApplyOverlayZOrder`
+  delegates to `EnsureTopmost` instead of blanket-SetWindowPos (B), no 1 Hz forced full
+  repaint (C), full-stage presents whenever a material is active, spring snap 0.05 +
+  pacer resync >50 ms, visible-only interloper rule, guarded `EnsureBehind`.
+
+### Flicker: PASS #4 verdict = reduced, not gone; flashes at ALL times incl. idle
+- User verdict on the #4 build: flicker reduced (presents dropped ~20/s -> ~3/s
+  and flicker dropped with them -> flicker scales with present/band-churn rate)
+  but still present, and it flashes while typing, while resizing AND completely
+  idle. Idle flashing with the backdrop untouched points at an EXTERNAL window
+  churning the topmost band (each band re-sort re-composites the acrylic).
+- CRITICAL correction: the earlier `BISECT zord intruder cls=M title=M` output
+  was GARBAGE -- the log passed wchar_t* buffers to %hs (narrow specifier in a
+  wide format = UB, the documented Wh_Log trap). Only `vis=0` was real. The
+  interloper's true identity was never known.
+- Probe round 6 (`.flick_probe6.py`, 1 edit, compile 0 errors / 22 baseline, LF
+  intact; diagnostics only, no behaviour change): the between-window check now
+  logs `BISECT band cls=%s title=%s vis=%d pid=%lu exe=%s` (wide %s, throttled
+  500 ms) for visible AND invisible interlopers. Awaiting user capture to name
+  the churner. Remaining fix candidates after identification: stop the churner,
+  or move the blur to DWMWA_SYSTEMBACKDROP_TYPE (Win11 host backdrop, stable
+  under recomposition) instead of the WCA accent path.
+
+### Flicker root cause #4: upkeep retry frame pump + unconditional island shove (FIXED, pending PASS)
+- Verdict after fix #3: flicker STILL present while the backdrop was completely
+  untouched (zord=0 placeSP=0 accent=0 during heavy churn) -> the remaining
+  flicker did not come from touching the blur window at all.
+- Two bugs, one mechanism, both in the render loop / ApplyOverlayZOrder:
+  1. The upkeep block's `else { g_layoutDirty = true; }` retry branch re-armed
+     upkeepPending_ on the next frame, so once armed it presented frames
+     FOREVER (FLICK2 r=layoutDirty/paintAnim at ~20 fps with W=H=target and
+     vV=0; FLICK3 streak=31) -- pure-waste ULW presents, each forcing DWM to
+     recomposite the band including the accent blur. Removed: upkeepPending_
+     stays armed and runs on the next frame that happens for a real reason.
+  2. ApplyOverlayZOrder unconditionally SetWindowPos(HWND_TOPMOST)-shoved the
+     island on every upkeep (5-10x/s in the log), re-sorting the topmost band
+     and re-compositing the blur behind it. Now it only shoves when actually
+     displaced: for TOPMOST, `GetWindow(hwnd, GW_HWNDPREV) != nullptr`; for
+     NOTOPMOST, only when the window above is not itself topmost.
+- Fix (`.fix_flicker4.py`, 2 edits, compile 0 errors / 22 baseline, LF intact).
+  Expected log signature on PASS: no more endless layoutDirty/paintAnim frames
+  at idle-after-churn, ApplyOverlayZOrder rare, flicker gone in phases 0/2.
+
+### Flicker root cause #3: invisible interloper restack loop (FIXED, pending PASS)
+- Intruder log verdict: `BISECT zord intruder cls=M title=M vis=0` -- the window
+  that keeps slipping between the island and its backdrop is an INVISIBLE
+  window with the single-character class "M". Mechanism: the z-order check
+  treated ANY slip as needing a restack; each backdrop SetWindowPos disturbs
+  the topmost band and the invisible window floats back up -> self-sustaining
+  loop at 10-40 backdrop SetWindowPos/s -> each one makes DWM re-composite the
+  accent blur -> the visible flicker. An invisible window occludes nothing, so
+  the restack was both pointless and the flicker engine.
+- Fix (`.fix_flicker3.py`, 2 edits, compile 0 errors / 22 baseline, LF intact):
+  both the Sync fast-path z-check and `EnsureBehind` now only react when the
+  interloper is VISIBLE (`IsWindowVisible`). Invisible slips are ignored ->
+  fast path holds -> no backdrop window ops during chat churn. If the flicker
+  is gone on the user's PASS test, strip all temporary diagnostics and commit.
+
+### Flicker: counters caught the z-order tug-of-war (zord=10-30/s)
+- Counter capture verdict: during flickering seconds (phase 2), `zord=10-30`
+  with `geom=0` -- something repeatedly slips a window between the island and
+  its backdrop, forcing the Sync slow path -> per-event backdrop SetWindowPos
+  -> DWM blur recomposite -> flash. `accent=0/1`, `early=0`, `ensureSP=0`
+  (the EnsureBehind guard works). `hide=662` in one line was the phase-1
+  transition (HideAll per present during no-backdrop phase -- expected, ignore).
+- Round 4 (`.flick_bisect5.py` + wide-literal fix, compile 0 errors / 22
+  baseline): the zord branch now logs the intruder's class/title/visibility
+  (throttled 500 ms): `BISECT zord intruder cls=... title=... vis=...`. Next
+  capture names the tug-of-war partner and the fix follows from its identity.
+
+### Flicker: EnsureBehind guard did NOT stop it -> per-second Sync counters added
+- User verdict after the EnsureBehind guard: flicker still present in phase 0
+  (normal) and phase 2 (full-paint), gone only in phase 1 (no-backdrop). So the
+  restack guard was not the (whole) mechanism; the backdrop's mere presence
+  during island presents is involved. Open question: is the backdrop being
+  TOUCHED per frame during churn (SetWindowPos/accent re-apply -> guardable) or
+  UNTOUCHED with DWM re-compositing the blur under ULW churn (structural)?
+- Round 3 (`.flick_bisect4.py`, 10 edits, compile 0 errors / 22 baseline): Sync
+  now emits ONE line per second: `BISECT sync fast=N slow=M geom= zord= vis=
+  early= placeSP= ensureSP= accent= hide=`. fast = unchanged fast path; geom =
+  pill geometry changed; zord = something slipped between island and backdrop;
+  vis = slot hidden/topMost mismatch; early = Sync early-returned to HideAll;
+  placeSP/ensureSP = actual backdrop SetWindowPos calls; accent = actual accent
+  applications; hide = HideAll calls. Counters reset each line. Read: placeSP/
+  ensureSP/accent high during a flickering second -> per-frame window ops
+  (guard/throttle them); all near zero while flickering -> DWM recomposite
+  under ULW churn (structural: throttle presents or drop backdrop in chat).
+
+### Flicker bisection: auto 3-phase cycle in build (TEMPORARY, not for commit)
+- The visible flicker survived the spring-freeze fix, so the remaining mechanism
+  is in the present/backdrop path. The mod now self-cycles a 3-phase experiment
+  every 10 s while rendering: phase 0 = normal, phase 1 = backdrop hidden
+  (`DwmBackdrop::HideAll()`), phase 2 = full-window paint every frame (overrides
+  the ULW dirty-rect present). Logs `BISECT phase N (...)`. Round 2: phase 2 now
+  draws an 8x8 red dot at the card's top-right corner so it is distinguishable
+  from phase 0 by eye (phase 1 is obvious: blur disappears), and `DwmBackdrop::Sync`
+  logs `BISECT sync restack` (throttled 1/s) when it leaves the unchanged fast
+  path. Patches: `.flick_bisect.py`, `.flick_bisect2.py`, `.flick_bisect3.py`.
+  Globals `g_bisectNoBackdrop`/`g_bisectFullPaint` sit next to `g_layoutDirty`.
+  **Strip all of this (plus FLICK/FLICK2/FLICK3/flickReason) before commit.**
+
+### Flicker REAL root cause: spring freeze at unthrottled dt + pacer lock
+- The hysteresis entry below claimed the lyrics-flag flap was the flicker root
+  cause; it was a real bug (foreground grab war) but NOT the flicker. Log-driven
+  diagnosis (FLICK2 velocity dump) found the true mechanism: the springs froze
+  at vel = -0.0244 px/s with value == target -- the discrete equilibrium
+  `disp* = damping*|vel|/stiffness` -- outside the 0.01 snap threshold, because
+  the pacer's every-frame catch-up reset let a heavy chat frame disable pacing,
+  collapsing dt to the 1 ms clamp floor where spring updates round to nothing.
+  Fixed both halves: snap threshold 0.01 -> 0.05 in `SpringValue::Step`, and the
+  pacer resyncs `nextFrameTarget` only when >50 ms behind. Trap 19.
+- Diagnostics still in the file (FLICK/FLICK2/FLICK3 + `flickReason`); remove in
+  the next round once the user confirms the flicker is gone.
+
+### Chat flicker root cause + Ctrl see-through removed + chat redesign
+- **Flicker root cause found and fixed.** `g_lyricsTabAvailable` was recomputed
+  EVERY frame from `snapshot.media.available`; media sessions (browser, Spotify)
+  drop in and out between polls, so the flag flapped. Every tab index depends on
+  it (`ExpandedBaseOffset`), so the Ask tab's index shifted by 1 alternately,
+  `ChatTabIsOpen()` flipped per frame, and `ChatSyncKeyboard` grabbed/released
+  the foreground + toggled `WS_EX_NOACTIVATE` + `SWP_FRAMECHANGED` every frame
+  = the whole card flashing on both mini and full chat. Fix: 5 s hysteresis --
+  availability turns on immediately, turns off only after the session has been
+  gone for 5 straight seconds. Trap 18.
+- **Ctrl see-through removed** (holding Ctrl made the island transparent and
+  click-through): `ctrlHoverCT` gone from the `SetClickThrough` condition, the
+  `prevCtrlHoverCT` re-render tracker gone, the `pillOpacity * 0.35` branch
+  gone (Graphite opacity branch kept, now a plain `if`).
+- **Chat icon buttons**: History / New chat no longer draw a pill background;
+  the glyph is ~40% bigger (0.46 -> 0.64 of the button box); the "on" state
+  reads through accent ink instead of a filled background.
+- **Composer redesign**: the model pill and the thinking pill are gone from the
+  header; they now sit on the line BELOW the chat box, right side, as text and
+  are still clickable (same `g_chatChipModelRect` / `g_chatChipThinkRect` hit
+  rects, now published from the footer). The sparkle icon on the chat box is
+  gone; the text area starts 14 px from the field edge (was 38). Header is now
+  just the title + the two icon buttons.
+- **Bubble model names removed**: a turn's `note` line only draws when
+  `turn.acted` (the AI-action feedback in accent ink); the plain model-name
+  note under every bubble is gone.
+- **Ctrl+V paste shortcut removed** from `HandleChatKeyDown`; the full-tab hint
+  now reads "Enter sends · Esc closes".
+- **Legibility**: secondary chat text (mini footer keys + model, full-tab hint
+  line, history meta) bumped from `textTertiary` 0.82-0.85 to `textSecondary`
+  0.95. Bubble text and the input box untouched, as requested.
+- Compile-clean, 0 new warnings (22 baseline); **unverified**.
 
 ### Ask/Timer tab collision + calendar nav hover
 - **Ask tab landed on Timer** (hotkey mini-chat AND dock Ask click): `AiTabIndex()`
