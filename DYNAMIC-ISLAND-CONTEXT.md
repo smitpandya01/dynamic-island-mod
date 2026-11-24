@@ -1,0 +1,578 @@
+# Dynamic Island for Windows — engineering context
+
+The single source of truth for anyone (human or AI) changing this mod. It says what the
+file is made of, how the parts connect, which invariants must not be broken, what is
+already implemented, and the order to verify a change in.
+
+**Read §8 (chat), §9 (actions) and §10 (traps) before editing anything in the chat,
+assistant or dock code.**
+
+**TL;DR for the next agent**
+
+1. Edit only `DynamicIsland (1).cpp`, LF, via a written `.py` patch, then compile with
+   Windhawk clang (§2). Compile-clean is the bar before anything else.
+2. Chat lives in one conversation with two surfaces (tab 6 = 560×430, compact card =
+   400×186 via `Ctrl+Alt+Space`); both read `MakeFrame`, both map clicks through
+   `ChatPoint` + `ChatHitRect` (§8).
+3. The assistant controls the island with `[[act: verb.arg]]` markers stripped from the
+   answer text and executed on the render thread (§9). Add a verb in `ChatActionBrief`
+   + `ChatRunAction`.
+4. The dock pill carries a timer chip whose width eases in; painter and hit test share
+   `g_dockHitTimer` (§5).
+5. Never invent visuals — the island has exactly three primitives (§7).
+6. Finish by updating §8.2 line numbers, §12 status and §14 changelog.
+
+---
+
+## 0. How to use / update this file
+
+### Workflow (STRICT — follow every session, no exceptions)
+
+```
+1. ASK FIRST          Before starting any change, the agent asks the user a
+                      short question (scope / which bug / expected behavior)
+                      and waits for the answer.
+                      EXCEPTION: only when the user explicitly says
+                      "don't ask" / "just do it" for that task.
+2. ONE THING          One bug or one feature per round. Never stack
+                      unverified changes — if 5 things change and something
+                      breaks, nobody knows which one did it.
+3. COMPILE CHECK      Agent runs the Windhawk clang -fsyntax-only check
+                      BEFORE handing anything to the user (§2).
+4. USER REBUILDS      User pastes into Windhawk editor → Save & Install.
+5. USER TESTS         Only the one thing from step 2, against a 2-3 line
+                      checklist the agent provides.
+6. USER REPORTS       PASS or FAIL using the bug-report template below.
+                      Screenshots go in this folder; agent reads them with
+                      its image tool.
+7. FAIL  → agent fixes the SAME thing only, user re-tests (back to 4).
+   PASS  → agent commits to git (§1) + updates this doc (rules below),
+           then picks the next thing.
+```
+
+**Bug-report template (user fills, agent needs nothing more):**
+
+```
+WHAT I DID:
+WHAT I EXPECTED:
+WHAT HAPPENED:
+SCREENSHOT: <filename.png in this folder, if visual>
+```
+
+**Rules of engagement:**
+- Agent never claims "done" from a clean compile alone — compile-clean ≠ works.
+  Status is `unverified` until the user's PASS lands (§12).
+- Every PASS = a git commit with a one-line message naming the feature.
+- Agent asks before any irreversible action (deletes, rollbacks, force pushes).
+- User may say "don't ask" for a task → agent proceeds without questions for
+  that task only.
+
+### Doc rules
+
+
+| Rule | Why |
+|---|---|
+| Every accepted code change ends with an entry in **§14 Changelog** (top of list) plus an edit to the section it invalidates. | A stale context file is worse than none: the next agent trusts wrong line numbers. |
+| Line numbers are **hints, not contracts** — re-`grep` the symbol before editing. | The file grows by hundreds of lines per feature. |
+| Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
+| §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
+
+Snapshot at the last update: `DynamicIsland (1).cpp` = **28,729 lines, 1,325,132 bytes,
+LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors**.
+
+---
+
+## 1. Files and hard rules
+
+Project folder: `D:/Study/5th sem/gtu/dynamic-island/` (everything below is inside it).
+
+| Path | Role |
+|---|---|
+| `DynamicIsland (1).cpp` | **The only file to edit.** LF endings. Live source. |
+| `DynamicIsland.cpp` | CRLF reference copy of the original port. Never edit, never compile it. |
+| `DYNAMIC-ISLAND-CONTEXT.md` | This file. |
+| `.backup-*.cpp` | Legacy snapshots, kept frozen. New safety net is **git** (below), not backups. |
+| `C:\ProgramData\Windhawk\EditorWorkspace\mod.wh.cpp` | Windhawk's editor copy. **Never write here.** |
+
+**Git safety net** (replaces ad-hoc backups):
+- Repo root = this folder. `git init` done; first commit = last known good state.
+- After every user-verified PASS, the agent commits:
+  `git add -A && git commit -m "<feature/fix>: PASS verified by user"`.
+- A failing change is rolled back with `git checkout -- "DynamicIsland (1).cpp"`
+  (or `git revert` if already committed), never by hand-editing backwards.
+- The user may ask for a checkpoint commit anytime; agent never force-pushes or
+  rewrites history.
+
+- Keep **LF**. Check bytes after every big edit (`CRLF` count must stay 0).
+- Take a `.backup-*.cpp` snapshot after each accepted feature.
+- The user builds and visually tests in Windhawk; this machine cannot run the mod.
+- Patch with a **written `.py` file**, never with a shell heredoc. Heredocs ate
+  backslashes and once truncated the source to 5 bytes.
+
+---
+
+## 2. Build & verify loop
+
+```bash
+cd /tmp/whbuild && cp "D:/Study/5th sem/gtu/dynamic-island/DynamicIsland (1).cpp" mod.wh.cpp
+"/c/Program Files/Windhawk/Compiler/bin/clang++.exe" -x c++ -std=c++23 \
+  -target x86_64-w64-mingw32 -DUNICODE -D_UNICODE -DWINVER=0x0A00 \
+  -D_WIN32_WINNT=0x0A00 -DWH_MOD -DWH_EDITING \
+  -include windhawk_api.h -I"/c/Program Files/Windhawk/Compiler/include" \
+  -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+  -fsyntax-only mod.wh.cpp 2>&1 | grep "error:"
+```
+
+- No output from that `grep` = accepted. Warnings in the settings block are pre-existing.
+- YAML check: slice the text between `// ==WindhawkModSettings==` and
+  `// ==/WindhawkModSettings==`, keep what is inside `/* */`, `yaml.safe_load` it.
+- Brace counting is useless here (string literals contain braces). The compiler decides.
+- A "`error:` at `mod.wh.cpp:1:1: expected external declaration`" usually means a stray
+  character at byte 0 (a diff `+` leaked in once). Check the first byte before hunting.
+
+---
+
+## 3. Runtime shape
+
+```
+RenderThreadProc  (owns window, message pump, and almost all mutable UI state)
+├── poll blocks (system / media / clipboard / brightness) — throttled by NowSeconds()
+├── springs: widthSpring, heightSpring, nudgeSpring, volumeBarSpring
+├── ChatPump()                 line 13675   hotkey retry, request start, stream drain, actions
+├── renderer.Render(...)                   all D2D drawing
+└── parking: ShowWindow(SW_HIDE) when settled + auto-hidden
+
+ChatWorkerLoop (std::thread)   line 13472   WinHTTP POST + SSE parse, publishes text
+Lookup worker / lyrics worker / clipboard watcher / shell hook / hotkeys
+```
+
+Thread contract: the worker never touches UI state. It writes `g_chatStreamText`
+(`g_chatStreamMutex`), bumps `g_chatStreamRev`, and sets `g_chatStreamDone`. Job handoff
+is `g_chatJob` + `g_chatJobPending` under `g_chatJobMutex` + `g_chatJobCv`. Staleness is
+decided **only** by `g_chatStreamId != job.id`.
+
+Render-loop order that matters (≈26,900–27,300):
+
+```
+apply g_chatOpenRequest (1 = compact, 2 = tab)   line 27223
+→ isHidden / isHoverExpanded
+→ sizing (primary.width / primary.height from ExpandedTabContentSize)
+→ auto-collapse check
+→ ChatPump()                                     line 26977
+→ renderer.Render(...)
+→ parking decision
+```
+
+Anything that changes surface *size* must happen before the sizing step; that is why the
+hotkey only stores a request.
+
+---
+
+## 4. Layout namespaces — geometry lives here, never in draw code
+
+| Namespace | Line | Content |
+|---|---|---|
+| `DockLayout` | 672 | dock buttons + **timer chip** tokens (`kTimerChipW/H`, `kTimerGap`, `TimerBlockW`) |
+| `ChatLayout` | 759 | full Ask tab (design 560×430), `MakeFrame(w,h)` at 810 |
+| `ChatMini` | 828 | compact card (design 400×186), `MakeFrame(w,h)` at 861 |
+| `CalendarLayout` / `ClipboardLayout` / `MediaLayout` | ~695–760 | other tabs |
+
+**The rule that causes most layout bugs:** `kWidth`/`kHeight` are *design targets* only.
+A surface is painted into whatever card it is handed (mid-spring, monitor-capped,
+`sizeScale != 1`). Every positional value must come from `ChatLayout::MakeFrame(...)` or
+`ChatMini::MakeFrame(...)`; the `Frame` returns pad, header, transcript, composer and hint
+belts derived from the live box. Both the painter and the hit test consume the same
+`Frame`, so clicks and pixels cannot disagree.
+
+Chat belt values (design grid, `Frame` scales them): `kPadX 18`, `kHeaderH 30`,
+`kChipH 22`, `kComposerH 42`, `kHintH 14`, transcript top 54 / bottom 346 / composer 354 /
+hint 404 for the tab; `ChatMini` input 36, transcript bottom 161, hint 165.
+
+---
+
+## 5. Tabs, dock and the timer chip
+
+- Tab ids: `0` home, `1` media, `2` calendar+to-dos, `3` clipboard, `4` hardware,
+  `5` lyrics, `6` **Ask**, `7` **Timer** (`Modules.TimerTab`, default on). Mapping
+  lives in `TabIndexOfId`, `BuildExpandedTabs`, `ExpandedTabContentSize`,
+  `SwitchToTabId` — re-grep the line anchors before editing.
+- Dock shows `{0,1,2,3,4,7,6}`; both the painter and `DockHitTest` build
+  `int ids[8]` — **size the array to the list** (a too-small array overflowed the
+  stack once).
+- `ExpandedTabContentSize` returns `ChatMini` size for tab 6 while the compact card is
+  up, then clamps to `SPI_GETWORKAREA`, so the card is always reachable.
+- Dock click targets: `DockHitTest` returns a tab id ≥ 0, `-1` for nothing, and
+  `kDockTimerHit (-2)` for the timer chip (a control, not a destination).
+
+**Timer chip** (`DrawDockTimerChip` 18996, drawn from `DrawDock` 18911): the pill grows a
+divider + 60×24 chip (r=8) while a session exists. Running = accent progress rule +
+bright text; paused = dimmed; finished = full rule + "Focus done"/"Break done".
+Clock glyph = `DrawDockIcon(..., 7, ...)` (index 7 is the timer badge geometry).
+
+Invariants:
+1. `g_dockHitTimer` publishes the **eased mix in thousandths**, and `DockHitTest`
+   multiplies `TimerBlockW(true)` by it — the hit box must follow the animated width,
+   not a boolean.
+2. Paint-time animation must NOT set `g_layoutDirty` — it re-arms window-upkeep
+   churn (`ApplyOverlayZOrder` every 0.25 s) and forced continuous full-rate
+   rendering, which read as flickering. Use `paintAnimUntil_ = now + 0.05` instead;
+   the render loop turns that into `needsRender`. The running chip's `m:ss` is
+   repainted once a second by the loop's `timerChipShown` / `shownSecond` tick.
+3. Width eases over 220 ms (`dockTimerMix_`, `dockTimerMixAt_` are Renderer members).
+
+**Timer tab (id 7)** (`DrawTimerDashboard`, `TimerTabLayout`, `TimerTabHitTest`,
+`HandleTimerClick`, `TimerHoverHit`; pending state `g_timerTabMinutes` /
+`g_timerTabBreak`): presets 5/10/15/25/45/60, ±1-minute stepper (1–240), Focus/Break
+chips, Start/Pause/Resume accent pill + Reset ghost (only while a session exists).
+Rows are centred inside the clamped design box (`timerRect = chatRect`), geometry
+published as panel kind 7. Dock icon index 7 is the timer glyph; the sparkle is built
+AFTER the kSvg loop and overwrites slot 6, so the loop routes `kSvg[6]` to slot 7
+(`dockIconGeom_[8]`, clamp `tabId < 8`).
+
+---
+
+## 6. Expansion & visibility state machine
+
+```
+chatOpen        = g_chatOpen || g_clickExpanded || g_pinnedExpanded   (ChatTabIsOpen)
+isHoverExpanded = chatOpen || (expandOnHover ? hover : (hover && g_clickExpanded))
+isHidden        = idle/fullscreen logic, but never while chatOpen
+parked (SW_HIDE)= springs settled && (hidden || fullscreen) && !chatOpen
+```
+
+- `g_chatOpen` (1764) is the chat's **own latch**. Open-ness must not ride on
+  `g_clickExpanded`/`g_pinnedExpanded`: settings reloads, toasts and mouse-out clear those.
+- Every close path goes through `ChatCloseSurface()` (12518); every interaction refresh
+  goes through `ChatTouch()` (12530).
+- `g_chatOpenRequest` (1768) is the hotkey's only effect; the render loop applies it
+  before sizing (27223) so frame one is already the card, never a grown strip.
+- Auto-collapse (27318): chat up, not streaming, quiet for ~3 s (`g_chatQuietUntil`,
+  +4 s after an answer lands), pointer off the card → compact closes, full tab collapses
+  to the pill with the conversation intact. A non-empty draft keeps the full tab open.
+
+---
+
+## 7. Design system — copy the primitives, never invent
+
+| Primitive | Where | Contract |
+|---|---|---|
+| Card | `DrawCard` (16397) | flat fill, radius parameter, `raisedBrush_`/`raisedStrongBrush_`. **No strokes, no 1px borders, no shadows.** |
+| Header pill | `DrawChatHeaderPill` (19318), clipboard `Clear` | `textTertiary @ 0.16` fill, radius = h/2, label `textSecondary @ 0.85`, 20–22 px |
+| Input field | `DrawLookupField` (24341), `DrawChatField` (19362) | card r=12 + accent glyph @19 px + key chip r=6 + text at +38 px + 1.5 px accent caret |
+| Ghost pill | `DrawChatGhostPill` (19341) | `textTertiary @ 0.11` fill — secondary actions only |
+
+House rules: multiply every alpha by `settingsOpacity_`; route every user string through
+`Loc()` (2514); separators are `textTertiary @ 0.22` 1 px lines, used sparingly; empty
+states are one muted line (or, at card size, mark + title + ghost pills).
+
+**Motion tokens** (`namespace ChatBubble`, 15029) — Vibe Design Tips 011/012, translated
+from CSS to D2D: spring response `0.42 s`, damping `0.86`; send rise `40 px`; fade
+`0.12 s`; answer open-by-clip `0.56 s`; group gap `4 px`, group-to-group `14 px`; bubble
+radius `18`, join radius `8`, one-line bubbles are capsules (`h/2`); pad `16 × 11`.
+`SystemAnimationsEnabled()` (2078) honours Windows "Animation effects" — when off, every
+chat animation snaps and the typing matrix holds still.
+---
+
+## 8. Chat subsystem
+
+### 8.1 State
+
+```
+ChatTurn      line 1701   user, text, pending, done, note, acted,
+                          animY, animV, animPlaced, shownAt, textAt
+ChatUiState   line 1718   turns, draft, caret, selectAll, caretResetAt, scroll,
+                          rev, requestId, streaming, modelIndex, thinkingOverride
+ChatSession   line 1747   turns, title, savedAt     (archive, cap 1753 = 20)
+g_chatUi, g_chatMini, g_chatOpen (1764), g_chatOpenRequest (1768),
+g_chatQuietUntil (1771), g_chatHistory, g_chatHistoryOpen,
+g_chatCardRect, g_chatChipModelRect, g_chatChipThinkRect, g_chatHistoryRect,
+g_chatClearRect, g_chatJumpRect, g_chatExampleRects[3], g_chatHistoryRows[6]
+```
+
+Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
+`g_chatFallbackModel`, plus the action stash `g_chatPendingActs` / `g_chatPendingActsFor`.
+`ChatTurn::anim*` fields are **render-thread only**.
+
+### 8.2 Function map (verify with grep before editing)
+
+| Function | Line | Job |
+|---|---|---|
+| `ChatOpenQuickPanel` | 12210 | hotkey entry: toggle / open compact card |
+| `StartQuickLookup` | 12245 | hotkey handler — chat branch runs *before* the manual-hide gate |
+| `ChatTabIsOpen` | 12488 | latch OR island flags |
+| `ChatMiniMode` / `ChatEnterMini` | 12502 / 12509 | compact surface flag / switch surface |
+| `ChatCloseSurface` / `ChatTouch` | 12518 / 12530 | single close path / "user is here" refresh |
+| `ChatMarkTurnsDirty` | 12534 | bump `rev` so bubble layouts rebuild |
+| `SaveChatHistoryToDisk` / `LoadChatHistoryFromDisk` | 12548 / 12569 | `panels\chats.txt` (`DIWCHAT 1`) |
+| `SaveChatLiveToDisk` / `LoadChatLiveFromDisk` | 12623 / 12640 | `panels\chat-live.txt` (`DIWLIVE 1`, incl. draft) |
+| `ChatEndpointIsLocal` | 12702 | Local/Cloud badge on the model pill |
+| `ChatCycleThinking` | 12728 | Off → Fast → Think → Deep |
+| `ChatStartNewSession` | 12746 | stop stream, archive nothing, reset turns |
+| `ChatInsertText` / `ChatTrimHistory` | 12793 / 12816 | paste (newlines folded) / whole-pair trim |
+| `ChatSubmit` / `ChatStopStreaming` | 12831 / 12869 | push turns + start / settle tail |
+| `HandleChatKeyDown` / `HandleChatChar` | 12888 / 13012 | typing, Enter, Esc (stops a stream first), Tab |
+| `ChatFieldRect` / `ChatChipSize` / `ChatSendRect` | 13024 / 13038 / 13050 | composer + circular send button geometry |
+| `HandleChatClick` / `HandleChatWheel` | 13090 / 13196 | every chat control; wheel scroll |
+| `ChatPump` | 13675 | hotkey retry, job build, stream drain, actions, toast |
+| `ChatWorkerLoop` | 13472 | POST + SSE, one retry on the configured model |
+| `ChatActionBrief` / `ChatStateDigest` | 13591 / 13618 | system-prompt tail (see §9) |
+| `ChatExtractActions` / `ChatRunAction` | 14070 / 14106 | marker strip / action execution |
+| `EnsureChatBubbles` | 19200 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
+| `DrawChatTranscript` | 19568 | bubbles, grouping, springs, typing matrix, scroll |
+| `DrawAiDashboardMini` / `DrawAiDashboard` | 19759 / 19916 | compact card / full tab |
+| `DrawChatHistoryList` | 19837 | history overlay (layered over the transcript) |
+
+### 8.3 Request pipeline
+
+```
+Enter → ChatSubmit (user turn + pending answer, streaming = true)
+ChatPump: pending tail && requestId == 0
+  → ChatJob { model, baseUrl, key, headers, system, last ≤16 msgs / ≤8000 chars }
+  → system = user prompt + ChatActionBrief() + ChatStateDigest()
+  → new stream id, notify worker
+ChatWorkerLoop → POST {baseUrl}/chat/completions, stream=true
+  → SSE deltas → ChatPublishText (id-checked) → g_chatStreamText
+ChatPump → ChatExtractActions(text) → tail.text = clean, markers stashed
+         → on g_chatStreamDone: settle, ChatRunAction each marker, note = result,
+           SaveChatLiveToDisk, "Answer ready" toast if the chat is not on screen
+```
+
+- Thinking level shapes `temperature`, `max_tokens` and one instruction — never a vendor
+  reasoning flag (some OpenAI-compatible servers reject unknown fields).
+- Failure → error text as the answer; if the chosen model differs from the configured
+  one the job retries once and the note gains `· fallback`.
+
+### 8.4 Surfaces
+
+| Surface | Entry | Design size | Content |
+|---|---|---|---|
+| Ask tab | dock `6`, `SwitchToTabId(6)` | 560×430 | title + 3 pills (model·Local/Cloud, thinking, History), `New` icon, transcript, composer, hint |
+| Compact card | `Ctrl+Alt+Space` | 400×186 | composer top, transcript, muted footer (`Esc closes · Tab opens`, model right) |
+
+Both share one conversation, one in-flight request, one scroll offset. The compact card
+draws no dock and uses the whole rect as content (`ChatMini` size, no `kDockReserve`).
+Answers are cards; questions are accent washes; the send control is a filled accent
+circle with an arrow that becomes a stop square while streaming.
+
+### 8.5 Settings (YAML block at the top of the file)
+
+| Key | Values | Meaning |
+|---|---|---|
+| `Modules.AiTab` | bool | tab 6 + hotkey surface |
+| `Modules.ChatThinking` | `instant` / `fast` / `think` / `deep` | default thinking level (`instant`, **not** `off` — YAML 1.1 quirk) |
+| `AI.BaseUrl`, `AI.Model`, `AI.ApiKey`, `AI.Headers`, `AI.SystemPrompt` | — | OpenAI-compatible endpoint shared by lookup + chat |
+
+Model chip cycles configured model → `gpt-4o-mini` → `gpt-4o` → `llama3.2`.
+
+### 8.6 Persistence
+
+| File (`mod storage\panels\`) | Header | Holds |
+|---|---|---|
+| `chats.txt` | `DIWCHAT 1` | archive, ≤20 sessions, escaped line records |
+| `chat-live.txt` | `DIWLIVE 1` | current turns + `D\t\t<draft>` |
+
+Both use the `LyricsCache::` helpers (`EscapeField`, `PanelDataDir` 8055,
+`WriteFileAtomic` 8027) and `WallSeconds()` (2094) for timestamps — **never**
+`NowSeconds()` (2070) for anything persisted, it counts from process start. Save points:
+answer lands, stream stopped, session archived, session restored, surface closed. Both
+files load in `WhTool_ModInit` next to `LoadTodos()` / `LoadClipHistory()`.
+
+---
+
+## 9. Assistant actions (chat → island control)
+
+The model cannot call into the mod, so it **asks**: one marker on its own line,
+`[[act: verb.arg]]`. Plain text, provider-agnostic, works with local models.
+
+```
+answer text ──► ChatExtractActions ──► clean text (bubble)  +  std::vector<command>
+                                        │
+                           on answer done, render thread: ChatRunAction(cmd) → label
+                                        │
+                    tail.note = label (accent, ChatTurn::acted)
+```
+
+| Verb | Effect | Bubble note |
+|---|---|---|
+| `timer.start N` / `timer.start break N` | `StartFocusTimer(N, isBreak)` (clamped 1–240) | "Focus timer 25 min" |
+| `timer.pause` / `timer.resume` | `ToggleTimerPause()`, no-op with a message if already in that state | "Timer paused" |
+| `timer.stop` | `StopFocusTimer()` | "Timer cleared" |
+| `tab.home/music/calendar/clipboard/hardware/lyrics/ask` | `SwitchToTabId` + expand; closes the chat latch unless the target is Ask | "Calendar" |
+| `media.play/pause/next/previous` | `SendMediaTransportCommand(1/2/0)` | "Play / pause" |
+| `todo.add TEXT` | today's list + `SaveTodos()` | "Added to today's to-dos" |
+| `clipboard.clear` | drops unpinned/unfavoured entries + save | "Clipboard cleared" |
+| `island.hide` / `island.show` | `g_manuallyHidden` + `Wh_SetIntValue` (closes the chat first) | "Island hidden" |
+| `chat.new` | `ChatStartNewSession()` | "New conversation" |
+| `theme.<id-or-label>` | `Wh_SetIntValue(ColorThemeV2)` + `LoadSettings()` | palette label |
+
+Prompt assembly: `ChatActionBrief()` lists the vocabulary (theme names generated from
+`kThemePalettes`, so they cannot go stale); `ChatStateDigest()` adds a live one-liner
+(timer left, now playing, DND, open to-dos) so "how long is left?" answers correctly.
+
+Rules already enforced in code:
+- A marker still streaming (`[[act: ti`) is swallowed from its line start — never painted.
+- Markers plus their surrounding newlines are removed; the bubble shows prose only.
+- Unknown verbs are dropped silently; a reply that is *only* a marker becomes a bubble
+  whose text is the action line (nothing ever renders empty).
+- The action note is painted in the accent because it reports something that happened.
+
+**To add a verb:** extend `ChatActionBrief()` (one literal example line is worth more than
+a paragraph to small models), add a branch in `ChatRunAction` returning a label, keep the
+`verb.sub arg` tokenisation (dots/colons/underscores all become spaces), and add a row to
+the table above. Any new state change must also set `g_layoutDirty` and, if persisted, go
+through `Wh_SetIntValue` + `LoadSettings()`.
+
+---
+
+## 10. Traps (each one has already bitten once)
+
+1. **Hit rects vs paint rects.** `ChatPoint()` returns `client - g_chatCardRect` (card
+   relative); painted rects are stage-absolute. Every stored hit rect must pass through
+   `ChatHitRect(rect, card)`. Storing the painted rect makes controls unclickable.
+2. **`ChatPoint` must not divide by `sizeScale`** — the surfaces already lay out from the
+   scaled rect; rescaling about the card centre broke clicks at any scale ≠ 1.
+3. **`namespace QuickLookup` (10905+)** — anything used outside must be qualified
+   (`QuickLookup::JsonEscapeUtf8`, `QuickLookup::CleanAiAnswer`).
+4. **YAML `off` is boolean `False`** (yaml-cpp, YAML 1.1) → the thinking option is
+   `instant`; the loader still accepts `off` as an alias.
+5. **Dock arrays are `int ids[6]`** in both the painter and `DockHitTest`.
+6. **`HeaderTop()` / `ComposerTop()` / `HintTop()` are the design grid**, not absolute
+   positions. Adding a fixed y to a surface is how the composer ended up under the dock.
+7. **Shared DWrite formats carry state.** `textFormat_` is re-declared `NO_WRAP` at brush
+   setup; `EnsureChatBubbles` pins WRAP + leading and restores NO_WRAP afterwards.
+   Alignment set for a centred pass must be set back to LEADING/NEAR.
+8. **Never animate a bubble's height or top during streaming** — the answer is pinned to
+   its place and grows downward; only the bubbles above it spring.
+9. **The streaming answer must be stripped before it is stored** — `tail.text`, the
+   archive and `chat-live.txt` all get the clean text.
+10. **Don't hand-edit with heredocs**; write a `.py` patch file. Verify `CRLF == 0` after.
+11. **`NowSeconds()` is process-relative**; persisted ages use `WallSeconds()`.
+12. **Every close of the chat goes through `ChatCloseSurface()`**, otherwise the latch and
+    the island flags disagree and the card reappears or refuses to.
+13. **`Loc()` returns `const wchar_t*`**, not `std::wstring` — `.c_str()` on it will not
+    compile; store it in a `std::wstring` first when you need `.c_str()`.
+14. **Paint-time animation must not set `g_layoutDirty`** — it re-arms the renderer's
+    window-upkeep throttle every frame (`ApplyOverlayZOrder` churn) and pins the loop at
+    full render rate. Use `renderer.paintAnimUntil_ = now + 0.05`.
+15. **Dock icon slot 6 is the sparkle**, built after the kSvg loop; the loop routes
+    `kSvg[6]` (timer) to slot 7. Adding a glyph means touching both the array size and
+    the slot mapping, plus `DrawDockIcon`'s clamp.
+
+---
+
+## 11. Safe-change recipe
+
+1. `grep -n` the symbol(s) you are about to touch; confirm the anchor still matches §8.2.
+2. Write `.patch.py`; use `s.count(old) == 1` assertions so a stale anchor fails loudly.
+3. Run it, then the §2 compile. Fix forward (never batch three risky edits).
+4. `cp "DynamicIsland (1).cpp" .backup-<feature>.cpp` once the compile is clean.
+5. Update §8.2 line numbers, the affected section, §12 status and §14 changelog.
+6. Report exactly what was verified (compile / logic harness) and what was **not**
+   (visuals) — the user does the Windhawk build.
+
+---
+
+## 12. Feature status
+
+| Area | State | Notes |
+|---|---|---|
+| Ask tab (tab 6) + compact card, one conversation | done | two surfaces, one stream, one scroll offset |
+| Model chip (Local/Cloud + fallback), thinking levels | done | provider-agnostic shaping |
+| History archive (20) + searchable list | partial | list + restore + age; **no search / pin / rename / delete** |
+| Persistence of archive + live chat + draft | done | `chats.txt`, `chat-live.txt` |
+| Bubble material, grouping, springs, typing matrix, open-by-clip | unverified | user has not seen this pass rendered yet |
+| Circular send button, empty state with ghosts, reduced motion | unverified | same |
+| Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before |
+| Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
+| Timer tab (presets, stepper, focus/break, start/pause/reset) | unverified | new; `Modules.TimerTab` |
+| Flicker fix (paint-time animations via `paintAnimUntil_`) | unverified | loop-side `needsRender`, per-second chip tick |
+| Hotkey mini-card collapse fixes (focus-held + open-age guards) | unverified | WA_INACTIVE + auto-collapse hardened |
+| Answer-ready toast, hotkey (Ctrl+Alt+Space), auto-collapse, persistence | done | confirmed in earlier builds |
+| Markdown rendering of answers, follow-up chips, voice, paste-back | not started | out of scope by decision |
+| Metrics / perf budget (<50 ms open, ~30 ms batching) | not started | |
+
+---
+
+## 13. Manual test checklist after a build
+
+1. Settings → enable AI tab → `Ctrl+Alt+Space` → compact card 400×186, frame one is the
+   card (no grow-from-strip).
+2. Type a long question → the bubble wraps; Enter → accent question bubble right,
+   answer card left, dots sweep until the first token, then it opens downward.
+3. `Stop` during streaming stops it; `Esc` stops first, closes second.
+4. `Tab` promotes to the Ask tab; dock → Ask opens the tab (never the compact card).
+5. Model pill cycles and shows Local/Cloud; thinking pill steps Off/Fast/Think/Deep;
+   `New` clears; History lists sessions with age and restores one.
+6. Click every pill, starter, history row, send button at a non-1 `sizeScale`.
+7. Close the island and reopen → conversation + draft restored.
+8. Off the card, quiet ~4 s → compact closes / full tab collapses with the chat intact.
+9. Ask "start a 10 minute timer, and open my clipboard" → answer line in accent
+   ("Focus timer 10 min · Clipboard"), dock pill grows a ticking chip, click pauses.
+10. Ask "what is left on my timer?" → the digest makes the answer correct.
+11. Works with Windows "Animation effects" off (no motion, nothing misplaced).
+12. Ctrl+Alt+Space from a cold desktop, with the island hidden, and while the search
+    panel is open — all three must open the card.
+13. Open the Timer tab → preset/stepper/mode chips highlight, Start begins a session,
+    the dock chip appears and ticks once a second, Pause/Resume/Reset work, the big
+    countdown matches the chip, finished state shows "Focus done" + Clear.
+14. With a timer running, CPU should stay near idle (per-second repaints, not a
+    continuous render loop) and the island must not flicker.
+
+---
+
+## 14. Changelog (newest first)
+
+### Bug round: actions dead, flicker, mini-card collapse + Timer tab
+- **Actions never ran**: `ui.requestId = 0` executed before the
+  `g_chatPendingActsFor == ui.requestId` check, so it always compared against 0.
+  The clear now happens after the swap.
+- **Flicker**: paint-time animations (typing matrix, bubble springs, open clip,
+  dock mix, dock chip) set `g_layoutDirty` every frame, which re-armed
+  `upkeepPending_` → `ApplyOverlayZOrder` churn + continuous full-rate rendering.
+  They now set `renderer.paintAnimUntil_ = now + 0.05` and the loop turns that
+  into `needsRender`; the running chip ticks once a second via `timerChipShown`.
+- **Mini-card collapse**: `WM_ACTIVATE` dismiss now requires the island to have
+  HELD foreground ≥1.2 s (`g_chatFocusHeldAt`) and the card to be ≥1.5 s old;
+  auto-collapse additionally waits for the size springs to settle and 1.5 s
+  (`g_chatSurfaceOpenedAt`); the hotkey request branch stamps both.
+- **Timer tab (id 7)**: full widget per §5 — presets, stepper, mode chips,
+  start/pause/reset, per-second countdown, hand cursor, dock button with a real
+  timer glyph (the chip's glyph used to fall back to the home icon).
+
+### Actions + dock timer chip
+`[[act: …]]` marker protocol (`ChatExtractActions` / `ChatRunAction`), action vocabulary
++ live state digest appended to the system prompt, accent action notes (`acted`),
+starters reworked to teach the actions; dock pill grew the timer chip with eased width,
+progress rule, pause/resume/clear click and hand cursor. Details in §9 and §5.
+
+### Vibe Design Tips chat redesign
+Bubble material per tip 012 (`namespace ChatBubble`): flat fill, per-corner radii, group
+corners 8 px, springs per bubble, pinned streaming bubble, clip-open answers, 5×5 typing
+matrix, circular send button, ghost-pill empty state, `SystemAnimationsEnabled()`.
+
+### Polish + persistence
+`ChatPoint` no longer scaled; incremental bubble cache; `WallSeconds()` for saved ages;
+history/live/draft persistence; "Latest" pill while scrolled up; hand/I-beam cursors;
+history rows count every bubble; thinking labels localized; restoring a session abandons
+an in-flight answer.
+
+### Hotkey / collapse / wrapping round two
+AI branch before the manual-hide gate; `g_chatOpen` latch; `g_chatOpenRequest` applied
+before sizing; WRAP pinned in `EnsureChatBubbles`; auto-collapse rule; dock promote;
+Esc-stops-then-closes.
+
+### UI/UX pass 2 (inside the island, legibility, dead buttons)
+`FillChatSurface` opacity floor; `chatRect` clamp + `MakeFrame`; panel geometry freshness
+10 s; republish after tab transition; hit slack; `ForceForeground` thread-attach; hotkey
+toggle semantics; History archive + list; brighter caption/footer alphas.
+
+### Click + hotkey round three, and dead chat buttons
+`ChatPoint` via `g_chatCardRect` (no shared panel id, no stamp); dock hit test skipped in
+compact mode; `SWP_FRAMECHANGED` + focus-confirmed grace on `WA_INACTIVE`; hotkey retry
+every 5 s; icon buttons for History/New; **`ChatHitRect` for every stored rect**; tab 6
+owns its clicks so a toast cannot turn a chat click into a dismissal.
+
+### First chat port
+Ask tab (id 6) + compact hotkey card on one conversation, model/thinking chips, streaming
+worker with one retry, answer-ready toast, single-line status cards, tab-6 plumbing and
+dock entry.
