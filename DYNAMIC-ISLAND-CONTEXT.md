@@ -483,14 +483,19 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 14. **Paint-time animation must not set `g_layoutDirty`** — it re-arms the renderer's
     window-upkeep throttle every frame (`ApplyOverlayZOrder` churn) and pins the loop at
     full render rate. Use `renderer.paintAnimUntil_ = now + 0.05`.
-15. **Dock icon slot 6 is the sparkle**, built after the kSvg loop; the loop routes
-    `kSvg[6]` (timer) to slot 7. Adding a glyph means touching both the array size and
-    the slot mapping, plus `DrawDockIcon`'s clamp.
+15. **Dock `kSvg[8]` maps 1:1 to slots** (`slot = idx`). Adding a glyph means touching
+    the array size and `DrawDockIcon`'s clamp; hit arrays must match too (see 17).
 16. **`IslandKind::Timer` has no expanded sizing.** Only Idle and Media call
     `ExpandedTabContentSize` and draw the dock. A timer that stays primary while a
     session runs pins the island at 148×48: no tab, no dock, no Pause. The render loop
     promotes Timer → Idle when `pinned || isHoverExpanded` (28042); anything that
     reintroduces a path holding Timer primary while expanded re-creates the dead end.
+17. **Optional-tab index functions MUST chain**: each tab's index is the previous
+    optional tab's index + 1 (order: clipboard, hardware, timer, ask). When the timer
+    tab was added, `AiTabIndex` was left unchanged and resolved to the SAME index as
+    `TimerTabIndex`, so every `SwitchToTabId(6)` (hotkey, dock Ask click) opened Timer.
+    Adding a tab = update `ExpandedTabIdAt` AND every `XxxTabIndex` after it, and keep
+    hit arrays and draw arrays at the same cap (`ids[8]` both sides).
 
 ---
 
@@ -566,6 +571,19 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Ask/Timer tab collision + calendar nav hover
+- **Ask tab landed on Timer** (hotkey mini-chat AND dock Ask click): `AiTabIndex()`
+  never skipped the timer tab, so it returned the same index as `TimerTabIndex()`.
+  `SwitchToTabId(6)` resolved to the Timer index. Invisible until the dock hit-test
+  fix made the Ask icon clickable (before, its slot returned -1 and clicks no-op'd).
+  Fix: `AiTabIndex` adds `if (settings.timerTab) ++base;`, matching
+  `ExpandedTabIdAt` order (clipboard, hardware, timer, ask). See trap 17.
+- **Calendar nav hover**: new `g_hoveredCalNav` atom (1=prev 2=next 3=add).
+  WM_MOUSEMOVE sets it from `CalendarHitTest` (same rects as the click path, so
+  hover and hit cannot disagree) when the calendar tab is front; WM_MOUSELEAVE
+  clears it. `drawNavBtn` draws 75% white at rest, 100% white hovered.
+- Compile-clean, 0 new warnings; **unverified**.
 
 ### Icon FAIL round: optical size, sparkle, calendar nav, dock hit boxes
 User visual pass found 5 issues; all fixed in one pass (`mkicons_norm.py`):
