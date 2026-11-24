@@ -1,112 +1,114 @@
-# Icon Set Plan — Material Symbols Unification
+# Icon Set Plan — SF Symbols set (user-imported)
 
 > Status: **planned** — waiting on OpenCode's timer/redesign merge to land and be
 > committed first. This task touches the icon system only, after that.
-> Source of truth for how icons work today: `DYNAMIC-ISLAND-CONTEXT.md`.
+> Runtime background: `DYNAMIC-ISLAND-CONTEXT.md`.
 
-## How icons work in this mod (background)
+## The icon source: `symbols/symbols/` (6,404 SVGs)
 
-- No PNG, no `.svg` files. A Windhawk mod is a single source file, so every icon is
-  the **SVG path data** (the `d="M..."` string from Google's icon SVG) pasted as a
-  text string inside `DynamicIsland (1).cpp`.
-- At startup a small built-in parser converts those strings into Direct2D path
-  geometry and the renderer draws them (vector = scales cleanly, tintable by theme).
-- Today there are **4 systems** mixed (the inconsistency):
-  1. Dock icons — Material Symbols Rounded w400, parsed with `ALTERNATE` fill
-  2. Status badge icons — second Material set, parsed with `WINDING` fill
-  3. Segoe Fluent Icons / MDL2 **font glyphs** (different design language)
-  4. Hand-built sparkle for the Ask tab
+User-imported SF Symbols-style set, one file per icon, naming `name.svg` /
+`name.fill.svg`. Technical facts that shape the implementation:
 
-## Target state
+- Each file has its **own width/height** (no shared 960 viewBox like the current
+  Material paths) and a `scale(1,-1)` flip (y-up coordinates).
+- Fill rule is `nonzero` — matches what Material paths want; the dock parser's
+  `ALTERNATE` fill gets replaced by `WINDING` for everything.
+- **Extraction step (offline, script):** for each chosen icon, parse its path,
+  normalize coordinates to a common square box, flip y to y-down, emit one
+  single-line path string. The runtime parser then stays unchanged — we just
+  swap the string table. Never read the SVG files at runtime; everything stays
+  baked into the single .cpp.
 
-One system: **Material Symbols Rounded, weight 400, Filled style** —
-- one named icon registry (name → path string), no magic index numbers
-- one parser, one fill rule (`WINDING` — the correct one for Material paths)
-- sizes only from the existing `Ios::Icon` constants (kSmall 14 / kRow 16 / kControl 18)
-- zero dependence on Segoe font glyph coverage
+## Final icon list — names only (user verifies against the set)
 
-## Where to get icons
+All names below were **verified to exist** in `symbols/symbols/` on 2026-11-24.
 
-https://fonts.google.com/icons — filter: **Material Symbols Rounded · Weight 400 ·
-Style: Filled** → open icon → **Copy SVG** → paste the whole SVG; only the
-`d="..."` path is kept. For toggle icons (pin, star) grab **both** Filled and
-Outlined variants.
+### A. Dock tabs (7)
 
----
-
-## A. Dock tabs — 7
-
-| # | Material name | Status |
+| Slot | Symbol name | Variant |
 |---|---|---|
-| 1 | `home` | have |
-| 2 | `music_note` | have |
-| 3 | `calendar_month` | have |
-| 4 | `content_paste` | have |
-| 5 | `bar_chart` | have |
-| 6 | `auto_awesome` | **GET** — replaces hand-built sparkle (Ask tab) |
-| 7 | `timer` | have |
+| 0 Home | `house.fill` | fill |
+| 1 Music | `music.note` | outline (no .fill exists) |
+| 2 Calendar | `calendar` | outline (no .fill exists) |
+| 3 Clipboard | `clipboard.fill` | fill |
+| 4 Stats | `chart.bar.fill` | fill |
+| 5 Lyrics (wheel only) | `music.note.list` | fill |
+| 6 Ask | `sparkles` | fill |
+| 7 Timer | `timer` | outline (no .fill exists) |
 
-## B. Status badges — 11 (all present, no action)
+### B. Status badges (11)
 
-`volume_up`, `volume_off`, `wb_sunny`, `content_paste`, `notifications`,
-`keyboard` (placeholder, kept for index stability), `battery_alert`, `timer`,
-`usb`, `bluetooth`, `do_not_disturb_on`
-
-## C. Replacing Segoe font glyphs — 12 paths
-
-| Used for | Material name | Notes |
+| Badge | Symbol name | Variant |
 |---|---|---|
-| Calendar prev/next | `chevron_left` / `chevron_right` | 2 paths |
-| Calendar add to-do | `add` | |
-| Clipboard link card | `link` | |
-| Clipboard pin button | `push_pin` | **filled + outline** (toggle) |
-| Clipboard favorite | `star` | **filled + outline** (toggle) |
-| Clipboard "more" menu | `more_horiz` | |
-| Media previous | `skip_previous` | |
-| Media play | `play_arrow` | |
-| Media pause | `pause` | |
-| Media next | `skip_next` | |
+| Volume on | `speaker.wave.2.fill` | fill |
+| Volume muted | `speaker.slash.fill` | fill |
+| Brightness | `sun.max.fill` | fill |
+| Clipboard alert | `clipboard.fill` | fill (shared with dock) |
+| Notification | `bell.fill` | fill |
+| Device connect | `cable.connector` | outline |
+| Bluetooth | ⚠️ **missing from set** — fallback: keep current Material path, or use `antenna.radiowaves.left.and.right` | — |
+| Battery low | `battery.25percent` | outline (percent icons have no .fill) |
+| Charging (optional) | `battery.100percent.bolt` | outline |
+| Do Not Disturb | `moon.fill` | fill |
+| Keyboard placeholder | `keyboard` | outline (index-stability only) |
 
-## D. Chat UI — 8 new
+### C. Replacing Segoe font glyphs (14 paths)
 
-| Used for | Material name |
-|---|---|
-| Send button | `arrow_upward` |
-| Stop streaming | `stop` |
-| Close/dismiss | `close` |
-| History pill | `history` |
-| New chat | `restart_alt` |
-| Delete session | `delete` |
-| Search history (future) | `search` |
-| Scroll to latest | `expand_more` |
+| Used for | Symbol name | Variant |
+|---|---|---|
+| Calendar prev / next | `chevron.left` / `chevron.right` | outline |
+| Calendar add to-do | `plus` | outline |
+| Clipboard link card | `link` | outline |
+| Clipboard pin (off/on) | `pin` / `pin.fill` | both (toggle) |
+| Clipboard favorite (off/on) | `star` / `star.fill` | both (toggle) |
+| Clipboard more menu | `ellipsis` | outline |
+| Media previous / next | `backward.end.fill` / `forward.end.fill` | fill |
+| Media play / pause | `play.fill` / `pause.fill` | fill |
 
-## E. Timer tab — 3 (2 reused)
+### D. Chat UI (8)
 
-| Used for | Material name |
-|---|---|
-| Reset button | `restart_alt` (reuse) |
-| Break chip icon (optional) | `coffee` |
-| Empty state | `timer` (reuse) |
+| Used for | Symbol name | Variant |
+|---|---|---|
+| Send button | `arrow.up` | outline |
+| Stop streaming | `stop.fill` | fill |
+| Close / dismiss | `xmark` | outline |
+| History pill | `clock` | outline |
+| New chat | `arrow.clockwise` | outline |
+| Delete session | `trash` | outline |
+| Search history (future) | `magnifyingglass` | outline |
+| Scroll to latest | `arrow.down` | outline |
 
-## F. Nice-to-have stash (optional, no commitment)
+### E. Timer tab (4)
 
-`content_copy`, `open_in_new`, `wifi`, `battery_charging_full`, `task_alt`,
-`edit`, `check`, `expand_less`, `arrow_back`, `notifications_off`
+| Used for | Symbol name | Variant |
+|---|---|---|
+| Reset button | `arrow.counterclockwise` | outline |
+| Break chip icon | `cup.and.saucer.fill` | fill |
+| Big countdown empty state | `timer` | outline (shared with dock) |
+| Start/Pause | `play.fill` / `pause.fill` | fill (shared with media) |
+
+### F. Nice-to-have stash (optional)
+
+`bell.slash.fill`, `wifi`, `bolt`, `checkmark`, `checkmark.circle`, `pencil`,
+`chevron.up`, `chevron.down`, `arrow.left`, `arrow.up.forward`, `restart`,
+`stop` (outline), `bell.badge.fill`
 
 ---
 
 ## Totals
 
-- **Essential: ~24 paths** (A: 1, C: 12, D: 8, E: 1 new + reuses)
-- **Stash: ~10 paths**
+- **Unique paths to extract: ~34** (several shared across surfaces)
+- All verified present except **bluetooth** (1 gap — decide fallback)
 
 ## Implementation checklist (for when we execute)
 
-1. Merge one `IconRegistry`: name → path string table, single parser instance
-2. Switch both build functions to `WINDING` fill
+1. Write the extraction script: chosen `name.svg` → normalized single-line path
+   (common box, y-down), output a C++ string table
+2. Replace both `kSvg` arrays + hand-built sparkle with the named registry;
+   parser fill rule → `WINDING`; `DrawDockIcon`/`DrawLevelIcon` merge into one
+   `DrawSymbol(name, box)` using per-icon aspect ratio inside the size box
 3. Port all Segoe call sites (calendar nav, clipboard buttons, media transport)
-   to registry lookups; delete the font-icon fallback branches
-4. Replace hand-built sparkle with `auto_awesome` path
-5. Wire chat/timer surfaces to registry icons where they currently draw raw shapes
-6. Compile check → user rebuild → visual pass on every surface at sizeScale 1.0 and 1.5
-7. Update §14 changelog + §12 status in `DYNAMIC-ISLAND-CONTEXT.md`
+   to the registry; delete font-icon formats and fallback branches
+4. Wire chat/timer surfaces to registry icons where they draw raw shapes
+5. Compile check → user rebuild → visual pass on every surface at sizeScale 1.0 and 1.5
+6. Update §14 changelog + §12 status in `DYNAMIC-ISLAND-CONTEXT.md`
