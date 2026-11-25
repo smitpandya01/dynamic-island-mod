@@ -178,22 +178,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - TintIntensity: 72
     $name: Background tint intensity
     $description: 0 to 100. Controls how dark the background tint behind the island is.
-  - BackdropMaterial: none
-    $name: Backdrop material (real Windows blur)
-    $description: Paints genuine Windows blur or acrylic behind the island so your desktop and windows show through it, using the same effect the system uses for its own surfaces. Acrylic adds Windows' frosted grain and a tint of your background colour (see Acrylic tint strength). Requires Windows 10 1803 or newer, and Windows' Transparency effects must be turned ON (Settings > Personalization > Colors > Transparency effects, or on Windows 11 also Settings > Accessibility > Visual effects). If it is off, or Battery saver is on, you will only see a flat tint with no blur. When this is on, use Backdrop fill opacity below to control how much of the blur comes through.
-    $options:
-      - none: Off (solid background)
-      - blur: Blur
-      - acrylic: Acrylic (frosted)
-  - BackdropFillOpacity: 45
-    $name: Backdrop fill opacity
-    $description: 0 to 100. Only used when a Backdrop material is enabled. How opaque the island's own background stays on top of the blur - lower values let more of the blurred desktop through. Has no effect when the backdrop is Off.
-  - BackdropTint: 55
-    $name: Acrylic tint strength
-    $description: 0 to 100. How strongly your background colour tints the backdrop. Acrylic uses the full strength; Blur uses a lighter wash of the same colour so the desktop stays readable.
-  - BlurStrength: 60
-    $name: Backdrop blur strength
-    $description: 0 to 100. Only used when a Backdrop material is on. Higher values let more of the blurred desktop show through by thinning the island's own fill and tint. 0 keeps the backdrop barely visible; 100 shows the full blur.
   - AlbumArtBackdrop: true
     $name: Album art background (expanded)
     $description: Fills the expanded island with a blurred, full-size copy of the current album art behind the text and controls. Strength is set by the two sliders below. Turn off for a plain flat background.
@@ -578,9 +562,9 @@ constexpr UINT WM_APP_MOUSE_WAKE = WM_APP + 0x446;
 // RegisterHotKey cannot associate a hot key with a window created by another
 // thread, and the same applies to tearing one down. LoadSettings runs on
 // Windhawk's settings thread while the overlay window belongs to the render
-// thread, so hotkey and backdrop changes are posted across and applied there.
+// thread, so hotkey and z-order changes are posted across and applied there.
 constexpr UINT WM_APP_APPLY_HOTKEY = WM_APP + 0x447;
-constexpr UINT WM_APP_APPLY_BACKDROP = WM_APP + 0x448;
+constexpr UINT WM_APP_APPLY_ZORDER = WM_APP + 0x448;
 constexpr int ID_HIDE_SHOW_HOTKEY = 1;
 constexpr int ID_LOOKUP_HOTKEY = 2;
 constexpr float kRenderPadX = 28.0f;
@@ -673,13 +657,10 @@ namespace MediaLayout {
 // Content-space units; DrawPill applies sizeScale afterwards. Shared by the painter
 // and the OverlayWndProc hit test so the buttons cannot drift from their targets.
 namespace DockLayout {
-    constexpr float kRowHeight = 36.0f;   // legacy strip height (kept for reference)
     constexpr float kBtnSize = 26.0f;     // each tab button is a rounded square
-    constexpr float kBtnRadius = 11.0f;
     constexpr float kBtnGap = 8.0f;
     constexpr float kIconSize = 22.0f;
     constexpr float kHitPad = 5.0f;       // slack around each button for clicking
-    constexpr float kBottomInset = 6.0f;  // gap between the buttons and the card edge
     // Floating pill: a detached tab bar below the card with a transparent gap.
     constexpr float kDockGap = 14.0f;               // see-through gap between card and pill
     constexpr float kPillHeight = 42.0f;            // pill height (shorter = rounder ends)
@@ -771,11 +752,6 @@ namespace ChatLayout {
     constexpr float kHeaderH = 30.0f;
     constexpr float kHeaderGap = 10.0f;
     constexpr float kChipH = 22.0f;
-
-    // Transcript: bubbles, user right / assistant left.
-    constexpr float kBubbleRadius = 12.0f;
-    constexpr float kBubblePadX = 11.0f;
-    constexpr float kBubblePadY = 8.0f;
 
     // Composer: one rounded field with the send / stop button inside it.
     constexpr float kComposerH = 42.0f;
@@ -887,14 +863,9 @@ namespace ImmersiveLayout {
     constexpr float kArtLeft = 38.0f;
     constexpr float kArtTop = 12.0f;
     constexpr float kArtSize = 26.0f;
-    constexpr float kHeaderTextLeft = kArtLeft + kArtSize + 10.0f;
-    constexpr float kHeaderRightPad = 38.0f;
 
     // Lyrics zone. Sits between the header (ends ~y=38) and the scaled
     // scrubber (starts ~y=116), with an equal gap above and below.
-    constexpr float kLyricsTop = 42.0f;
-    constexpr float kLyricsBottom = 112.0f;
-    constexpr float kPadX = 34.0f;
     constexpr float kLinePitch = 25.0f;       // centre -> neighbour (was 19: lines touched)
     constexpr float kOuterPitch = 14.0f;      // beyond the neighbour, lines are fading out
 
@@ -936,9 +907,6 @@ std::atomic<float> g_immersiveMixPub{0.0f};   // eased 0..1 mix, published by Dr
 // cannot drift apart.
 namespace IdleStripLayout {
     constexpr float kPadX = 16.0f;         // inner padding at each end
-    constexpr float kSlotGap = 8.0f;       // clock <-> divider
-    constexpr float kDividerWidth = 1.0f;
-    constexpr float kDividerInsetY = 8.0f;
 
     // Privacy dots. Both can be visible at once, so the reserve is computed
     // from the count instead of assuming a single dot. The margin is measured
@@ -1127,12 +1095,9 @@ namespace Ios {
     constexpr unsigned kGreen = 0x30D158;   // systemGreen, dark
     constexpr unsigned kOrange = 0xFF9F0A;  // systemOrange, dark
     constexpr unsigned kRed = 0xFF453A;     // systemRed, dark
-    constexpr unsigned kYellow = 0xFFD60A;  // systemYellow, dark
-    constexpr unsigned kTeal = 0x64D2FF;    // systemTeal, dark
     constexpr unsigned kLabel = 0xFFFFFF;
     constexpr unsigned kSecondaryLabel = 0x8E8E93;
     constexpr unsigned kSeparator = 0x2C2C2E;
-    constexpr unsigned kElevated = 0x1C1C1E;
 
     constexpr float kSpace1 = 4.0f;
     constexpr float kSpace2 = 8.0f;
@@ -1140,11 +1105,8 @@ namespace Ios {
     constexpr float kSpace4 = 16.0f;
     constexpr float kSpace5 = 20.0f;
     constexpr float kSpace6 = 24.0f;
-    constexpr float kSpace7 = 32.0f;
 
     constexpr float kRadiusControl = 10.0f;
-    constexpr float kRadiusCard = 16.0f;
-    constexpr float kRadiusPanel = 20.0f;
 
     // Three icon sizes cover the whole UI. Everything is drawn from the same
     // family at the same weight; a glyph is never resized ad hoc per surface.
@@ -1161,7 +1123,6 @@ namespace Ios {
     constexpr float kBadgeMinSize = 20.0f;
     constexpr float kBadgeMaxSize = 32.0f;
     constexpr float kBadgeRadius = 8.0f;
-    constexpr float kStatusValueWidth = 44.0f;
 
     inline D2D1_COLOR_F Color(unsigned rgb, float alpha = 1.0f) {
         return D2D1::ColorF(rgb, alpha);
@@ -1268,13 +1229,6 @@ inline int ThemeIndexFromId(std::wstring_view id) {
     if (iequals(id, L"deep-purple")) return 6;    // -> Plum
     return -1;
 }
-
-// Real Windows blur / acrylic painted behind the island (#59).
-enum class BackdropMaterial {
-    None,
-    Blur,
-    Acrylic,
-};
 
 enum class ContourBorderMode {
     Default,
@@ -1383,10 +1337,6 @@ struct Settings {
     bool dropShadow = true;         // soft neutral shadow under the island
     float accentBloom = 0.0f;       // 0..2 multiplier; off by default (no colour wash)
     float textScale = 1.0f;         // independent typography scale (#41)
-    BackdropMaterial backdropMaterial = BackdropMaterial::None;  // #59
-    float backdropTint = 0.55f;     // acrylic tint strength, 0..1
-    float backdropFillAlpha = 0.45f;  // how opaque the pill's own fill stays
-    float backdropBlurStrength = 0.60f;  // how much of the blurred desktop shows through, 0..1
     bool artBackdrop = true;           // blurred album art fills the expanded island
     float artBackdropBlur = 20.0f;     // blur radius, content px
     float artBackdropOpacity = 0.40f;  // 0..1
@@ -1743,7 +1693,8 @@ D2D1_RECT_F g_chatExampleRects[3] = {};      // tappable starter prompts (empty 
 D2D1_RECT_F g_chatHistoryRect = {};          // "History" pill in the tab header
 D2D1_RECT_F g_chatJumpRect = {};             // "Latest" pill, shown when scrolled up
 D2D1_RECT_F g_chatCardRect = {};             // card the chat painted into last frame
-D2D1_RECT_F g_chatHistoryRows[6] = {};       // tappable rows in the history list
+D2D1_RECT_F g_chatHistoryRows[6] = {};       // tappable rows in the history view
+D2D1_RECT_F g_chatHistoryBackRect = {};      // "< Back" in the history view header
 int g_chatHistoryRowCount = 0;
 
 // Past conversations, newest last. "New chat" archives the one it replaces so the
@@ -2433,8 +2384,22 @@ void ExpandedTabContentSize(const Settings& settings, int tabId, bool lyricsPane
     // Never let the card grow past the monitor the island lives on, so the chat
     // stays fully reachable on small or heavily scaled displays.
     if (tabId == 6) {
-        RECT work = {};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        // Cached: SPI_GETWORKAREA is a synchronous system call, and this function
+        // runs on every frame while the Ask tab is being sized. Calling it per frame
+        // is what made switching to the last tab feel like it lagged -- the card
+        // resize stuttered while the query blocked the paint.
+        struct WorkAreaCache {
+            RECT rect = {};
+            ULONGLONG stamp = 0;
+        };
+        static WorkAreaCache s_work;
+        const ULONGLONG nowMs = GetTickCount64();
+        if (s_work.stamp == 0 || nowMs - s_work.stamp > 3000) {
+            s_work.stamp = nowMs;
+            s_work.rect = RECT{};
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &s_work.rect, 0);
+        }
+        RECT work = s_work.rect;
         const float availW = static_cast<float>(work.right - work.left);
         const float availH = static_cast<float>(work.bottom - work.top);
         if (availW > 0.0f) {
@@ -3680,7 +3645,6 @@ D2D1_COLOR_F GetSystemAccentColor() {
 }
 
 void ApplyHideShowHotkey();                 // forward declaration; defined after LoadSettings()
-void ApplyBackdropMaterial(HWND);           // forward declaration; defined after LoadSettings()
 
 void ApplyLookupHotkey();  // forward declaration; defined with Quick Lookup
 
@@ -3944,19 +3908,6 @@ void LoadSettings() {
     next.notificationRespectDnD = Wh_GetIntSetting(L"Modules.NotificationRespectDnD") != 0;
 
     // ── Premium material / redesign ──────────────────────────────────────────
-    {
-        const std::wstring backdrop = GetStringSettingCopy(L"Themes.BackdropMaterial");
-        if (EqualsNoCase(backdrop, L"acrylic")) {
-            next.backdropMaterial = BackdropMaterial::Acrylic;
-        } else if (EqualsNoCase(backdrop, L"blur")) {
-            next.backdropMaterial = BackdropMaterial::Blur;
-        } else {
-            next.backdropMaterial = BackdropMaterial::None;
-        }
-    }
-    next.backdropTint = Clamp(Wh_GetIntSetting(L"Themes.BackdropTint") / 100.0f, 0.0f, 1.0f);
-    next.backdropFillAlpha = Clamp(Wh_GetIntSetting(L"Themes.BackdropFillOpacity") / 100.0f, 0.0f, 1.0f);
-    next.backdropBlurStrength = Clamp(Wh_GetIntSetting(L"Themes.BlurStrength") / 100.0f, 0.0f, 1.0f);
     next.artBackdrop = Wh_GetIntSetting(L"Themes.AlbumArtBackdrop") != 0;
     next.artBackdropBlur = Clamp(static_cast<float>(Wh_GetIntSetting(L"Themes.AlbumArtBlur")), 0.0f, 60.0f);
     next.artBackdropOpacity = Clamp(Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity") / 100.0f, 0.0f, 1.0f);
@@ -4217,13 +4168,6 @@ void LoadSettings() {
         applyPreset(next, presetIdx);
     }
 
-    // Graphite inherits the old Fluent theme's auto-translucency: it is the
-    // neutral Windows 11 grey, and it reads best when the desktop shows through
-    // a little. The rest of the palettes are opaque unless the user says so.
-    if (next.themePreset == ThemePreset::Graphite && localOpacity < 0) {
-        next.pillOpacity = 0.88f;
-    }
-
     next.borderMergedMode = Wh_GetIntSetting(L"Appearance.BorderMergedMode") != 0;
     next.autoHideFullscreen = Wh_GetIntSetting(L"Behavior.AutoHideFullscreen") != 0;
     next.hardwareMonitorModule = Wh_GetIntSetting(L"Modules.HardwareMonitorModule") != 0;
@@ -4294,7 +4238,7 @@ void LoadSettings() {
     // this, both could read the same "old" values and each decide a hotkey
     // re-registration was needed, or neither would.
     bool hotkeySettingChanged = false;
-    bool backdropChanged = false;
+    bool alwaysOnTopChanged = false;
     {
         std::lock_guard lock(g_settingsMutex);
         hotkeySettingChanged =
@@ -4304,12 +4248,7 @@ void LoadSettings() {
             next.quickLookup != g_settings.quickLookup ||
             next.lookupModifiers != g_settings.lookupModifiers ||
             next.lookupVk != g_settings.lookupVk;
-        backdropChanged =
-            next.backdropMaterial != g_settings.backdropMaterial ||
-            std::fabs(next.backdropTint - g_settings.backdropTint) > 0.001f ||
-            std::fabs(next.backdropFillAlpha - g_settings.backdropFillAlpha) > 0.001f ||
-            std::fabs(next.backdropBlurStrength - g_settings.backdropBlurStrength) > 0.001f ||
-            next.alwaysOnTop != g_settings.alwaysOnTop;
+        alwaysOnTopChanged = next.alwaysOnTop != g_settings.alwaysOnTop;
         g_settings = std::move(next);
     }
     g_layoutDirty = true;
@@ -4328,10 +4267,9 @@ void LoadSettings() {
             PostMessageW(g_hwnd, WM_APP_APPLY_HOTKEY, 0, 0);
         }
     }
-    // Same story for the backdrop: no-ops before the window exists, and applies
-    // live afterwards so switching blur/acrylic needs no mod restart.
-    if (backdropChanged && g_hwnd) {
-        PostMessageW(g_hwnd, WM_APP_APPLY_BACKDROP, 0, 0);
+    // Same story for always-on-top: no-ops before the window exists.
+    if (alwaysOnTopChanged && g_hwnd) {
+        PostMessageW(g_hwnd, WM_APP_APPLY_ZORDER, 0, 0);
     }
 }
 
@@ -4342,8 +4280,8 @@ void EnableBlurBehind(HWND hwnd) {
     DwmEnableBlurBehindWindow(hwnd, &blur);
 }
 
-// ── Backdrop material (#59) ──────────────────────────────────────────────────
-// The blur / acrylic is composed by DWM (see DwmBackdrop); this namespace only holds
+// ── Screen-clip awareness ────────────────────────────────────────────────────
+// This namespace only holds
 // the screen-clip helpers the island yields to.
 namespace Backdrop {
 
@@ -4383,458 +4321,6 @@ bool ClipUiActiveCached() {
 }
 
 }  // namespace Backdrop
-
-// ── DWM backdrop (#59) ───────────────────────────────────────────────────────
-// Real Windows blur / acrylic, composed by DWM on the GPU: the island never blurs
-// the desktop itself. The accent only applies to a non-layered window, so each pill
-// gets a mouse-transparent window just below the layered island, clipped to the
-// pill's rounded region with accent flag 0x10 so it does not spill past the corners.
-namespace DwmBackdrop {
-
-struct AccentPolicy {
-    int accentState;
-    int accentFlags;
-    DWORD gradientColor;  // ABGR: alpha = tint opacity
-    DWORD animationId;
-};
-
-struct CompositionAttribData {
-    int attrib;
-    PVOID data;
-    SIZE_T size;
-};
-
-using SetWindowCompositionAttribute_t = BOOL(WINAPI*)(HWND, CompositionAttribData*);
-
-constexpr int kAccentDisabled = 0;
-constexpr int kAccentEnableBlurBehind = 3;
-constexpr int kAccentEnableAcrylicBlurBehind = 4;
-// Win11 22H2+ host backdrop. Unlike the legacy accent states this is not a
-// separate blur sample that DWM has to re-take whenever something above the
-// window re-composites; the material is drawn as part of the window's own
-// surface, so a present above it cannot desync it (which is exactly what read
-// as "flicker while typing, even when nothing in the backdrop moved").
-constexpr int kDwmwaSystemBackdropType = 38;
-constexpr int kDwmwaWindowCornerPreference = 33;
-constexpr int kDwmsbtNone = 1;
-constexpr int kDwmsbtTransientWindow = 3;  // acrylic
-constexpr int kDwmwcpDoNotRound = 1;       // we supply the silhouette via the region
-constexpr int kWcaAccentPolicy = 19;
-constexpr int kWcaTransitionsForcedisabled = 3;
-constexpr int kMaxPills = 2;  // split / combined layouts still use one silhouette each
-constexpr wchar_t kClassName[] = L"DynamicIslandBackdrop";
-
-struct Slot {
-    HWND hwnd = nullptr;
-    int x = 0, y = 0, w = 0, h = 0;  // last placed rect (screen px)
-    int radius = -1;                 // last region corner radius
-    int lift = -1;                   // last region top lift (notch: flat top)
-    bool visible = false;
-    bool topMost = false;
-    int accentState = -1;
-    DWORD accentColor = 0;
-};
-
-Slot g_slots[kMaxPills];
-SetWindowCompositionAttribute_t g_setWca = nullptr;
-bool g_resolved = false;
-bool g_supported = false;     // API present and Windows 10 1803 or newer
-bool g_hostBackdrop = false;  // use DWMWA_SYSTEMBACKDROP_TYPE instead of the accent blur
-bool g_classRegistered = false;
-
-// Last Sync signature so idle presents that redraw content skip SetWindowPos work.
-struct SyncFingerprint {
-    HWND island = nullptr;
-    POINT origin = {0, 0};
-    int count = 0;
-    int material = -1;
-    DWORD color = 0;
-    int state = -1;
-    bool notch = false;
-    int x[kMaxPills] = {};
-    int y[kMaxPills] = {};
-    int w[kMaxPills] = {};
-    int h[kMaxPills] = {};
-    int radius[kMaxPills] = {};
-    int lift[kMaxPills] = {};
-};
-SyncFingerprint g_lastSync = {};
-
-bool WindowsBuildAtLeast(DWORD build) {
-    using RtlGetVersion_t = LONG(WINAPI*)(OSVERSIONINFOW*);
-    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-    auto fn = nt ? reinterpret_cast<RtlGetVersion_t>(GetProcAddress(nt, "RtlGetVersion")) : nullptr;
-    if (!fn) return false;
-    OSVERSIONINFOW vi = {};
-    vi.dwOSVersionInfoSize = sizeof(vi);
-    return fn(&vi) == 0 && vi.dwBuildNumber >= build;
-}
-
-LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-        case WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE;
-        case WM_NCHITTEST:
-            return HTTRANSPARENT;  // belt-and-braces with WS_EX_TRANSPARENT
-        case WM_ERASEBKGND:
-            return 1;  // accent owns the pixels; avoid GDI flash on show/resize
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-void Resolve() {
-    if (g_resolved) return;
-    g_resolved = true;
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    g_setWca = user32 ? reinterpret_cast<SetWindowCompositionAttribute_t>(
-                            GetProcAddress(user32, "SetWindowCompositionAttribute"))
-                      : nullptr;
-    g_supported = g_setWca && WindowsBuildAtLeast(17134);  // acrylic: 1803+
-    // 22H2+ has the DWM host backdrop, which is stable under re-composition.
-    g_hostBackdrop = g_supported && WindowsBuildAtLeast(22621);
-    Wh_Log(L"Backdrop: host=%d legacy=%d", (int)g_hostBackdrop, (int)g_supported);
-}
-
-// False only on Windows too old for the accent; the island then keeps its solid fill.
-bool Available() {
-    Resolve();
-    return g_supported;
-}
-
-DWORD ColorToAccentAbgr(const D2D1_COLOR_F& tint, float tintAlpha) {
-    auto to8 = [](float v) {
-        return static_cast<DWORD>(std::clamp(static_cast<int>(std::lround(v * 255.0f)), 0, 255));
-    };
-    DWORD alpha = to8(tintAlpha);
-    if (alpha == 0) alpha = 1;  // acrylic rejects a fully transparent tint
-    return (alpha << 24) | (to8(tint.b) << 16) | (to8(tint.g) << 8) | to8(tint.r);
-}
-
-void DisableTransitions(HWND hwnd) {
-    BOOL disable = TRUE;
-    CompositionAttribData data = {kWcaTransitionsForcedisabled, &disable, sizeof(disable)};
-    g_setWca(hwnd, &data);
-}
-
-void ApplyAccent(Slot& s, int state, DWORD color) {
-    if (!s.hwnd || !g_setWca) return;
-    if (s.accentState == state && s.accentColor == color) return;
-    if (g_hostBackdrop) {
-        const int type = kDwmsbtTransientWindow;
-        const HRESULT hr =
-            DwmSetWindowAttribute(s.hwnd, kDwmwaSystemBackdropType, &type, sizeof(type));
-        const int corner = kDwmwcpDoNotRound;
-        DwmSetWindowAttribute(s.hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
-        static bool loggedHost = false;
-        if (!loggedHost) {
-            loggedHost = true;
-            Wh_Log(L"Backdrop: host backdrop type=%d hr=0x%08x", type,
-                   static_cast<unsigned>(hr));
-        }
-        s.accentState = state;
-        s.accentColor = color;
-        return;
-    }
-    AccentPolicy policy = {};
-    policy.accentState = state;
-    policy.accentFlags = 0x10;  // clip the accent to the window region
-    policy.gradientColor = color;
-    CompositionAttribData data = {kWcaAccentPolicy, &policy, sizeof(policy)};
-    g_setWca(s.hwnd, &data);
-    s.accentState = state;
-    s.accentColor = color;
-}
-
-void ClearAccent(Slot& s) {
-    if (!s.hwnd || !g_setWca) {
-        s.accentState = -1;
-        s.accentColor = 0;
-        return;
-    }
-    if (s.accentState == kAccentDisabled) return;
-    if (g_hostBackdrop) {
-        const int type = kDwmsbtNone;
-        DwmSetWindowAttribute(s.hwnd, kDwmwaSystemBackdropType, &type, sizeof(type));
-        s.accentState = kAccentDisabled;
-        s.accentColor = 0;
-        return;
-    }
-    AccentPolicy policy = {};
-    policy.accentState = kAccentDisabled;
-    CompositionAttribData data = {kWcaAccentPolicy, &policy, sizeof(policy)};
-    g_setWca(s.hwnd, &data);
-    s.accentState = kAccentDisabled;
-    s.accentColor = 0;
-}
-
-HWND CreateBackdropWindow(HWND owner) {
-    HINSTANCE inst = GetModuleHandleW(nullptr);
-    Resolve();
-    if (!g_classRegistered) {
-        WNDCLASSEXW wc = {};
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = WndProc;
-        wc.hInstance = inst;
-        // Host backdrop: no brush at all, WM_ERASEBKGND already returns 1, so the
-        // DWM material shows through the client area. Legacy accent: black is the
-        // "clear" colour the accent blur replaces.
-        wc.hbrBackground = g_hostBackdrop
-                               ? nullptr
-                               : static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-        wc.lpszClassName = kClassName;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-            return nullptr;
-        }
-        g_classRegistered = true;
-    }
-    // No WS_EX_LAYERED (it would kill the accent); WS_EX_TRANSPARENT passes the mouse.
-    // Unowned (hWndParent = nullptr): In Win32, an owned popup window is strictly forced
-    // above its owner in the z-order upon owner activation. If owned by the island, calling
-    // SetForegroundWindow(island) for the right-click context menu (or Quick Lookup) would
-    // bring the backdrop window in front of the island, completely covering the island's
-    // content (text, icons, album art) with blur/acrylic. Unowned popups stay behind the island.
-    DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-    if (g_settings.alwaysOnTop) exStyle |= WS_EX_TOPMOST;
-    HWND hwnd = CreateWindowExW(exStyle, kClassName, L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr,
-                                inst, nullptr);
-    if (!hwnd) return nullptr;
-    DisableTransitions(hwnd);
-    return hwnd;
-}
-
-void HideSlot(Slot& s) {
-    if (s.hwnd && s.visible) {
-        ClearAccent(s);  // drop GPU blur work while hidden
-        ShowWindow(s.hwnd, SW_HIDE);
-    }
-    s.visible = false;
-    // Force a fresh accent apply on the next show — DWM can drop it while hidden.
-    s.accentState = -1;
-}
-
-void HideAll() {
-    for (Slot& s : g_slots) HideSlot(s);
-    g_lastSync = {};
-}
-
-void DestroyAll() {
-    for (Slot& s : g_slots) {
-        if (s.hwnd && IsWindow(s.hwnd)) {
-            DestroyWindow(s.hwnd);
-        }
-        s = Slot{};
-    }
-    g_lastSync = {};
-    if (g_classRegistered) {
-        UnregisterClassW(kClassName, GetModuleHandleW(nullptr));
-        g_classRegistered = false;
-    }
-}
-
-// Clips the window to the pill; `lift` raises the top so a notch pill gets a flat top.
-void UpdateRegion(Slot& s, int w, int h, int radius, int lift) {
-    if (s.radius == radius && s.lift == lift && s.w == w && s.h == h) return;
-    const int diameter = radius * 2;
-    HRGN region = CreateRoundRectRgn(0, -lift, w + 1, h + 1, diameter, diameter);
-    if (region && SetWindowRgn(s.hwnd, region, FALSE) == 0) {
-        DeleteObject(region);  // the system owns it only when SetWindowRgn succeeds
-    }
-    s.radius = radius;
-    s.lift = lift;
-}
-
-void EnsureTopMost(Slot& s, bool wantTopMost) {
-    if (!s.hwnd || s.topMost == wantTopMost) return;
-    // Style-bit edits alone do not move a window between the topmost bands;
-    // SetWindowPos with HWND_TOPMOST / HWND_NOTOPMOST is required.
-    SetWindowPos(s.hwnd, wantTopMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    s.topMost = wantTopMost;
-}
-
-// Keeps all active backdrop windows placed immediately behind the island window in the z-order.
-// Called around context menu popups and foreground activation so the blur never covers the island.
-void EnsureBehind(HWND island) {
-    if (!island) return;
-    HWND prev = island;
-    for (Slot& s : g_slots) {
-        if (s.hwnd && s.visible) {
-            // Only restack when the backdrop is actually out of place: an
-            // unconditional SetWindowPos makes DWM re-composite the accent blur,
-            // which flashes visibly when upkeep runs during render churn.
-            HWND between = GetWindow(prev, GW_HWNDNEXT);
-            if (between != s.hwnd && (!between || IsWindowVisible(between))) {
-                SetWindowPos(s.hwnd, prev, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-            }
-            prev = s.hwnd;
-        }
-    }
-}
-
-// Places one backdrop window below `prev`. Only moves it when something changed:
-// per-frame SetWindowPos lags on some Windows 10 builds.
-void PlaceSlot(Slot& s, HWND prev, int x, int y, int w, int h, int radius, int lift,
-               bool wantTopMost) {
-    EnsureTopMost(s, wantTopMost);
-    UpdateRegion(s, w, h, radius, lift);
-    const bool moved = x != s.x || y != s.y || w != s.w || h != s.h;
-    const bool stacked = GetWindow(prev, GW_HWNDNEXT) == s.hwnd;
-    if (moved || !stacked || !s.visible) {
-        UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        if (stacked) flags |= SWP_NOZORDER;
-        if (!s.visible) flags |= SWP_SHOWWINDOW;
-        SetWindowPos(s.hwnd, prev, x, y, w, h, flags);
-    }
-    s.x = x;
-    s.y = y;
-    s.w = w;
-    s.h = h;
-    s.visible = true;
-}
-
-// Called after every presented frame with the island's screen origin and its pills
-// (client px, including hover scale) with corner radii.
-void Sync(HWND island, POINT origin, const D2D1_RECT_F* rects, const float* radii, int count,
-          bool notch, BackdropMaterial material, const D2D1_COLOR_F& tint, float tintAlpha) {
-    if (material == BackdropMaterial::None || count <= 0 || !island || !IsWindowVisible(island) ||
-        !Available() || Backdrop::ClipUiActiveCached()) {
-        HideAll();
-        return;
-    }
-    count = std::min(count, kMaxPills);
-
-    int state = kAccentEnableBlurBehind;
-    DWORD color = ColorToAccentAbgr(tint, tintAlpha * 0.22f);  // soft wash so plain blur isn't harsh
-    if (material == BackdropMaterial::Acrylic) {
-        state = kAccentEnableAcrylicBlurBehind;
-        color = ColorToAccentAbgr(tint, tintAlpha);
-    }
-
-    // Precompute geometry once so we can early-out when nothing moved.
-    struct Geom {
-        int x, y, w, h, radius, lift;
-        bool valid;
-    } geom[kMaxPills] = {};
-    for (int i = 0; i < count; ++i) {
-        const D2D1_RECT_F& r = rects[i];
-        // Inset 1px so the region's hard edge stays hidden behind the island contour.
-        constexpr int inset = 1;
-        const int x = static_cast<int>(std::lround(origin.x + r.left)) + inset;
-        const int y = static_cast<int>(std::lround(origin.y + r.top)) + (notch ? 0 : inset);
-        const int right = static_cast<int>(std::lround(origin.x + r.right)) - inset;
-        const int bottom = static_cast<int>(std::lround(origin.y + r.bottom)) - inset;
-        const int w = right - x;
-        const int h = bottom - y;
-        if (w < 4 || h < 4) {
-            geom[i].valid = false;
-            continue;
-        }
-        int radius = static_cast<int>(std::lround(radii[i])) - inset;
-        radius = std::clamp(radius, 0, std::min(w, h) / 2);
-        geom[i] = {x, y, w, h, radius, notch ? radius : 0, true};
-    }
-
-    const bool wantTopMost = g_settings.alwaysOnTop;
-    bool unchanged = g_lastSync.island == island && g_lastSync.origin.x == origin.x &&
-                     g_lastSync.origin.y == origin.y && g_lastSync.count == count &&
-                     g_lastSync.material == static_cast<int>(material) &&
-                     g_lastSync.color == color && g_lastSync.state == state &&
-                     g_lastSync.notch == notch;
-    if (unchanged && count > 0 && g_slots[0].hwnd && g_slots[0].visible) {
-        // If another always-on-top window slipped between the island and its
-        // backdrop, restack -- but only when that window is VISIBLE. An
-        // invisible interloper occludes nothing, and reacting to it with a
-        // SetWindowPos disturbs the band again (the invisible window floats
-        // back), producing a self-sustaining restack loop whose per-event DWM
-        // blur recomposite is visible as flicker.
-        HWND between = GetWindow(island, GW_HWNDNEXT);
-        if (between != g_slots[0].hwnd && between && IsWindowVisible(between)) {
-            unchanged = false;
-        }
-    }
-    if (unchanged) {
-        for (int i = 0; i < count; ++i) {
-            if (!geom[i].valid) {
-                if (g_slots[i].visible) {
-                    unchanged = false;
-                    break;
-                }
-                continue;
-            }
-            if (g_lastSync.x[i] != geom[i].x || g_lastSync.y[i] != geom[i].y ||
-                g_lastSync.w[i] != geom[i].w || g_lastSync.h[i] != geom[i].h ||
-                g_lastSync.radius[i] != geom[i].radius || g_lastSync.lift[i] != geom[i].lift) {
-                unchanged = false;
-                break;
-            }
-            if (!g_slots[i].visible || g_slots[i].topMost != wantTopMost) {
-                unchanged = false;
-                break;
-            }
-        }
-    }
-    if (unchanged) {
-        // Accent can still need a refresh after a settings tick that didn't move geometry.
-        for (int i = 0; i < count; ++i) {
-            if (geom[i].valid && g_slots[i].hwnd) {
-                ApplyAccent(g_slots[i], state, color);
-            }
-        }
-        return;
-    }
-
-    HWND prev = island;
-    for (int i = 0; i < count; ++i) {
-        Slot& s = g_slots[i];
-        if (!geom[i].valid) {
-            HideSlot(s);
-            continue;
-        }
-        if (!s.hwnd) {
-            s.hwnd = CreateBackdropWindow(island);
-            s.topMost = wantTopMost;
-            if (!s.hwnd) continue;
-        }
-        ApplyAccent(s, state, color);
-        PlaceSlot(s, prev, geom[i].x, geom[i].y, geom[i].w, geom[i].h, geom[i].radius,
-                  geom[i].lift, wantTopMost);
-        prev = s.hwnd;
-    }
-    for (int i = count; i < kMaxPills; ++i) HideSlot(g_slots[i]);
-
-    g_lastSync.island = island;
-    g_lastSync.origin = origin;
-    g_lastSync.count = count;
-    g_lastSync.material = static_cast<int>(material);
-    g_lastSync.color = color;
-    g_lastSync.state = state;
-    g_lastSync.notch = notch;
-    for (int i = 0; i < kMaxPills; ++i) {
-        if (i < count && geom[i].valid) {
-            g_lastSync.x[i] = geom[i].x;
-            g_lastSync.y[i] = geom[i].y;
-            g_lastSync.w[i] = geom[i].w;
-            g_lastSync.h[i] = geom[i].h;
-            g_lastSync.radius[i] = geom[i].radius;
-            g_lastSync.lift[i] = geom[i].lift;
-        } else {
-            g_lastSync.x[i] = g_lastSync.y[i] = g_lastSync.w[i] = g_lastSync.h[i] = 0;
-            g_lastSync.radius[i] = g_lastSync.lift[i] = 0;
-        }
-    }
-}
-
-}  // namespace DwmBackdrop
-
-// The backdrop picks up a material or tint change on the next frame; turning it
-// off hides the DWM windows immediately so the blur does not linger a frame.
-void ApplyBackdropMaterial(HWND) {
-    if (g_settings.backdropMaterial == BackdropMaterial::None) {
-        DwmBackdrop::HideAll();
-    }
-    g_layoutDirty = true;
-}
 
 // Always unregisters before registering so a settings change never leaks the
 // previous hotkey. Safe to call before the overlay window exists (no-ops).
@@ -4980,8 +4466,8 @@ struct PillClientRect {
 };
 PillClientRect g_pillClientRect;
 
-// The island always uses the fixed stage; the backdrop is painted by separate DWM
-// windows (see DwmBackdrop) and does not depend on the window size.
+// The island always uses the fixed stage; the card is painted by the island
+// windows and does not depend on the window size.
 inline bool UsesFixedStage(const Settings&) {
     return true;
 }
@@ -5041,7 +4527,7 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
 
 void EnsureTopmost(HWND hwnd, const RECT* pillScreenRect);
 
-// z-order / owner / backdrop-region upkeep only. Position and size are NOT touched
+// z-order / owner upkeep only. Position and size are NOT touched
 // here: UpdateLayeredWindow sets them together with the new pixels, so the window
 // never moves or resizes in a separate step from its content.
 void ApplyOverlayZOrder(HWND hwnd, int width, int height) {
@@ -5058,7 +4544,6 @@ void ApplyOverlayZOrder(HWND hwnd, int width, int height) {
     // trigger. EnsureTopmost does the real test (a visible, non-shell, overlapping
     // topmost window actually covering us) and touches z-order only then.
     EnsureTopmost(hwnd, nullptr);
-    DwmBackdrop::EnsureBehind(hwnd);
 }
 
 // Windows' own shell surfaces are all WS_EX_TOPMOST, and they are *supposed* to
@@ -5159,8 +4644,7 @@ void EnsureTopmost(HWND hwnd, const RECT* pillScreenRect = nullptr) {
     if (covered) {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        DwmBackdrop::EnsureBehind(hwnd);
-    }
+        }
 }
 
 RECT GetIslandDockRect() {
@@ -12105,7 +11589,6 @@ void ForceForeground(HWND hwnd) {
         }
     }
     BringWindowToTop(hwnd);
-    DwmBackdrop::EnsureBehind(hwnd);
     SetFocus(hwnd);
 }
 
@@ -13193,14 +12676,20 @@ MediaContentPoint ChatPoint(int clientX, int clientY) {
     const D2D1_RECT_F r = g_chatCardRect;
     const float w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 1.0f || h <= 1.0f) return out;
-    // No sizeScale division: both chat surfaces lay themselves out from the rect
-    // they are handed (already scaled) and store their hit rects in those same
-    // stage pixels. Rescaling the click about the card centre -- the convention the
-    // fixed-layout panels use -- pulled it toward the middle, so at any size scale
-    // other than 1 every control missed by more the further out it sat.
+    // DrawPill paints every dashboard under a Scale(sizeScale) about the pill
+    // centre, so a client-space click has to be un-scaled about that same point
+    // before it means anything in card space. This surface was the only one that
+    // skipped it, so at 1.15x the header icons sat ~25 px right of their hit
+    // boxes -- the "I have to click below and to the left" report. (An earlier
+    // attempt divided the card-relative coordinate instead, which pivots on the
+    // card's top-left corner and pushed every control the wrong way.)
+    float scale = g_settings.sizeScale;
+    if (!(scale > 0.05f)) scale = 1.0f;
+    const float cx = (r.left + r.right) * 0.5f;
+    const float cy = (r.top + r.bottom) * 0.5f;
     out.valid = true;
-    out.x = static_cast<float>(clientX) - r.left;
-    out.y = static_cast<float>(clientY) - r.top;
+    out.x = (static_cast<float>(clientX) - cx) / scale + cx - r.left;
+    out.y = (static_cast<float>(clientY) - cy) / scale + cy - r.top;
     out.width = w;
     out.height = h;
     return out;
@@ -13222,6 +12711,25 @@ bool HandleChatClick(int x, int y) {
     if (!pt.valid) return false;
     ChatUiState& ui = g_chatUi;
 
+    // TEMP DIAG: one line per chat click -- raw client point, the scale it was
+    // un-mapped with, and where it landed in card space. Remove once the buttons
+    // are confirmed. (Throttled only against accidental repeats.)
+    {
+        static ULONGLONG s_lastChatDiag = 0;
+        const ULONGLONG t = GetTickCount64();
+        if (t - s_lastChatDiag > 120) {
+            s_lastChatDiag = t;
+            const D2D1_RECT_F fld = ChatFieldRect(pt);
+            Wh_Log(L"CHATCLICK client=%d,%d scale=%.3f mini=%d hist=%d "
+                   L"card=%.1f,%.1f,%.1f,%.1f pt=%.1f,%.1f "
+                   L"field=%.1f,%.1f,%.1f,%.1f back=%.1f,%.1f",
+                   x, y, g_settings.sizeScale, ChatMiniMode() ? 1 : 0, g_chatHistoryOpen ? 1 : 0,
+                   g_chatCardRect.left, g_chatCardRect.top, g_chatCardRect.right,
+                   g_chatCardRect.bottom, pt.x, pt.y, fld.left, fld.top, fld.right, fld.bottom,
+                   g_chatHistoryBackRect.left, g_chatHistoryBackRect.top);
+        }
+    }
+
     const bool mini = ChatMiniMode();
     // Pills sit a few pixels apart and are small targets, so each one gets a little
     // slack: a click near an edge still lands instead of falling through.
@@ -13230,8 +12738,22 @@ bool HandleChatClick(int x, int y) {
                py >= r.top - pad && py <= r.bottom + pad;
     };
 
-    // History list: a row restores that conversation, anything else closes the list.
+    // History view: it is a page of the tab, so while it is open nothing behind it
+    // is live. The back arrow returns to the chat, a row reopens that conversation,
+    // and any other click is swallowed rather than reaching a control the user
+    // cannot see.
     if (!mini && g_chatHistoryOpen) {
+        // The back arrow is the only control on this page's top-left, so the whole
+        // top-left corner goes back instead of a 26 px box that has to be found.
+        const ChatLayout::Frame hf = ChatLayout::MakeFrame(pt.width, pt.height);
+        const float hdrCy = hf.headerTop + hf.headerH * 0.5f;
+        const bool inTopBand = pt.y >= hdrCy - 22.0f && pt.y <= hdrCy + 22.0f;
+        if ((inTopBand && pt.x < 96.0f) ||
+            hitRect(g_chatHistoryBackRect, pt.x, pt.y, 12.0f)) {
+            g_chatHistoryOpen = false;
+            g_layoutDirty = true;
+            return true;
+        }
         for (int i = 0; i < g_chatHistoryRowCount && i < 6; ++i) {
             if (!hitRect(g_chatHistoryRows[i], pt.x, pt.y, 2.0f)) continue;
             const int idx = static_cast<int>(g_chatHistory.size()) - 1 - i;
@@ -13254,14 +12776,50 @@ bool HandleChatClick(int x, int y) {
                 SaveChatHistoryToDisk();   // it is the live chat now
                 SaveChatLiveToDisk();
                 ChatMarkTurnsDirty();
+                g_layoutDirty = true;
                 return true;
             }
         }
+        return true;  // page is open: everything else belongs to it
     }
-    if (!mini && hitRect(g_chatHistoryRect, pt.x, pt.y, 3.0f)) {
-        g_chatHistoryOpen = !g_chatHistoryOpen;
-        g_layoutDirty = true;
-        return true;
+    if (!mini) {
+        // Header buttons are resolved from the card size on the click, exactly the
+        // way the composer is, instead of from rects recorded during the last
+        // paint: a record from a frame with a different card origin (or a slide
+        // transform) put the targets a couple of dozen pixels off, so the icons
+        // only responded when the pointer was parked below-left of them.
+        const ChatLayout::Frame cf = ChatLayout::MakeFrame(pt.width, pt.height);
+        const float rightEdge = pt.width - cf.padX;
+        const float headerCy = cf.headerTop + cf.headerH * 0.5f;
+        const D2D1_RECT_F newRect =
+            D2D1::RectF(rightEdge - 26.0f, headerCy - 12.0f, rightEdge, headerCy + 12.0f);
+        const D2D1_RECT_F histRect = D2D1::RectF(newRect.left - 6.0f - 26.0f, headerCy - 12.0f,
+                                                 newRect.left - 6.0f, headerCy + 12.0f);
+        // The two header buttons are a control cluster, so the whole top-right of
+        // the header is split between them instead of two 26 px boxes that ask the
+        // user to find a target smaller than their fingertip. A few pixels of paint
+        // offset no longer decide whether the click works.
+        const bool headerBand = pt.y >= headerCy - 22.0f && pt.y <= headerCy + 22.0f;
+        const bool headerCluster = headerBand && pt.x >= histRect.left - 10.0f;
+        if (headerCluster) {
+            const float split = histRect.right + 3.0f;   // right half = New chat
+            if (pt.x >= split) {
+                ChatStartNewSession();
+            } else {
+                g_chatHistoryOpen = !g_chatHistoryOpen;
+                g_layoutDirty = true;
+            }
+            return true;
+        }
+        if (hitRect(histRect, pt.x, pt.y, 4.0f)) {
+            g_chatHistoryOpen = !g_chatHistoryOpen;
+            g_layoutDirty = true;
+            return true;
+        }
+        if (hitRect(newRect, pt.x, pt.y, 4.0f)) {
+            ChatStartNewSession();
+            return true;
+        }
     }
     if (!mini && hitRect(g_chatJumpRect, pt.x, pt.y, 2.0f)) {
         ui.scroll = 0.0f;
@@ -13277,10 +12835,7 @@ bool HandleChatClick(int x, int y) {
         ChatCycleThinking();
         return true;
     }
-    if (!mini && hitRect(g_chatClearRect, pt.x, pt.y, 4.0f)) {
-        ChatStartNewSession();
-        return true;
-    }
+
 
     if (!mini && !g_chatHistoryOpen) {
         for (int i = 0; i < 3; ++i) {
@@ -13298,14 +12853,73 @@ bool HandleChatClick(int x, int y) {
     const D2D1_RECT_F field = ChatFieldRect(pt);
     const D2D1_RECT_F send = ChatSendRect(field);
 
-    if (pt.x >= send.left && pt.x <= send.right && pt.y >= send.top && pt.y <= send.bottom) {
+    const bool overField = pt.x >= field.left && pt.x <= field.right &&
+                           pt.y >= field.top && pt.y <= field.bottom;
+    const bool overSend = pt.x >= send.left - 6.0f && pt.x <= send.right + 6.0f &&
+                          pt.y >= send.top - 6.0f && pt.y <= send.bottom + 6.0f;
+    if (overSend) {
         if (ui.streaming) {
             ChatStopStreaming();
         } else {
-            ChatSubmit(g_hwnd);
+            // An empty draft used to be a silent no-op, which reads exactly like a
+            // dead button. Put the caret in the field instead so the click clearly
+            // lands somewhere.
+            const bool emptyDraft = std::none_of(ui.draft.begin(), ui.draft.end(),
+                                              [](wchar_t c) { return c > L' '; });
+            if (emptyDraft) {
+                ui.caret = 0;
+                ui.selectAll = false;
+                ui.caretResetAt = NowSeconds();
+                g_layoutDirty = true;
+            } else {
+                ChatSubmit(g_hwnd);
+            }
         }
         return true;
     }
+    // Last resort: nothing matched exactly, but the click is clearly AIMED at one
+    // of the small controls. Resolve it to the nearest one instead of requiring the
+    // pointer to be inside a 26 px box. Whatever residual offset exists between what
+    // is painted and what was recorded then costs nothing, which is the point: every
+    // control is now reachable even if the geometry is a couple of dozen px off.
+    if (!overField) {
+        struct Cand {
+            const D2D1_RECT_F* rect;
+            int action;   // 1 history, 2 new chat, 3 send, 4 jump, 5 model, 6 thinking
+        };
+        const Cand cands[] = {
+            {&g_chatHistoryRect, 1}, {&g_chatClearRect, 2},     {&send, 3},
+            {&g_chatJumpRect, 4},    {&g_chatChipModelRect, 5}, {&g_chatChipThinkRect, 6},
+        };
+        constexpr float kAimRadius = 26.0f;
+        float best = kAimRadius;
+        int action = 0;
+        for (const Cand& c : cands) {
+            const D2D1_RECT_F& r = *c.rect;
+            if (r.right <= r.left || r.bottom <= r.top) continue;
+            const float dx = pt.x - (r.left + r.right) * 0.5f;
+            const float dy = pt.y - (r.top + r.bottom) * 0.5f;
+            const float d = std::sqrt(dx * dx + dy * dy);
+            if (d < best) {
+                best = d;
+                action = c.action;
+            }
+        }
+        switch (action) {
+            case 1: g_chatHistoryOpen = !g_chatHistoryOpen; g_layoutDirty = true; return true;
+            case 2: ChatStartNewSession(); return true;
+            case 3:
+                if (ui.streaming) ChatStopStreaming();
+                else if (ui.draft.empty()) { ui.caretResetAt = NowSeconds(); g_layoutDirty = true; }
+                else ChatSubmit(g_hwnd);
+                return true;
+            case 4: ui.scroll = 0.0f; g_layoutDirty = true; return true;
+            case 5: ui.modelIndex = (ui.modelIndex + 1) % kChatModelChoices; g_layoutDirty = true; return true;
+            case 6: ChatCycleThinking(); return true;
+            default: break;
+        }
+    }
+
     if (pt.x >= field.left && pt.x <= field.right && pt.y >= field.top && pt.y <= field.bottom) {
         ui.caret = ui.draft.size();
         ui.selectAll = false;
@@ -14840,12 +14454,10 @@ void ShowMediaSourcePopup(HWND hwnd, POINT screenPoint) {
     HMENU menu = CreatePopupMenu();
     const std::vector<MediaSourceMenuItem> items = AppendMediaSourceItems(menu);
     SetForegroundWindow(hwnd);
-    DwmBackdrop::EnsureBehind(hwnd);
     const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                                     screenPoint.x, screenPoint.y, 0, hwnd, nullptr);
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    DwmBackdrop::EnsureBehind(hwnd);
     g_layoutDirty = true;
     ApplyMediaSourceMenuCommand(cmd, items);
 }
@@ -14981,12 +14593,10 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     AppendMenuW(menu, MF_STRING, 9, L"Open Windhawk settings");
 
     SetForegroundWindow(hwnd);
-    DwmBackdrop::EnsureBehind(hwnd);
     const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                                    screenPoint.x, screenPoint.y, 0, hwnd, nullptr);
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    DwmBackdrop::EnsureBehind(hwnd);
     g_layoutDirty = true;
 
     // Theme ids are a contiguous range rather than individual cases, so adding a
@@ -15309,13 +14919,11 @@ constexpr float kRadius = 18.0f;
 constexpr float kRadiusJoin = 8.0f;
 constexpr float kGapJoin = 4.0f;
 constexpr float kGapGroup = 14.0f;
-constexpr float kMaxFrac = 0.80f;
 constexpr float kMinWidth = 44.0f;
 constexpr float kNoteH = 15.0f;
 constexpr float kSpringResponse = 0.42f;
 constexpr float kSpringDamping = 0.86f;
 constexpr float kSendRise = 40.0f;
-constexpr float kSendSeconds = 0.38f;
 constexpr float kFadeSeconds = 0.12f;
 constexpr float kOpenSeconds = 0.56f;
 constexpr float kTypingSize = 34.0f;
@@ -15437,8 +15045,6 @@ class Renderer {
             return false;
         }
 
-        pillCount_ = 0;  // DrawPill records each pill it draws for the backdrop windows
-
         target_->BeginDraw();
         target_->SetTransform(D2D1::Matrix3x2F::Translation(-static_cast<float>(dirty.left),
                                                             -static_cast<float>(dirty.top)));
@@ -15510,16 +15116,7 @@ class Renderer {
         info.pptSrc = &src;
         info.pblend = &blend;
         info.dwFlags = ULW_ALPHA;
-        // A dirty-rect present only re-composites that one rectangle. With an
-        // accent blur window sitting behind the island, DWM has to rebuild the
-        // blur for just that patch, which reads as a small flash of background
-        // at the present rate (typing, caret blink, hover -- anything that
-        // dirties a few hundred px). So while a material is active every present
-        // is a full-stage present: the card is small and presents are throttled,
-        // the saved pixels are worth far less than the artifact.
-        const bool fullPresent =
-            fullPaint || settings.backdropMaterial != BackdropMaterial::None;
-        info.prcDirty = fullPresent ? nullptr : &dirty;  // only this rect is re-composited
+        info.prcDirty = fullPaint ? nullptr : &dirty;  // only this rect is re-composited
 
         const bool presented = UpdateLayeredWindowIndirect(hwnd_, &info) != FALSE;
         if (presented) {
@@ -15533,37 +15130,6 @@ class Renderer {
             stageValid_ = false;
         }
 
-        if (presented) {
-            // The backdrop must never chase the springs. Every SetWindowPos /
-            // SetWindowRgn on an accent window makes DWM rebuild the blur surface,
-            // and doing that once per animation frame reads as a strobe (measured:
-            // 100+ reprimes per second while a card grows or collapses). So while
-            // the card geometry is still moving the blur is switched off and the
-            // island's own translucent fill carries the card; it is placed once the
-            // geometry has been unchanged for a moment. The paint horizon keeps a
-            // frame coming so the blur actually comes back after the card settles.
-            static float s_bdW = -1.0f, s_bdH = -1.0f, s_bdNudge = -1.0f;
-            static int s_bdCount = -1;
-            static double s_bdMovedAt = -1.0;
-            if (s_bdMovedAt < 0.0 || std::fabs(width - s_bdW) > 0.01f ||
-                std::fabs(height - s_bdH) > 0.01f || std::fabs(nudge - s_bdNudge) > 0.01f ||
-                pillCount_ != s_bdCount) {
-                s_bdW = width;
-                s_bdH = height;
-                s_bdNudge = nudge;
-                s_bdCount = pillCount_;
-                s_bdMovedAt = now;
-            }
-            if (now - s_bdMovedAt > 0.08) {
-                DwmBackdrop::Sync(hwnd_, stage.origin, pillRects_, pillRadii_, pillCount_,
-                                  settings.notchStyle, settings.backdropMaterial, pillBgColor_,
-                                  settings.backdropTint *
-                                      (1.0f - 0.35f * Clamp(settings.backdropBlurStrength, 0.0f, 1.0f)));
-            } else {
-                DwmBackdrop::HideAll();
-                paintAnimUntil_ = std::max(paintAnimUntil_, now + 0.15);
-            }
-        }
         return presented;
     }
 
@@ -16514,11 +16080,6 @@ class Renderer {
             else if (!settings.w11Style) cardRadius = std::min(cardRadius, 100.0f * settings.sizeScale);
         }
 
-        if (pillCount_ < DwmBackdrop::kMaxPills) {
-            pillRects_[pillCount_] = cardRect;
-            pillRadii_[pillCount_] = cardRadius;
-            ++pillCount_;
-        }
         // The pill is NOT given its own backdrop window: the acrylic region renders
         // with square-ish corners at this small size that peek past the rounded fill.
         // DrawDock paints the pill as a clean solid stadium instead.
@@ -16639,7 +16200,7 @@ class Renderer {
     // fake it convincingly and cheaply.
     void DrawSoftShadow(D2D1_RECT_F rect, float radius, const Settings& settings) {
         // The island sits on top of the backdrop, so a shadow here would darken the blur.
-        if (!settings.dropShadow || settings.backdropMaterial != BackdropMaterial::None) {
+        if (!settings.dropShadow) {
             return;
         }
 
@@ -17055,27 +16616,16 @@ class Renderer {
     // instead of the flat single-fill look it had before. Deliberately absent:
     // any bright rim, hairline or sheen tracing the island's edge.
     void DrawPillSurface(D2D1_RECT_F rect, float radius, IslandKind kind, const Settings& settings) {
-        // The dark tint scrim exists to deepen an opaque background. With a real
-        // backdrop enabled it would just mud up the blur, so it is skipped.
-        if (tintBrush_ && settings.backdropMaterial == BackdropMaterial::None) {
+        // The dark tint scrim deepens the solid background.
+        if (tintBrush_) {
             FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, tintBrush_.Get());
         }
-
-        // Blur / acrylic and tint come from the DWM window below (see DwmBackdrop);
-        // only the fill is drawn here.
 
         // User-defined pill background color. The authored alpha is combined
         // with the global pill transparency, so a plain 6-digit hex behaves
         // exactly as before (alpha 1.0) while #RRGGBBAA stays translucent.
         D2D1_COLOR_F bg = pillBgColor_;
         bg.a = Clamp(bg.a * settingsOpacity_, 0.0f, 1.0f);
-        if (settings.backdropMaterial != BackdropMaterial::None) {
-            // An opaque fill would hide the backdrop, so cap it. Blur strength
-            // thins this fill further: higher strength = more blurred desktop.
-            const float cap = settings.backdropFillAlpha *
-                              (1.0f - 0.65f * Clamp(settings.backdropBlurStrength, 0.0f, 1.0f));
-            bg.a = std::min(bg.a, cap);
-        }
         if (ID2D1SolidColorBrush* fillBrush = AcquireBrush(bg)) {
             FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, fillBrush);
         }
@@ -17208,23 +16758,44 @@ class Renderer {
                 const float hMid = headerY + headerH * 0.5f;
                 ID2D1SolidColorBrush* redB = AcquireBrush(WithAlpha(Ios::Color(Ios::kRed), 0.95f * settingsOpacity_));
                 ID2D1SolidColorBrush* whtB = AcquireBrush(WithAlpha(material_.textPrimary, 0.96f * settingsOpacity_));
-                target_->DrawTextW(dowUpper.c_str(), static_cast<UINT32>(dowUpper.size()), hfmt,
-                                   D2D1::RectF(leftX, hMid - 11.0f * scale, leftX + 66.0f * scale, hMid + 11.0f * scale),
-                                   redB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 wchar_t dayBuf[8] = {};
                 swprintf_s(dayBuf, L"%d", sel.wDay);
                 IDWriteTextFormat* dfmt = calGridFormat_ ? calGridFormat_.Get() : hfmt;
                 const bool dfmtAdj = (dfmt != hfmt);
-                if (dfmtAdj) dfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                target_->DrawTextW(dayBuf, static_cast<UINT32>(wcslen(dayBuf)), dfmt,
-                                   D2D1::RectF(leftX + 68.0f * scale, hMid - 12.0f * scale, leftX + 104.0f * scale, hMid + 12.0f * scale),
-                                   whtB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                if (dfmtAdj) dfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 wchar_t wkBuf[16] = {};
                 swprintf_s(wkBuf, L"W%d", weekNum);
-                target_->DrawTextW(wkBuf, static_cast<UINT32>(wcslen(wkBuf)), hfmt,
-                                   D2D1::RectF(leftX + 108.0f * scale, hMid - 10.0f * scale, prevX - 6.0f * scale, hMid + 10.0f * scale),
+
+                // Each part starts where the previous one ended, measured, instead of
+                // being dropped into three fixed-width boxes: the weekday and the date
+                // sat 68 units apart whatever they measured, which is what left this
+                // header looking ragged.
+                hfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                if (dfmtAdj) dfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                if (dfmtAdj) dfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+                const float dowW = MeasureAdvance(dowUpper, hfmt);
+                float hx = leftX;
+                target_->DrawTextW(dowUpper.c_str(), static_cast<UINT32>(dowUpper.size()), hfmt,
+                                   D2D1::RectF(hx, hMid - 11.0f * scale, hx + dowW + 4.0f * scale,
+                                               hMid + 11.0f * scale),
                                    redB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                hx += dowW + 6.0f * scale;   // weekday and date belong together
+
+                const float dayW = MeasureAdvance(dayBuf, dfmt);
+                target_->DrawTextW(dayBuf, static_cast<UINT32>(wcslen(dayBuf)), dfmt,
+                                   D2D1::RectF(hx, hMid - 12.0f * scale, hx + dayW + 4.0f * scale,
+                                               hMid + 12.0f * scale),
+                                   whtB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                hx += dayW + 14.0f * scale;  // a real gap, then the week number
+
+                target_->DrawTextW(wkBuf, static_cast<UINT32>(wcslen(wkBuf)), hfmt,
+                                   D2D1::RectF(hx, hMid - 10.0f * scale,
+                                               std::max(hx + 24.0f * scale, prevX - 6.0f * scale),
+                                               hMid + 10.0f * scale),
+                                   redB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+                hfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                if (dfmtAdj) dfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 hfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
         }
@@ -19614,15 +19185,17 @@ class Renderer {
                            : (active ? Loc(L"Paused")
                                      : (g_timerTabBreak ? Loc(L"Break")
                                                         : Loc(L"Focus"))));
-        const bool stateAccent = finished || running || (!locked && !g_timerTabBreak);
+        // Before a session there is no pill at all: a "Focus" tag that only mirrored
+        // what the ruler was about to do was decoration in the header.
+        const bool stateAccent = finished || running;
         const D2D1_RECT_F statePill =
             D2D1::RectF(R - kPadX - kStateW, T + kTitleY, R - kPadX,
                         T + kTitleY + kTitleH);
-        target_->FillRoundedRectangle(
+        if (locked) target_->FillRoundedRectangle(
             D2D1::RoundedRect(statePill, kTitleH * 0.5f, kTitleH * 0.5f),
             AcquireBrush(WithAlpha(stateAccent ? currentAccent_ : material_.textTertiary,
                                    (stateAccent ? 0.16f : 0.10f) * settingsOpacity_)));
-        if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+        if (locked) if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
             target_->DrawTextW(stateLabel.c_str(), static_cast<UINT32>(stateLabel.size()), tf,
                                statePill,
                                AcquireBrush(WithAlpha(stateAccent ? currentAccent_
@@ -19668,61 +19241,54 @@ class Renderer {
                                              static_cast<double>(timer.totalSeconds)),
                                0.0f, 1.0f)
                        : Clamp(KnobFraction(g_timerTabMinutes), 0.0f, 1.0f));
-        const float knobX = trackL + (trackR - trackL) * knobFrac;
-        const float knobAlpha = finished ? 1.0f : (active ? (running ? 1.0f : 0.55f)
-                                                          : 1.0f);
+        const float passedFrac = knobFrac;
 
         // Round - / + buttons flanking the ruler.
         for (int side = 0; side < 2; ++side) {
             const bool plus = side == 1;
             const float bx = plus ? R - kPadX - kRulerBtn : L + kPadX;
-            const D2D1_RECT_F box =
-                D2D1::RectF(bx, T + kRulerY, bx + kRulerBtn, T + kRulerY + kRulerBtn);
-            target_->FillEllipse(
-                D2D1::Ellipse(D2D1::Point2F(bx + kRulerBtn * 0.5f, midY),
-                              kRulerBtn * 0.5f, kRulerBtn * 0.5f),
-                AcquireBrush(WithAlpha(material_.textTertiary,
-                                       (locked ? 0.05f : 0.10f) * settingsOpacity_)));
-            if (IDWriteTextFormat* tf = clockFormat_.Get()) {
-                const wchar_t* glyph = plus ? L"+" : L"\u2212";
-                target_->DrawTextW(glyph, 1, tf, box,
-                                   AcquireBrush(WithAlpha(material_.textSecondary,
-                                                          (locked ? 0.32f : 0.90f) *
-                                                              settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            // No circle behind them any more, and the glyph is 50% bigger: they
+            // used to be a text "+" and "-" crammed into a 32 px disc.
+            const float cx = bx + kRulerBtn * 0.5f;
+            ID2D1SolidColorBrush* ink = AcquireBrush(
+                WithAlpha(material_.textSecondary,
+                          (locked ? 0.30f : 0.92f) * settingsOpacity_));
+            if (!ink) continue;
+            const float g = kRulerBtn * 0.75f;
+            if (plus) {
+                DrawSymbol(D2D1::Point2F(cx, midY), g, SymPlus, ink);
+            } else {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(cx - g * 0.5f, midY - 1.3f, cx + g * 0.5f, midY + 1.3f),
+                        1.3f, 1.3f),
+                    ink);
             }
         }
 
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(
-                D2D1::RectF(trackL, midY - 1.0f, trackR, midY + 1.0f), 1.0f, 1.0f),
-            AcquireBrush(WithAlpha(material_.textTertiary, 0.14f * settingsOpacity_)));
-        if (knobX > trackL + 0.5f) {
+        // The ruler IS the strip of ticks (|||||||||): one mark per minute, taller
+        // every five, tallest every fifteen, and the marks behind the pick are
+        // accent. That replaces the hairline track plus round knob -- the whole strip
+        // is the scale now, so there is no thumb to aim at.
+        const float tickSpan = trackR - trackL;
+        const float tickStep = tickSpan / static_cast<float>(kMaxMinutes);
+        const float tickW = Clamp(tickStep * 0.36f, 1.0f, 2.5f);
+        const float passedMark = passedFrac * static_cast<float>(kMaxMinutes) + 0.001f;
+        for (int m = 0; m <= kMaxMinutes; ++m) {
+            const float x = trackL + tickStep * static_cast<float>(m) - tickW * 0.5f;
+            float half = 4.5f;
+            if (m % 15 == 0) half = 10.0f;
+            else if (m % 5 == 0) half = 7.0f;
+            const bool passed = static_cast<float>(m) <= passedMark;
+            const float a = passed ? (finished ? 1.0f : (running ? 0.95f : 0.90f))
+                                   : (locked ? 0.10f : 0.28f);
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(
-                    D2D1::RectF(trackL, midY - 1.0f, knobX, midY + 1.0f), 1.0f, 1.0f),
-                AcquireBrush(WithAlpha(currentAccent_,
-                                       (finished ? 1.0f
-                                                 : (running ? 0.90f
-                                                            : (active ? 0.45f : 0.90f))) *
-                                           settingsOpacity_)));
+                    D2D1::RectF(x, midY - half, x + tickW, midY + half),
+                    tickW * 0.5f, tickW * 0.5f),
+                AcquireBrush(WithAlpha(passed ? currentAccent_ : material_.textTertiary,
+                                       a * settingsOpacity_)));
         }
-
-        // Ticks every five minutes; longer at 15/30/45/60 so the scale reads at
-        // a glance without labels.
-        for (int m = 5; m <= kMaxMinutes; m += 5) {
-            const float x = trackL + (trackR - trackL) * KnobFraction(m);
-            const float len = (m % 15) == 0 ? 9.0f : 5.0f;
-            target_->FillRoundedRectangle(
-                D2D1::RoundedRect(
-                    D2D1::RectF(x - 0.75f, midY + 4.0f, x + 0.75f, midY + 4.0f + len),
-                    0.75f, 0.75f),
-                AcquireBrush(WithAlpha(material_.textTertiary,
-                                       (locked ? 0.12f : 0.28f) * settingsOpacity_)));
-        }
-        target_->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(knobX, midY), 6.5f, 6.5f),
-            AcquireBrush(WithAlpha(currentAccent_, knobAlpha * settingsOpacity_)));
 
         // Quick presets as text buttons; only the active pick gets a tint, so
         // the row stays quiet next to the ruler.
@@ -20039,14 +19605,6 @@ class Renderer {
     // translucent, but text over a see-through card is unreadable, so the chat card
     // gets a floor of opacity in the user's own colour. The island mask has already
     // clipped this to the card silhouette, so a plain rect fill is enough.
-    void FillChatSurface(D2D1_RECT_F rect) {
-        D2D1_COLOR_F bg = material_.base;
-        bg.a = Clamp(std::max(bg.a * settingsOpacity_, 0.90f), 0.0f, 1.0f);
-        if (ID2D1SolidColorBrush* brush = AcquireBrush(bg)) {
-            target_->FillRectangle(rect, brush);
-        }
-    }
-
     // Solid rounded icon buttons for the chat header, in the same Material language
     // as the dock: a filled shape with no stroke, and a stroked glyph inside.
     // kind 0 = history (clock), 1 = new chat (plus).
@@ -20061,7 +19619,7 @@ class Renderer {
         const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
         DrawSymbol(D2D1::Point2F(cx, cy),
                    std::min(r.right - r.left, r.bottom - r.top) * 0.64f,
-                   (kind == 0) ? SymClock : SymRestart, ink);
+                   (kind == 0) ? SymClock : (kind == 2 ? SymChevronLeft : SymPlus), ink);
     }
 
     void DrawChatHeaderPill(D2D1_RECT_F pill, const std::wstring& label, bool accent) {
@@ -20155,10 +19713,22 @@ class Renderer {
         const std::wstring& draft = g_chatUi.draft;
         DWRITE_TEXT_METRICS tm{};
         if (draft.empty()) {
+            // A focused empty field still shows a caret. Without one the composer
+            // looked disabled -- there was nothing to type into as far as the eye
+            // was concerned.
+            const double emptyBlink =
+                std::fmod(std::max(0.0, now - g_chatUi.caretResetAt), 1.0);
+            if (emptyBlink < 0.55) {
+                if (ID2D1SolidColorBrush* cb = AcquireBrush(
+                        WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                    target_->FillRectangle(
+                        D2D1::RectF(areaLeft, midY - 9.0f, areaLeft + 1.5f, midY + 9.0f), cb);
+                }
+            }
             if (IDWriteTextFormat* tf = textFormat_.Get()) {
                 auto hint = MakeLineLayout(Loc(placeholder), tf, 4096.0f, &tm);
                 if (hint) {
-                    target_->DrawTextLayout(D2D1::Point2F(areaLeft, midY - tm.height * 0.5f),
+                    target_->DrawTextLayout(D2D1::Point2F(areaLeft + 4.0f, midY - tm.height * 0.5f),
                                             hint.Get(),
                                             AcquireBrush(WithAlpha(material_.textTertiary,
                                                                    0.55f * settingsOpacity_)),
@@ -20498,7 +20068,6 @@ class Renderer {
         // The compact card is almost always still springing open while it is on
         // screen. Clip the whole surface to it instead of trusting every y.
         target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        FillChatSurface(rect);
 
         const D2D1_RECT_F field =
             D2D1::RectF(L + padX, T + f.inputTop, rect.right - padX, T + f.inputTop + f.inputH);
@@ -20562,18 +20131,58 @@ class Renderer {
         target_->PopAxisAlignedClip();
     }
 
-    // History list: archived conversations over the transcript, in the same card
-    // and pill language as the rest of the island. Rows are published as they are
-    // painted, so a click can only ever land on a row that is really on screen.
-    void DrawChatHistoryList(const ChatLayout::Frame& f, D2D1_RECT_F area, float padX) {
-        (void)f;
+    // History is a VIEW of the Ask tab, not an overlay on top of it: the transcript,
+    // the composer and every chat control are simply not painted, the header turns
+    // into "< Back   History", and the rows get the whole card. Nothing floats over
+    // anything, so there is no dimmed layer to look through and no stacked surface
+    // to mis-hit. Rows are published as they are painted.
+    void DrawChatHistoryView(D2D1_RECT_F rect, const ChatLayout::Frame& f, float padX) {
         g_chatHistoryRowCount = 0;
         for (int i = 0; i < 6; ++i) g_chatHistoryRows[i] = D2D1_RECT_F{};
+        g_chatHistoryBackRect = D2D1_RECT_F{};
 
-        const D2D1_RECT_F panel = D2D1::RectF(area.left + padX, area.top,
-                                              area.right - padX, area.bottom);
+        const float L = rect.left, T = rect.top;
+        const float headerCy = T + f.headerTop + f.headerH * 0.5f;
+        const D2D1_RECT_F backRect =
+            D2D1::RectF(L + padX, headerCy - 12.0f, L + padX + 26.0f, headerCy + 12.0f);
+        g_chatHistoryBackRect = ChatHitRect(backRect, rect);
+        DrawChatIconButton(backRect, 2, false);
+
+        if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const std::wstring title = Loc(L"History");
+            target_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), tf,
+                               D2D1::RectF(backRect.right + 10.0f, T + f.headerTop,
+                                           rect.right - padX, T + f.headerTop + f.headerH),
+                               AcquireBrush(WithAlpha(material_.textPrimary,
+                                                      0.95f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if (IDWriteTextFormat* pillFmt = smallTextFormat_.Get()) {
+                const int count = static_cast<int>(g_chatHistory.size());
+                wchar_t label[32] = {};
+                if (count == 1) {
+                    swprintf_s(label, Loc(L"%d chat"), count);
+                } else {
+                    swprintf_s(label, Loc(L"%d chats"), count);
+                }
+                const float pillW = MeasureAdvance(label, pillFmt) + 22.0f;
+                const float pillH = ChatLayout::kChipH;
+                const D2D1_RECT_F countPill = D2D1::RectF(
+                    rect.right - padX - pillW, headerCy - pillH * 0.5f, rect.right - padX,
+                    headerCy + pillH * 0.5f);
+                if (countPill.left > backRect.right + 60.0f) {
+                    DrawChatHeaderPill(countPill, label, false);
+                }
+            }
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+
+        // Rows own everything under the header, so the list uses the space the
+        // composer had instead of being squeezed into the transcript band.
+        const D2D1_RECT_F panel = D2D1::RectF(L + padX, T + f.headerTop + f.headerH + 10.0f,
+                                              rect.right - padX, rect.bottom - padX * 0.5f);
         if (panel.bottom - panel.top < 24.0f) return;
-        DrawCard(panel, ChatLayout::kBubbleRadius, true);
 
         if (g_chatHistory.empty()) {
             if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
@@ -20591,14 +20200,21 @@ class Renderer {
             return;
         }
 
-        const float rowH = 38.0f;
-        const float rowGap = 4.0f;
+        // Taller rows than the old overlay: the composer is gone in this view, so
+        // each conversation gets a comfortable, thumb-sized band.
+        const float rowGap = 6.0f;
         const int total = static_cast<int>(g_chatHistory.size());
+        const float rowH = std::min(54.0f, (panel.bottom - panel.top - 8.0f -
+                                            rowGap * 5.0f) / 6.0f);
         for (int i = 0; i < total && i < 6; ++i) {
             const float top = panel.top + 8.0f + i * (rowH + rowGap);
             if (top + rowH > panel.bottom - 4.0f) break;
             const D2D1_RECT_F row =
-                D2D1::RectF(panel.left + 6.0f, top, panel.right - 6.0f, top + rowH);
+                D2D1::RectF(panel.left, top, panel.right, top + rowH);
+            // The island's own row card (same raise the clipboard cards and the
+            // composer use), so the list reads as part of this tab instead of a
+            // panel painted on top of it.
+            DrawCard(row, 12.0f, false);
             const ChatSession& session = g_chatHistory[static_cast<size_t>(total - 1 - i)];
             // "messages" used to count only the questions, so a three-question
             // conversation offered "3 messages" while showing six bubbles.
@@ -20611,9 +20227,10 @@ class Renderer {
                 tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 const std::wstring title =
                     FitText(session.title, tf, row.right - row.left - 16.0f);
+                const float titleTop = row.top + rowH * 0.5f - 17.0f;
                 target_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), tf,
-                                   D2D1::RectF(row.left + 8.0f, row.top + 7.0f,
-                                               row.right - 8.0f, row.top + 23.0f),
+                                   D2D1::RectF(row.left + 12.0f, titleTop,
+                                               row.right - 12.0f, titleTop + 16.0f),
                                    AcquireBrush(WithAlpha(material_.textPrimary,
                                                           0.92f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -20633,8 +20250,8 @@ class Renderer {
                     swprintf_s(meta, Loc(L"%d messages"), messages);
                 }
                 target_->DrawTextW(meta, static_cast<UINT32>(wcslen(meta)), tf,
-                                   D2D1::RectF(row.left + 8.0f, row.top + 21.0f,
-                                               row.right - 8.0f, row.top + rowH - 1.0f),
+                                   D2D1::RectF(row.left + 12.0f, titleTop + 17.0f,
+                                               row.right - 12.0f, titleTop + 33.0f),
                                    AcquireBrush(WithAlpha(material_.textSecondary,
                                                           0.95f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -20666,7 +20283,15 @@ class Renderer {
         // growing) must never paint the composer or a bubble over the dock and
         // the desktop behind the island.
         target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        FillChatSurface(rect);
+
+        // History is a view of this tab, not a layer over it: while it is open the
+        // chat is not painted at all. No dim, no floating panel, no stacked
+        // surface -- the tab simply shows its other page, with a back arrow.
+        if (g_chatHistoryOpen) {
+            DrawChatHistoryView(rect, f, padX);
+            target_->PopAxisAlignedClip();
+            return;
+        }
 
         // Header: title on the left, three pills on the right (model · where it
         // runs, thinking level, New chat). Same pill as the clipboard's Clear.
@@ -20754,14 +20379,9 @@ class Renderer {
             DrawChatTranscript(area, now, 10.0f, 0.80f, padX);
         }
 
-        // History lays over the transcript instead of replacing it, so the card
-        // never changes size when the list opens.
-        if (g_chatHistoryOpen) {
-            DrawChatHistoryList(f, area, padX);
-        } else {
-            g_chatHistoryRowCount = 0;
-            for (int i = 0; i < 6; ++i) g_chatHistoryRows[i] = D2D1_RECT_F{};
-        }
+        // The history view returned above, so no rows are live on this page.
+        g_chatHistoryRowCount = 0;
+        for (int i = 0; i < 6; ++i) g_chatHistoryRows[i] = D2D1_RECT_F{};
 
         // Scrolled up in the middle of an answer? One tap back to the newest line,
         // in the same pill language as the header, instead of a scrollbar nobody
@@ -21522,6 +21142,8 @@ class Renderer {
                 DrawHardwareMonitorDashboard(state, rect, settings, 1.0f);
             } else if (activeTabId == 6) {
                 DrawAiDashboard(state, rect, settings, now);
+            } else if (activeTabId == 7) {
+                DrawTimerDashboard(state, rect, settings, now);
             } else if (activeTabId == 5) {
                 // Laid out at the final expanded size and pinned to the top, so growing
                 // the island only reveals the lyrics instead of sliding them around.
@@ -25633,10 +25255,7 @@ class Renderer {
     bool stageValid_ = false;
     double lastFullPaint_ = -1e9;
 
-    // Pills drawn this frame, in client px, for the DWM backdrop windows (#59).
-    D2D1_RECT_F pillRects_[DwmBackdrop::kMaxPills] = {};
-    float pillRadii_[DwmBackdrop::kMaxPills] = {};
-    int pillCount_ = 0;
+    // Pills drawn this frame, in client px (hit-testing and shadow bounds).
 
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<ID2D1DCRenderTarget> target_;
@@ -26764,8 +26383,10 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ApplyHideShowHotkey();
             return 0;
 
-        case WM_APP_APPLY_BACKDROP:
-            ApplyBackdropMaterial(hwnd);
+        case WM_APP_APPLY_ZORDER:
+            // Posted when always-on-top changes: force a frame so the z-order
+            // pass runs again.
+            g_layoutDirty = true;
             return 0;
 
         case WM_APP_MOUSE_WAKE:
@@ -27507,10 +27128,15 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         // Fractional steps so a touchpad's small deltas scroll
                         // smoothly instead of jumping a whole card.
                         const float steps = static_cast<float>(delta) / WHEEL_DELTA;
-                        g_clipScrollTarget = Clamp(g_clipScrollTarget - steps,
-                                                   0.0f, maxCards);
-                        g_layoutDirty = true;
-                        return 0;
+                        // Only eat the notch when the carousel can actually move.
+                        // Swallowing it with nothing to scroll made the wheel/swipe
+                        // tab switch appear to stick on the clipboard tab forever.
+                        if (maxCards > 0.01f) {
+                            g_clipScrollTarget = Clamp(g_clipScrollTarget - steps,
+                                                       0.0f, maxCards);
+                            g_layoutDirty = true;
+                            return 0;
+                        }
                     }
                 } else if (tabId == 2) {
                     const MediaContentPoint pp = PanelContentFromClient(wpt.x, wpt.y, 2);
@@ -27526,12 +27152,16 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         constexpr int kVisible = static_cast<int>(
                             (CalendarLayout::kHeight - CalendarLayout::kPadY -
                              (CalendarLayout::kPadY + CalendarLayout::kHeaderH + 6.0f)) / CalendarLayout::kTodoRowH);
-                        g_todoScroll -= notches;
                         const int maxScroll = std::max(0, count - kVisible);
-                        if (g_todoScroll > maxScroll) g_todoScroll = maxScroll;
-                        if (g_todoScroll < 0) g_todoScroll = 0;
-                        g_layoutDirty = true;
-                        return 0;
+                        // Same rule as the clipboard carousel: with nothing to
+                        // scroll the notch belongs to the tab switcher.
+                        if (maxScroll > 0) {
+                            g_todoScroll -= notches;
+                            if (g_todoScroll > maxScroll) g_todoScroll = maxScroll;
+                            if (g_todoScroll < 0) g_todoScroll = 0;
+                            g_layoutDirty = true;
+                            return 0;
+                        }
                     }
                 }
             }
@@ -27714,7 +27344,6 @@ DWORD WINAPI RenderThreadProc(void*) {
         }
     }
     EnableBlurBehind(hwnd);
-    ApplyBackdropMaterial(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
     ApplyHideShowHotkey();
@@ -27832,8 +27461,7 @@ DWORD WINAPI RenderThreadProc(void*) {
                 // Just hid: drop to zero-CPU parking immediately, no
                 // lingering render/animation work this frame.
                 ShowWindow(hwnd, SW_HIDE);
-                DwmBackdrop::HideAll();
-                g_audioCaptureNeeded.store(false, std::memory_order_relaxed);
+                    g_audioCaptureNeeded.store(false, std::memory_order_relaxed);
                 wasManuallyHidden = true;
             }
             previousFrame = std::chrono::steady_clock::now();
@@ -28705,15 +28333,10 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         if (needsRender) {
             Settings renderSettings = GetSettingsCopy();
-            if (renderSettings.themePreset == ThemePreset::Graphite && g_pillOpacityOverride.load() < 0) {
-                const bool isExpanded = isHoverExpanded || pinned || isTransientAlert || (widthSpring.value > 260.0f);
-                renderSettings.pillOpacity = isExpanded ? 0.98f : 0.88f;
-            }
-            // No usable backdrop (old Windows / effects off): keep the solid background.
-            if (renderSettings.backdropMaterial != BackdropMaterial::None &&
-                !DwmBackdrop::Available()) {
-                renderSettings.backdropMaterial = BackdropMaterial::None;
-            }
+            // The fill is opaque unless the user lowers Pill transparency or a quick
+            // toggle overrides it. No palette thins it on its own any more: a
+            // translucent island showed the desktop through the card, which is what
+            // removing the material was supposed to stop.
             renderer.Render(snapshot, renderSettings, primary, secondary,
                             widthSpring.value, heightSpring.value, nudgeSpring.value,
                             hover, pinned, now);
@@ -28733,7 +28356,6 @@ DWORD WINAPI RenderThreadProc(void*) {
             wasAutoHiddenParked = true;
             g_autoHiddenParked = true;
             ShowWindow(hwnd, SW_HIDE);
-            DwmBackdrop::HideAll();
             g_audioCaptureNeeded.store(false, std::memory_order_relaxed);
             setHighResTimer(false);
             continue;
@@ -28846,8 +28468,7 @@ DWORD WINAPI RenderThreadProc(void*) {
     setHighResTimer(false);
 
     UnbindVolumeEndpoint();
-    DwmBackdrop::DestroyAll();
-    renderer.Shutdown();
+        renderer.Shutdown();
     DestroyWindow(hwnd);
     g_hwnd = nullptr;
     UnregisterClassW(kWindowClass, wc.hInstance);

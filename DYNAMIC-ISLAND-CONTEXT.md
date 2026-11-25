@@ -566,7 +566,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | History archive (20) + searchable list | partial | list + restore + age; **no search / pin / rename / delete** |
 | Persistence of archive + live chat + draft | done | `chats.txt`, `chat-live.txt` |
 | Bubble material, grouping, springs, typing matrix, open-by-clip | unverified | user has not seen this pass rendered yet |
-| Flicker (the whole saga) | **PASS** | root cause = legacy accent blur surface; fixed with the DWM host backdrop (22H2+). All diagnostics removed; `grep FLICK\|BISECT\|flickReason` = 0 |
+| Flicker (the whole saga) | **PASS** | root cause = legacy accent blur surface under a layered island. Superseded: the whole material feature is now REMOVED and the card is a solid fill, so no DWM material surface exists at all. `grep FLICK\|BISECT\|flickReason\|DwmBackdrop\|BackdropMaterial` = 0 |
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
@@ -622,6 +622,32 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 
 ## 14. Changelog (newest first)
 
+### Ask click offset SOLVED: ChatPoint skipped the sizeScale un-map (compile 0/0, pending PASS)
+- The reported symptom ("the history / new-chat icons only click when the mouse is
+  below and to the left", send disc dead, `< Back` never firing) had one cause:
+  `ChatPoint()` converted a click with `client - g_chatCardRect.left`, while every
+  other panel (`MediaContentFromClient`, `PanelContentFromClient`) first **un-scales**
+  the client point about the pill centre, because `DrawPill` paints all content under
+  `Scale(settings.sizeScale)` about that point. The chat was the only surface that
+  skipped it.
+- Arithmetic from the last CHATCLICK log fits exactly: card centre `(532.5, 201.2)`,
+  back arrow painted at card-relative `x 18..44` = stage `263.5..289.5`; at
+  `sizeScale 1.15` that paints at device `223.5..253.1`, and the clicks were recorded
+  at `client 227.5..249.5` -> stored as `pt -18..4`. Same for y (`17.2..44.8` vs
+  `-1..11`). The buttons were never mis-drawn; the click was being read in the wrong
+  space.
+- Fix: `ChatPoint` now does
+  `x = (clientX - cx)/scale + cx - card.left` (same transform as the panels, scale
+  clamped away from 0). No new dependency on the shared panel publish, so the stale-
+  stamp gate that once killed chat buttons on a settled card still does not apply.
+- `ChatHitRect` and every recorded rect are unchanged: they are card-relative and were
+  always consistent with the painter. The header zones and the nearest-control
+  fallback therefore keep working exactly as written -- they now get a correct `pt`.
+- CHATCLICK diag widened (raw client, `scale`, card, `pt`, field, back) and left in
+  for one verification round. **Remove on PASS.**
+- Rule: a client point reaches content space only through the sizeScale un-map about
+  the pill centre. `client - rect.left` is correct only at `sizeScale == 1`.
+
 ### Flicker root cause #2: EnsureBehind unconditional backdrop restack (FIXED, pending PASS)
 - Bisection verdict from the user: flicker stops in **phase 1 (no-backdrop)** --
   the DWM blur backdrop windows are the culprit. Code read found the mechanism:
@@ -635,6 +661,147 @@ through `Wh_SetIntValue` + `LoadSettings()`.
   place (`GetWindow(prev, GW_HWNDNEXT) != s.hwnd`), the same guard `PlaceSlot`
   already used. Patch `.fix_flicker2.py` (1 edit, compile 0 errors / 22 baseline
   warnings, LF intact).
+
+### Calendar header, timer ruler, Ask-tab lag
+- **Calendar header** (SUN / 25 / W48) no longer uses three fixed-width boxes with a
+  hard 68-unit offset: each part is measured with `MeasureAdvance` and starts where
+  the previous one ended (weekday + date tight at 6, then a 14 gap before the week
+  number), with `LEADING` alignment forced so an inherited `CENTER` cannot shift it.
+- **Timer ruler is now the tick strip itself** (`|||||||||`): one mark per minute,
+  taller every 5, tallest every 15, marks behind the pick in accent -- replacing the
+  hairline track plus 6.5 px round knob. Same strip is the picker when idle and the
+  progress bar mid-session because both read `passedFrac`.
+- Timer `-`/`+` lost their circles and are drawn as vector glyphs 50% bigger
+  (`kRulerBtn * 0.75`, minus is a rounded bar since there is no `SymMinus`).
+- The idle `Focus` / `Break` header pill is gone; the pill only appears once a
+  session is `locked` (running/paused/finished), where it reports real state.
+- **Ask-tab lag on switch:** `ExpandedTabContentSize` called `SPI_GETWORKAREA` on
+  every frame while the Ask tab was being sized -- a synchronous system query in the
+  paint path. Now cached for 3 s. (Tab-size spring and transition untouched, so the
+  motion is identical.)
+
+### Ask hit targets are zones, and the measured offset (CHATCLICK log)
+The log settled it. Card at client `(245.5, 24.2)` size `574x354`; the header buttons
+are drawn at card-relative `x 498..556, y 17..41`; back arrow at `x 18..44`. Clicks the
+user aimed at the icons arrived as `pt≈(529..580, 12..21)` -- inside the band
+vertically, but the far-right attempts were past the button; the attempts aimed at the
+back arrow arrived as `pt≈(-18..4, -1..11)`, i.e. **20-36 px left of and ~10 px above
+the rect the painter recorded**. So the paint/user-perceived position and the recorded
+rect genuinely disagree by a small offset, and at 26 px per target that offset decides
+whether a click works.
+
+The fix is not to chase the offset but to stop depending on a 26 px target:
+- Header: the whole top-right cluster is one zone (`y` within ±22 of `headerCy`,
+  `x >= histRect.left - 10`), split at `histRect.right + 3` into History (left half)
+  and New chat (right half).
+- History page: the whole top-left corner (`x < 96`, same band) goes back, plus a
+  12 px pad on the arrow rect.
+- Send: 6 px pad on the disc, and with an empty draft the click now moves the caret
+  into the field instead of being a silent `ChatSubmit` no-op (a no-op is
+  indistinguishable from a dead button -- that is what "the send button does not
+  work" actually was).
+Rule: a control smaller than ~40 px must be resolved as a zone, not as its painted rect.
+
+Fallback layer added on top: when nothing matched exactly, `HandleChatClick` now
+resolves the click to the **nearest** published control centre within 26 px (history,
+new chat, send, jump, model chip, thinking chip) -- guarded so an in-field click can
+never be stolen from the composer. The exact tests still run first, and the send disc
+is tested before the field because it lives inside the field rect. This means a
+residual paint/hit offset of a couple of dozen px costs nothing instead of making a
+control look dead.
+
+- History rows now use `DrawCard(row, 12.0f)` -- the island's own raised row card
+  (same as the clipboard cards) -- instead of a hand-mixed fill, and the header
+  gained a `%d chats` pill via `DrawChatHeaderPill`, so the page reads like every
+  other tab instead of a bespoke panel.
+- The composer shows a blinking caret while the draft is EMPTY (it only drew one
+  once text existed, so a focused field looked dead). Placeholder shifted +4px to
+  leave the caret its own column.
+- **RESOLVED -- see "Ask click offset SOLVED" at the top of this changelog.** Every chat hit test was offset from what is painted: header icons
+  need a click below-left, the "< Back" arrow never fires, the send disc is dead --
+  yet all three are recomputed from the card size at click time, and
+  `ChatFieldRect`/`ChatSendRect` match the painter exactly. That leaves one
+  candidate: `g_chatCardRect` (the client->card origin) does not equal the rect the
+  card was actually painted at. A `CHATCLICK` log line now prints, per click:
+  `client`, `mini`, `hist`, `card`, `pt`, `field`, `histBack`. If NO line appears
+  the click never reaches `HandleChatClick` at all (a dispatch bug, not geometry).
+
+### Ask history is a page of the tab, not an overlay
+The history list used to be a floating panel with its own card background drawn *over*
+the transcript (`DrawChatHistoryList` + a `DrawCard(panel, ...)`), so the chat kept
+painting behind a dimmed layer and two surfaces shared one card. It is now a second
+page of the Ask tab (`DrawChatHistoryView`): when `g_chatHistoryOpen` is set the
+dashboard paints the history page and returns before the header, transcript, composer
+and chips, so there is nothing behind it to look through or mis-click. Header becomes
+`< Back   History`, the rows get the whole card (composer band included) at up to
+54 px tall as raised pills, and `HandleChatClick` treats the page as modal: back
+arrow, a row, or nothing. Rule: a sub-view is a page, never a layer.
+
+### Three interaction bugs (fixed)
+1. **Wheel/trackpad tab switching got stuck on Clipboard.** The clipboard carousel
+   consumed *every* notch whenever the pointer was over the panel -- even when
+   `maxCards` was 0 (fewer cards than fit), so `g_clipScrollTarget` was clamped to 0
+   and the event was swallowed with no visible effect. Tab switching therefore died
+   on that tab forever. Same shape of bug in the calendar to-do list. Rule now: a
+   panel only consumes the wheel when it can actually move (`maxCards > 0` /
+   `maxScroll > 0`); otherwise the notch falls through to `StepIdleTab`.
+2. **Ask header buttons (History / New chat) missed their clicks.** The composer
+   resolves its geometry from the card size on every click, which is why typing always
+   worked; the two header buttons instead tested `g_chatHistoryRect`/`g_chatClearRect`
+   recorded during the last paint. Any frame where the recorded card origin differed
+   from the hit-time card rect (slide transform during a tab transition, a card that
+   resized since) left the targets ~20-30 px off, so they only responded when the
+   pointer was parked below-left of the icon. Both are now derived from
+   `ChatLayout::MakeFrame(pt.width, pt.height)` at click time, same as the composer.
+   Rule: never hit-test a rect recorded by a previous paint; derive from the layout.
+3. **New chat icon** is now the `+` (`SymPlus`), was the restart glyph.
+
+### The AI tab's surface was a fake panel (fixed)
+- User report: "AI mode feels like a different window, the flow is different, it's
+  trying to fake it". Correct, and the code was blunt about it: `FillChatSurface()` was
+  the ONLY surface in the island that painted its own background, and it did so as a
+  flat `FillRectangle` in `material_.base` with an alpha floor of 0.90 -- called from
+  both the full card and the compact card. Effect: square corners painted over the
+  island's rounded surface, a permanently ~10% see-through card, and a background
+  colour that ignored `Themes.PillBgColor` entirely. Every other tab (time, player,
+  calendar, clipboard, hardware, lyrics, timer) just draws content on the island's own
+  pill surface.
+- Fix: `FillChatSurface` and both call sites deleted. The Ask tab now inherits the
+  island surface exactly like every other tab -- same silhouette, same solid fill, same
+  tint scrim/depth/bloom, same corner radius, and it respects Pill transparency.
+- Rule: NO dashboard may paint its own card background. If a tab needs emphasis, it
+  draws content, not a panel.
+
+### Blur/acrylic REMOVED for good (user decision)
+- The host-backdrop fix did work in isolation, but the user's verdict on the finished
+  build was "no blur, no acrylic, solid background, nothing transparent". Fair call:
+  every material iteration cost rounds and the card at 88-98% fill barely showed one.
+- Removed (`.drop_material.py`, 25 edits + 4 follow-ups, compile 0 errors / 22 baseline,
+  LF intact): the 4 settings (`BackdropMaterial`, `BackdropFillOpacity`,
+  `BackdropTint`, `BlurStrength`), the `BackdropMaterial` enum and its four Settings
+  fields, the loader block, the change-detection that posted `WM_APP_APPLY_BACKDROP`,
+  the ENTIRE `DwmBackdrop` namespace (accent/host-backdrop window class, slots,
+  `SetWindowRgn` silhouettes, `EnsureBehind`/`PlaceSlot`/`Sync`/`HideAll`,
+  `ApplyAccent`/`ClearAccent`, `CreateBackdropWindow`, `Available`/`Resolve`, the
+  per-second counters), `ApplyBackdropMaterial` + its forward declaration, all 11
+  `EnsureBehind`/`HideAll`/`DestroyAll`/`ApplyBackdropMaterial` call sites, the
+  pill-rect recording that only fed the backdrop (`pillRects_`/`pillRadii_`/
+  `pillCount_`), the blur-driven fill cap and tint-scrim/shadow branches.
+- Result: the island is a single layered window with a solid fill. There is no second
+  window, no DWM material surface, no region churn and no z-order restacking, so the
+  entire class of flicker this document spent rounds on cannot occur.
+- The `WM_APP_APPLY_BACKDROP` message is renamed `WM_APP_APPLY_ZORDER` and now only
+  forces a frame so the z-order pass re-runs when always-on-top changes.
+- Second pass (`.solid_and_cleanup.py`): the card was STILL slightly see-through after
+  the material removal because two places forced translucency for the Graphite palette
+  (`next.pillOpacity = 0.88f` at load, and a per-frame `0.98f`/`0.88f` override in the
+  render loop). Both removed: `Themes.PillOpacity` (and the quick toggle override) is
+  now the only thing that can thin the fill, so 100 = genuinely opaque. The legacy
+  registry keys (`Themes.BackdropMaterial` / `BackdropFillOpacity` / `BackdropTint` /
+  `BlurStrength`) are simply unused now; Windhawk drops them with the schema.
+- Leftover sweep: stale comments that described backdrop windows rewritten, and the 22
+  long-standing unused-constant declarations deleted, so the file now compiles with
+  **0 errors AND 0 warnings** (was 22 warnings since before this feature work).
 
 ### Flicker: SOLVED (PASS) -- legacy accent blur surface, fixed with the DWM host backdrop
 - Third-party code review (no logs, pure read) independently landed on the same
