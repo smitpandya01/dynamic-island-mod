@@ -460,6 +460,21 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - LookupKey: "Space"
     $name: Quick Lookup hotkey key
     $description: 'Type Space, or a single A-Z or 0-9 key. Falls back to Space if left blank or invalid.'
+  - ClipboardHotkeyEnabled: true
+    $name: Enable Clipboard tab hotkey
+    $description: Jump straight to the Clipboard tab from anywhere, bringing the island back if it is hidden.
+  - ClipboardModifiers: alt
+    $name: Clipboard hotkey modifiers
+    $description: Modifier keys combined with the Clipboard key below.
+    $options:
+      - alt: Alt
+      - ctrl_alt: Ctrl + Alt
+      - ctrl_shift: Ctrl + Shift
+      - alt_shift: Alt + Shift
+      - win_alt: Win + Alt
+  - ClipboardKey: "V"
+    $name: Clipboard hotkey key
+    $description: 'A single A-Z or 0-9 key. Falls back to V if left blank or invalid.'
   $name: Shortcuts & Hotkeys
 */
 // ==/WindhawkModSettings==
@@ -570,6 +585,7 @@ constexpr UINT WM_APP_APPLY_HOTKEY = WM_APP + 0x447;
 constexpr UINT WM_APP_APPLY_ZORDER = WM_APP + 0x448;
 constexpr int ID_HIDE_SHOW_HOTKEY = 1;
 constexpr int ID_LOOKUP_HOTKEY = 2;
+constexpr int ID_CLIPBOARD_HOTKEY = 3;
 constexpr float kRenderPadX = 28.0f;
 constexpr float kRenderPadY = 22.0f;
 constexpr UINT kClipboardImageThumbMaxDim = 256;  // longer-side cap for the clipboard image thumbnail
@@ -1284,6 +1300,10 @@ struct Settings {
     bool quickLookup = true;
     UINT lookupModifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
     UINT lookupVk = VK_SPACE;
+    // Clipboard tab hotkey (default Alt+V).
+    bool clipboardHotkeyEnabled = true;
+    UINT clipboardModifiers = MOD_ALT | MOD_NOREPEAT;
+    UINT clipboardVk = 'V';
     // OpenAI-compatible provider. Empty strings fall back to the defaults below,
     // so a half-filled settings page still produces a valid request.
     bool lookupUseAi = true;
@@ -1842,29 +1862,6 @@ std::wstring CalDateKey(int y, int m, int d) {
     wchar_t buf[16] = {};
     swprintf_s(buf, L"%04d-%02d-%02d", y, m, d);
     return buf;
-}
-// ISO-8601 week number (Monday-based, week 1 contains the first Thursday).
-// The header used to print day-of-year/7, which is not a week number in any
-// calendar: 1 Feb read "W5" and 15 Jan read "W3".
-int CalIsoWeekNumber(int y, int m, int d) {
-    auto isoWeekday = [](int yy, int mm, int dd) {  // Mon = 1 .. Sun = 7
-        return ((CalDayOfWeek(yy, mm, dd) + 6) % 7) + 1;
-    };
-    auto isLeap = [](int yy) { return (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0; };
-
-    int dayOfYear = d;
-    for (int mm = 1; mm < m; ++mm) dayOfYear += CalDaysInMonth(y, mm);
-    int week = (dayOfYear - isoWeekday(y, m, d) + 10) / 7;
-    if (week < 1) {
-        // The day belongs to the last week of the previous year.
-        const int prevDays = isLeap(y - 1) ? 366 : 365;
-        week = (prevDays + dayOfYear - isoWeekday(y, m, d) + 10) / 7;
-    } else if (week == 53) {
-        // Week 53 only exists when 31 Dec is a Thursday (Wednesday in a leap year).
-        const int decWd = isoWeekday(y, 12, 31);
-        if (!(decWd == 4 || (decWd == 3 && isLeap(y)))) week = 1;
-    }
-    return week;
 }
 void EnsureCalSelInit() {
     if (!g_calSelInit) {
@@ -3180,26 +3177,6 @@ ClipCardType ClipTypeOf(const ClipItem& it, std::wstring* hexOut) {
     return static_cast<ClipCardType>(it.kind);
 }
 
-std::wstring ClipRelative(int64_t ts, int64_t nowUnix) {
-    const int64_t diff = nowUnix > ts ? nowUnix - ts : 0;
-    wchar_t b[48];
-    if (diff < 45) return Loc(L"now");
-    if (diff < 3600) {
-        swprintf_s(b, Loc(L"%lld min. ago"), (long long)(diff / 60));
-        return b;
-    }
-    if (diff < 86400) {
-        swprintf_s(b, Loc(L"%lld hr. ago"), (long long)(diff / 3600));
-        return b;
-    }
-    if (diff < 604800) {
-        swprintf_s(b, Loc(L"%lld d ago"), (long long)(diff / 86400));
-        return b;
-    }
-    swprintf_s(b, Loc(L"%lld w ago"), (long long)(diff / 604800));
-    return b;
-}
-
 bool ClipParseHex(const std::wstring& hex, int& r, int& g, int& b) {
     // Accepts the short forms too; a stored "#fff" still fills a swatch instead
     // of falling back to a text card.
@@ -4070,6 +4047,38 @@ void LoadSettings() {
         }
     }
 
+    // ── Clipboard tab hotkey ─────────────────────────────────────────────────
+    next.clipboardHotkeyEnabled = Wh_GetIntSetting(L"Shortcuts.ClipboardHotkeyEnabled") != 0;
+    {
+        const std::wstring clipMod = GetStringSettingCopy(L"Shortcuts.ClipboardModifiers");
+        if (EqualsNoCase(clipMod, L"ctrl_alt")) {
+            next.clipboardModifiers = MOD_CONTROL | MOD_ALT;
+        } else if (EqualsNoCase(clipMod, L"ctrl_shift")) {
+            next.clipboardModifiers = MOD_CONTROL | MOD_SHIFT;
+        } else if (EqualsNoCase(clipMod, L"alt_shift")) {
+            next.clipboardModifiers = MOD_ALT | MOD_SHIFT;
+        } else if (EqualsNoCase(clipMod, L"win_alt")) {
+            next.clipboardModifiers = MOD_WIN | MOD_ALT;
+        } else {
+            next.clipboardModifiers = MOD_ALT;
+        }
+        next.clipboardModifiers |= MOD_NOREPEAT;
+        next.clipboardVk = 'V';
+        std::wstring clipKey = GetStringSettingCopy(L"Shortcuts.ClipboardKey");
+        const size_t kf = clipKey.find_first_not_of(L" \t\r\n\"'");
+        if (kf != std::wstring::npos) {
+            clipKey = clipKey.substr(kf, clipKey.find_last_not_of(L" \t\r\n\"'") - kf + 1);
+        } else {
+            clipKey.clear();
+        }
+        if (clipKey.size() == 1) {
+            const wchar_t ch = towupper(clipKey[0]);
+            if ((ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9')) {
+                next.clipboardVk = static_cast<UINT>(ch);
+            }
+        }
+    }
+
     next.bluetoothIndicator = Wh_GetIntSetting(L"Modules.BluetoothIndicator") != 0;
     next.bluetoothShowBattery = Wh_GetIntSetting(L"Modules.BluetoothShowBattery") != 0;
     next.doNotDisturbIndicator = Wh_GetIntSetting(L"Modules.DoNotDisturbIndicator") != 0;
@@ -4418,7 +4427,10 @@ void LoadSettings() {
             next.hideShowVk != g_settings.hideShowVk ||
             next.quickLookup != g_settings.quickLookup ||
             next.lookupModifiers != g_settings.lookupModifiers ||
-            next.lookupVk != g_settings.lookupVk;
+            next.lookupVk != g_settings.lookupVk ||
+            next.clipboardHotkeyEnabled != g_settings.clipboardHotkeyEnabled ||
+            next.clipboardModifiers != g_settings.clipboardModifiers ||
+            next.clipboardVk != g_settings.clipboardVk;
         alwaysOnTopChanged = next.alwaysOnTop != g_settings.alwaysOnTop;
         g_settings = std::move(next);
     }
@@ -4495,10 +4507,28 @@ bool ClipUiActiveCached() {
 
 // Always unregisters before registering so a settings change never leaks the
 // previous hotkey. Safe to call before the overlay window exists (no-ops).
+// Clipboard tab hotkey (default Alt+V). Registered next to the other two so a
+// settings change re-registers all of them from one place.
+void ApplyClipboardHotkey() {
+    if (!g_hwnd) {
+        return;
+    }
+    UnregisterHotKey(g_hwnd, ID_CLIPBOARD_HOTKEY);
+    if (!g_settings.clipboardHotkeyEnabled) {
+        return;
+    }
+    if (!RegisterHotKey(g_hwnd, ID_CLIPBOARD_HOTKEY, g_settings.clipboardModifiers,
+                        g_settings.clipboardVk)) {
+        Wh_Log(L"Failed to register clipboard hotkey (error %lu).", GetLastError());
+    }
+}
+
 void ApplyHideShowHotkey() {
-    // Quick Lookup shares this entry point so both hotkeys are registered,
-    // re-registered and released in the same places (render thread only).
+    // Quick Lookup and the Clipboard tab hotkey share this entry point so all of
+    // them are registered, re-registered and released in the same places (render
+    // thread only).
     ApplyLookupHotkey();
+    ApplyClipboardHotkey();
     if (!g_hwnd) {
         return;
     }
@@ -12593,7 +12623,10 @@ std::wstring ChatEffortLabel(const std::wstring& effort) {
 // switch can always turn reasoning back off.
 int ChatThinkingSteps(const Settings& settings) {
     const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
-    return efforts.empty() ? 4 : static_cast<int>(efforts.size()) + 1;
+    // Advertised levels win, plus an explicit Off. A model that advertises nothing
+    // gets Off / On only: inventing Fast/Think/Deep on top of a model that reports
+    // no reasoning parameter was a hardcoded ability the endpoint never agreed to.
+    return efforts.empty() ? 2 : static_cast<int>(efforts.size()) + 1;
 }
 
 // The level the user is on, clamped to what this model offers. The preference
@@ -12616,8 +12649,8 @@ std::wstring ChatThinkingLabel(const Settings& settings) {
         const size_t idx = static_cast<size_t>(level - 1);
         return ChatEffortLabel(efforts[std::min(idx, efforts.size() - 1)]);
     }
-    static const wchar_t* kThinkingLabels[4] = {L"Off", L"Fast", L"Think", L"Deep"};
-    return Loc(kThinkingLabels[std::min(3, level)]);
+    static const wchar_t* kThinkingLabels[2] = {L"Off", L"On"};
+    return Loc(kThinkingLabels[std::min(1, level)]);
 }
 
 // The effort token to send for the current level: empty when the model
@@ -12637,6 +12670,61 @@ std::wstring ChatEffortFor(const Settings& settings) {
 // supported_parameters), and those become the thinking menu; a model that
 // advertises nothing keeps the generic Off/Fast/Think/Deep ladder, which only
 // shapes temperature and max_tokens and never sends an unknown field.
+
+// Joins the quoted strings of an array field ("supported_efforts": ["low","medium"])
+// into "low,medium", which is the form ChatSplitEfforts already understands.
+bool ChatJoinStringArray(const std::string& obj, const char* field, std::string* out) {
+    const std::string key = std::string("\"") + field + "\"";
+    size_t at = obj.find(key);
+    if (at == std::string::npos) return false;
+    at = obj.find('[', at + key.size());
+    if (at == std::string::npos) return false;
+    std::string joined;
+    for (size_t i = at + 1; i < obj.size(); ++i) {
+        if (obj[i] == ']') break;
+        if (obj[i] != '"') continue;
+        ++i;
+        std::string item;
+        while (i < obj.size() && obj[i] != '"') {
+            if (obj[i] == '\\') { ++i; }
+            if (i < obj.size()) item.push_back(obj[i]);
+            ++i;
+        }
+        if (!item.empty()) {
+            if (!joined.empty()) joined += ",";
+            joined += item;
+        }
+    }
+    if (joined.empty()) return false;
+    *out = joined;
+    return true;
+}
+
+// Text-only catalog. Gateways list everything they serve -- embedders, TTS,
+// image and moderation models included -- and a 60-row model menu full of them
+// is unusable. The id is the only signal every provider gives, so the obvious
+// non-chat families are excluded by name; when a provider also reports
+// output_modalities, that wins.
+bool ChatModelIsChat(const std::string& id, const std::string& obj) {
+    if (id.empty()) return false;
+    if (obj.find("\"output_modalities\"") != std::string::npos &&
+        obj.find("\"text\"") == std::string::npos) {
+        return false;
+    }
+    std::string l;
+    l.reserve(id.size());
+    for (const char c : id) l.push_back(static_cast<char>(tolower(static_cast<unsigned char>(c))));
+    static const char* kNotChat[] = {
+        "embed",   "tts",     "whisper",  "transcrib", "speech",  "dall-e",
+        "gpt-image", "imagen", "moderation", "rerank",  "realtime", "stable-diffusion",
+        "sdxl",    "flux-",   "bge-",     "nomic-embed", "sora",  "veo-",
+        "audio",   "guard",   "clip-",    "text-similarity", "text-search",
+    };
+    for (const char* bad : kNotChat) {
+        if (l.find(bad) != std::string::npos) return false;
+    }
+    return true;
+}
 
 // Walks the named top-level array and builds one entry per object in it.
 // Braces inside strings are skipped, so a label such as "{beta}" cannot
@@ -12682,14 +12770,32 @@ std::vector<ChatModelEntry> ParseModelCatalog(const std::string& body,
                         e.label = JsonStringUnescape(nameRaw);
                     }
                     if (e.label.empty()) e.label = e.id;
+                    // What this model actually declares, in order of precision:
+                    //   1. an explicit "efforts" field;
+                    //   2. OpenRouter's "reasoning": {"supported_efforts": [...]};
+                    //   3. supported_parameters naming a reasoning parameter;
+                    //   4. a stray reasoning_effort / include_reasoning mention.
+                    // Nothing found stays empty -> the chip falls back to Off/On.
+                    std::string joined;
                     if (ExtractJsonStringField(obj, "efforts", &effortsRaw) &&
                         !effortsRaw.empty()) {
                         e.efforts = JsonStringUnescape(effortsRaw);
+                    } else if (ChatJoinStringArray(obj, "supported_efforts", &joined)) {
+                        e.efforts = std::wstring(joined.begin(), joined.end());
+                    } else if (obj.find("\"supported_parameters\"") != std::string::npos &&
+                               (obj.find("\"reasoning\"") != std::string::npos ||
+                                obj.find("\"include_reasoning\"") != std::string::npos ||
+                                obj.find("\"reasoning_effort\"") != std::string::npos)) {
+                        // OpenRouter's canonical set for a reasoning model.
+                        e.efforts = L"minimal,low,medium,high";
                     } else if (obj.find("\"reasoning_effort\"") != std::string::npos ||
                                obj.find("\"include_reasoning\"") != std::string::npos) {
                         e.efforts = L"low,medium,high";
                     }
-                    if (!e.id.empty()) out.push_back(std::move(e));
+                    if (ChatModelIsChat(e.id.size() ? std::string(e.id.begin(), e.id.end()) : std::string(),
+                                        obj)) {
+                        out.push_back(std::move(e));
+                    }
                 }
                 objStart = std::string::npos;
             }
@@ -15850,6 +15956,7 @@ class Renderer {
         idleTextFormat_.Reset();
         calDayLargeFormat_.Reset();
         calGridFormat_.Reset();
+        calHeaderFormat_.Reset();
         timerPillFormat_.Reset();
         dwriteFactory_.Reset();
         skipTriFull_.Reset();
@@ -16093,6 +16200,7 @@ class Renderer {
         idleTextFormat_ = nullptr;
         calDayLargeFormat_ = nullptr;
         calGridFormat_ = nullptr;
+        calHeaderFormat_ = nullptr;
         timeDashboardFormat_ = nullptr;
         dateDashboardFormat_ = nullptr;
         timerPillFormat_ = nullptr;
@@ -16155,6 +16263,9 @@ class Renderer {
         createFormat(bodyFamily, fallbackBody,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 14.0f * ts, calGridFormat_);
+        createFormat(bodyFamily, fallbackBody,
+                     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 14.0f * ts, calHeaderFormat_);
         createFormat(displayFamily, fallbackDisplay,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 56.0f * ts, timeDashboardFormat_);
@@ -16282,6 +16393,11 @@ class Renderer {
             calGridFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             calGridFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
+        if (calHeaderFormat_) {
+            calHeaderFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            calHeaderFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            calHeaderFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
         if (timeDashboardFormat_) {
             timeDashboardFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             timeDashboardFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -16345,13 +16461,19 @@ class Renderer {
         notchFlare_ = (settings.notchStyle && settings.notchFlare)
                           ? Clamp(14.0f * settings.sizeScale, 6.0f, kRenderPadX * 0.55f)
                           : 0.0f;
+        // The media monitor deliberately keeps the last cover alive after a
+        // session ends (so a paused track does not lose its art), but an
+        // art-derived COLOUR must not outlive the session: with nothing playing
+        // the island and the dock fall back to the designed accent instead of
+        // staying on the last track's colour forever.
+        const bool artLive = state.media.available && static_cast<bool>(state.media.art);
         D2D1_COLOR_F targetAccent = settings.customAccent;
         bool accentNeedsContrastCheck = true;
         if (settings.accentMode == AccentMode::Ios) {
             targetAccent = Ios::Color(Ios::kBlue);
         } else if (settings.accentMode == AccentMode::System) {
             targetAccent = GetSystemAccentColor();
-        } else if (settings.accentMode == AccentMode::Auto && state.media.art) {
+        } else if (settings.accentMode == AccentMode::Auto && artLive) {
             // Already contrast-corrected when the art was decoded.
             targetAccent = state.media.art->sampledAccent;
             accentNeedsContrastCheck = false;
@@ -16417,7 +16539,7 @@ class Renderer {
         // translucent island is requested independently of the global pill
         // transparency slider; DrawPillSurface combines the two.
         pillBgColor_ = settings.pillBgColor;
-        frameArt_ = state.media.art;
+        frameArt_ = artLive ? state.media.art : PixelsRef{};
 
         // Adaptive text (vibrancy). The effective background is the pill colour
         // composited with the blurred cover at the user's opacity; its luminance
@@ -16684,6 +16806,7 @@ class Renderer {
         raisedStrongBrush_.Reset();
         depthGrad_ = LinearGradientSlot{};
         trackGrad_ = LinearGradientSlot{};
+        clipScrimGrad_ = LinearGradientSlot{};
         bloomGrad_ = RadialGradientSlot{};
         swapGroupLayer_.Reset();
         for (ShapeEntry& e : shapeCache_) e = ShapeEntry{};
@@ -17477,10 +17600,6 @@ class Renderer {
         GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &sel, L"ddd", dowBuf, ARRAYSIZE(dowBuf), nullptr);
         std::wstring dowUpper = dowBuf;
         for (auto& ch : dowUpper) ch = towupper(ch);
-        // Real ISO week number (see CalIsoWeekNumber): the old day-of-year/7 was
-        // not a week number in any calendar.
-        const int weekNum = CalIsoWeekNumber(sel.wYear, sel.wMonth, sel.wDay);
-
         const float btn = 22.0f * scale, btnGap = 4.0f * scale;
         const float btnY = headerY + (headerH - btn) * 0.5f;
         const float addX = leftRight - btn;
@@ -17488,51 +17607,27 @@ class Renderer {
         const float prevX = nextX - btn - btnGap;
 
         {
-            IDWriteTextFormat* hfmt = boldTextFormat_ ? boldTextFormat_.Get() : nullptr;
+            IDWriteTextFormat* hfmt = calHeaderFormat_
+                                          ? calHeaderFormat_.Get()
+                                          : (boldTextFormat_ ? boldTextFormat_.Get() : nullptr);
             if (hfmt) {
                 hfmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 hfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 const float hMid = headerY + headerH * 0.5f;
-                ID2D1SolidColorBrush* redB = AcquireBrush(WithAlpha(Ios::Color(Ios::kRed), 0.95f * settingsOpacity_));
-                ID2D1SolidColorBrush* whtB = AcquireBrush(WithAlpha(material_.textPrimary, 0.96f * settingsOpacity_));
+                ID2D1SolidColorBrush* whtB =
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.96f * settingsOpacity_));
                 wchar_t dayBuf[8] = {};
                 swprintf_s(dayBuf, L"%d", sel.wDay);
-                IDWriteTextFormat* dfmt = calGridFormat_ ? calGridFormat_.Get() : hfmt;
-                const bool dfmtAdj = (dfmt != hfmt);
-                wchar_t wkBuf[16] = {};
-                swprintf_s(wkBuf, L"W%d", weekNum);
-
-                // Each part starts where the previous one ended, measured, instead of
-                // being dropped into three fixed-width boxes: the weekday and the date
-                // sat 68 units apart whatever they measured, which is what left this
-                // header looking ragged.
+                // One label, one size, one weight ("FRI 27"), white: the weekday
+                // used to be red at a different size from the date, with the ISO
+                // week number between them (both changed on user request).
+                const std::wstring headerLabel = dowUpper + L" " + dayBuf;
                 hfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                if (dfmtAdj) dfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                if (dfmtAdj) dfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-
-                const float dowW = MeasureAdvance(dowUpper, hfmt);
-                float hx = leftX;
-                target_->DrawTextW(dowUpper.c_str(), static_cast<UINT32>(dowUpper.size()), hfmt,
-                                   D2D1::RectF(hx, hMid - 11.0f * scale, hx + dowW + 4.0f * scale,
-                                               hMid + 11.0f * scale),
-                                   redB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                hx += dowW + 6.0f * scale;   // weekday and date belong together
-
-                const float dayW = MeasureAdvance(dayBuf, dfmt);
-                target_->DrawTextW(dayBuf, static_cast<UINT32>(wcslen(dayBuf)), dfmt,
-                                   D2D1::RectF(hx, hMid - 12.0f * scale, hx + dayW + 4.0f * scale,
-                                               hMid + 12.0f * scale),
+                target_->DrawTextW(headerLabel.c_str(), static_cast<UINT32>(headerLabel.size()), hfmt,
+                                   D2D1::RectF(leftX, hMid - 13.0f * scale,
+                                               std::max(leftX + 40.0f * scale, prevX - 6.0f * scale),
+                                               hMid + 13.0f * scale),
                                    whtB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                hx += dayW + 14.0f * scale;  // a real gap, then the week number
-
-                target_->DrawTextW(wkBuf, static_cast<UINT32>(wcslen(wkBuf)), hfmt,
-                                   D2D1::RectF(hx, hMid - 10.0f * scale,
-                                               std::max(hx + 24.0f * scale, prevX - 6.0f * scale),
-                                               hMid + 10.0f * scale),
-                                   redB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-                hfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                if (dfmtAdj) dfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 hfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
         }
@@ -19026,6 +19121,23 @@ class Renderer {
             const D2D1_RECT_F contentRect =
                 D2D1::RectF(rect.left, rect.top, rect.right,
                             rect.bottom - (chatMini ? 0.0f : DockLayout::kDockReserve));
+
+            // The 12% accent wash belongs to the CARD, not to the media surface.
+            // It lived only in DrawMedia, so any tab painted by this idle surface
+            // (Timer, Calendar, ...) lost the adapted background the moment the
+            // island's primary kind changed -- that is why starting the timer
+            // flattened the Timer tab. Same wash, same region, behind the tab and
+            // the dock.
+            {
+                const D2D1_RECT_F washRect =
+                    D2D1::RectF(rect.left, rect.top, rect.right, contentRect.bottom);
+                D2D1_COLOR_F wash = frameArt_ ? frameArt_->sampledAccent : currentAccent_;
+                wash.a = 0.12f * settings.pillOpacity;
+                if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
+                    FillIslandShape(washRect, dashRadius, settings.w11Style,
+                                    settings.notchStyle, b);
+                }
+            }
             const float fullW = std::max(MediaLayout::kExpandedWidth, contentRect.right - contentRect.left);
             const float fullH = std::max(MediaLayout::kExpandedHeight, contentRect.bottom - contentRect.top);
             const float fullCx = (rect.left + rect.right) * 0.5f;
@@ -19797,35 +19909,13 @@ class Renderer {
         g_dockRowShiftMilli.store(static_cast<int>((rowX - startX) * 1000.0f),
                                   std::memory_order_relaxed);
 
-        // The active tab is one pill that slides between buttons, and it springs in
-        // width when the target changes, so switching reads as a single object
-        // travelling rather than two highlights cross-fading.
-        int activeSlot = -1;
-        for (int i = 0; i < n; ++i) {
-            if (ids[i] == activeId) activeSlot = i;
-        }
-        const float hlW = activeSlot >= 0 ? DockLayout::kBtnSize + 4.0f : 0.0f;
-        const float hlBase = activeSlot >= 0
-                                 ? startX + static_cast<float>(activeSlot) *
-                                                (DockLayout::kBtnSize + DockLayout::kBtnGap) - 2.0f
-                                 : startX;
-        if (dockGap || !dockHlPrimed_) {
-            dockHlX_.Reset(hlBase);
-            dockHlW_.Reset(hlW);
-            dockHlPrimed_ = true;
-        }
-        dockHlX_.target = hlBase + (rowX - startX);
-        dockHlW_.target = hlW;
-        dockHlX_.Step(dockMoveDt, 320.0f, 33.0f);
-        dockHlW_.Step(dockMoveDt, 320.0f, 33.0f);
-
         const int hoverId = g_hoveredDockTab.load(std::memory_order_relaxed);
         const int pressedId = g_pressedDockTab.load(std::memory_order_relaxed);
         const ULONGLONG pressedAt = g_dockPressedAtMs.load(std::memory_order_relaxed);
         const ULONGLONG nowTick = GetTickCount64();
-        bool dockAnimating = std::fabs(dockRowX_.value - dockRowX_.target) > 0.3f ||
-                             std::fabs(dockHlX_.value - dockHlX_.target) > 0.3f ||
-                             std::fabs(dockHlW_.value - dockHlW_.target) > 0.3f;
+        // No background behind the active button any more: the icon brightness is
+        // the state, so there is no highlight to slide and nothing to track here.
+        bool dockAnimating = std::fabs(dockRowX_.value - dockRowX_.target) > 0.3f;
 
         // Floating pill background: the SAME colour stack the card paints, so the
         // dock reads as part of the island instead of a slightly different grey.
@@ -19849,16 +19939,25 @@ class Renderer {
                 pillColor.a = outA;
             }
         }
-        // Album-art backdrop, the dock's way: the card is its own fill with the
-        // blurred cover laid over it, so the dock blends the cover's AVERAGE colour
-        // at the same strength. Same tone as the surface behind the icons, no
-        // picture to misalign, nothing blurred on top of the pill. Off (or on any
-        // non-media tab) the dock stays the flat tint+background colour.
+        // Match the card's actual stack, layer for layer.
+        //   1. the blurred cover (music tab only), at the card's own strength, as
+        //      its AVERAGE colour -- the picture is framed to the card, so a slice
+        //      of it drawn here was the wrong part of the artwork;
+        //   2. the 12% accent wash the card wears on EVERY tab (Render, above the
+        //      tab content). Copying only the cover is why the dock matched on the
+        //      music tab and nowhere else.
         if (artBackdropShown_ && artBackdropAlpha_ > 0.005f) {
             const float aa = Clamp(artBackdropAlpha_, 0.0f, 1.0f);
             pillColor.r += (artAvgColor_.r - pillColor.r) * aa;
             pillColor.g += (artAvgColor_.g - pillColor.g) * aa;
             pillColor.b += (artAvgColor_.b - pillColor.b) * aa;
+        }
+        {
+            const D2D1_COLOR_F wash = frameArt_ ? frameArt_->sampledAccent : currentAccent_;
+            const float wa = Clamp(0.12f * settingsOpacity_, 0.0f, 1.0f);
+            pillColor.r += (wash.r - pillColor.r) * wa;
+            pillColor.g += (wash.g - pillColor.g) * wa;
+            pillColor.b += (wash.b - pillColor.b) * wa;
         }
         pillColor.a *= dockAlpha;
         const D2D1_RECT_F pill = D2D1::RectF(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, rect.bottom);
@@ -19868,19 +19967,6 @@ class Renderer {
         }
         if (ID2D1SolidColorBrush* bb = AcquireBrush(WithAlpha(material_.hairline, material_.hairline.a * settingsOpacity_ * dockAlpha))) {
             target_->DrawRoundedRectangle(D2D1::RoundedRect(pill, pillR, pillR), bb, 1.0f);
-        }
-
-        // Active well: a soft accent pill under the current tab. It sits *under*
-        // the icons and fades with the dock, so on a light theme it reads as a
-        // pressed-in well instead of a glowing blob.
-        if (dockHlW_.value > 0.5f) {
-            const float hw = dockHlW_.value;
-            const float hh = DockLayout::kBtnSize + 4.0f;
-            const D2D1_RECT_F hl = D2D1::RectF(dockHlX_.value, btnCy - hh * 0.5f,
-                                               dockHlX_.value + hw, btnCy + hh * 0.5f);
-            if (ID2D1SolidColorBrush* hb = AcquireBrush(WithAlpha(material_.accent, 0.17f * dockAlpha))) {
-                target_->FillRoundedRectangle(D2D1::RoundedRect(hl, 10.0f, 10.0f), hb);
-            }
         }
 
         for (int i = 0; i < n; ++i) {
@@ -19916,10 +20002,10 @@ class Renderer {
                 dockAnimating = true;
             }
 
-            // Rest 64% -> hover 90% -> active 92%, press adds a touch. The icon also
+            // Rest 60% -> hover 86% -> active 92%, press adds a touch. The icon also
             // dips 10% on press and lifts 3.5% on hover: the only "scale" feedback in
             // the whole island that is not a spring resize of the card itself.
-            const float iconA = Clamp((active ? 0.92f : 0.64f) + 0.26f * hover + 0.10f * press,
+            const float iconA = Clamp((active ? 0.92f : 0.60f) + 0.26f * hover + 0.10f * press,
                                       0.0f, 1.0f) * dockAlpha;
             const float iconSize = DockLayout::kIconSize * (1.0f + 0.035f * hover - 0.10f * press);
             if (ID2D1SolidColorBrush* icon = AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, iconA))) {
@@ -20026,7 +20112,7 @@ class Renderer {
             const float fillTo = trackL + (trackR - trackL) * (finished ? 1.0f : frac);
             if (fillTo > trackL + 0.5f) {
                 if (ID2D1SolidColorBrush* fill = AcquireBrush(
-                        WithAlpha(currentAccent_,
+                        WithAlpha(timerInk_,
                                   (finished ? 1.0f : 0.85f) * contentA *
                                       settingsOpacity_ * dockAlpha))) {
                     target_->FillRoundedRectangle(
@@ -20041,7 +20127,7 @@ class Renderer {
             const float glyphA =
                 (finished ? 0.95f : (running ? 0.9f : 0.6f)) * contentA * dockAlpha;
             if (ID2D1SolidColorBrush* gb = AcquireBrush(
-                    WithAlpha(finished ? currentAccent_ : material_.textPrimary,
+                    WithAlpha(finished ? timerInk_ : material_.textPrimary,
                               glyphA * settingsOpacity_))) {
                 DrawDockIcon(D2D1::Point2F(chip.left + 12.0f, chip.top + chipH * 0.5f - 1.0f), 12.0f, 7, gb);
             }
@@ -20058,7 +20144,7 @@ class Renderer {
             if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
                 tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                const D2D1_COLOR_F ink = finished ? currentAccent_
+                const D2D1_COLOR_F ink = finished ? timerInk_
                                                   : (running ? material_.textPrimary : material_.textSecondary);
                 const float textA = (finished ? 1.0f : (running ? 0.95f : 0.7f)) *
                                      contentA * settingsOpacity_ * dockAlpha;
@@ -20130,12 +20216,12 @@ class Renderer {
                         T + kTitleY + kTitleH);
         if (locked) target_->FillRoundedRectangle(
             D2D1::RoundedRect(statePill, kTitleH * 0.5f, kTitleH * 0.5f),
-            AcquireBrush(WithAlpha(stateAccent ? currentAccent_ : material_.textTertiary,
+            AcquireBrush(WithAlpha(stateAccent ? timerInk_ : material_.textTertiary,
                                    (stateAccent ? 0.16f : 0.10f) * settingsOpacity_)));
         if (locked) if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
             target_->DrawTextW(stateLabel.c_str(), static_cast<UINT32>(stateLabel.size()), tf,
                                statePill,
-                               AcquireBrush(WithAlpha(stateAccent ? currentAccent_
+                               AcquireBrush(WithAlpha(stateAccent ? timerInk_
                                                                   : material_.textSecondary,
                                                       (stateAccent ? 0.95f : 0.80f) *
                                                           settingsOpacity_)),
@@ -20157,7 +20243,7 @@ class Renderer {
                 finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
             target_->DrawTextW(big, static_cast<UINT32>(wcslen(big)), tf,
                                D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH),
-                               AcquireBrush(WithAlpha(finished ? currentAccent_
+                               AcquireBrush(WithAlpha(finished ? timerInk_
                                                                : material_.textPrimary,
                                                       heroAlpha * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -20223,7 +20309,7 @@ class Renderer {
                 D2D1::RoundedRect(
                     D2D1::RectF(x, midY - half, x + tickW, midY + half),
                     tickW * 0.5f, tickW * 0.5f),
-                AcquireBrush(WithAlpha(passed ? currentAccent_ : material_.textTertiary,
+                AcquireBrush(WithAlpha(passed ? timerInk_ : material_.textTertiary,
                                        a * settingsOpacity_)));
         }
 
@@ -20241,14 +20327,14 @@ class Renderer {
             if (sel) {
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(chip, kPresetH * 0.5f, kPresetH * 0.5f),
-                    AcquireBrush(WithAlpha(currentAccent_, 0.16f * settingsOpacity_)));
+                    AcquireBrush(WithAlpha(timerInk_, 0.16f * settingsOpacity_)));
             }
             wchar_t label[16] = {};
             swprintf_s(label, L"%dm", kPresets[i]);
             if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                 target_->DrawTextW(
                     label, static_cast<UINT32>(wcslen(label)), tf, chip,
-                    AcquireBrush(WithAlpha(sel ? currentAccent_ : material_.textSecondary,
+                    AcquireBrush(WithAlpha(sel ? timerInk_ : material_.textSecondary,
                                            (locked ? 0.32f : (sel ? 1.0f : 0.72f)) *
                                                settingsOpacity_)),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -20264,14 +20350,20 @@ class Renderer {
         const float btnX = L + kPadX;
         const float btnW = W - kPadX * 2.0f;
         const float half = (btnW - kBtnGap) * 0.5f;
-        const D2D1_COLOR_F btnWhite = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        // The action pills are near-white, so their labels must be dark:
+        // white-on-white is what made Start and Pause unreadable. Picked from
+        // the pill's own luminance so a custom timer accent still contrasts.
+        const D2D1_COLOR_F btnWhite =
+            RelativeLuminance(timerInk_) > 0.55f
+                ? D2D1::ColorF(0.05f, 0.05f, 0.08f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f);
         if (finished) {
             timerActionMorph_.Snap(0.0f);   // Clear is always the full-width shape
             const D2D1_RECT_F clearBox =
                 D2D1::RectF(btnX, T + kBtnY, btnX + btnW, T + kBtnY + kBtnH);
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(clearBox, kBtnH * 0.5f, kBtnH * 0.5f),
-                AcquireBrush(WithAlpha(currentAccent_, 0.95f * settingsOpacity_)));
+                AcquireBrush(WithAlpha(timerInk_, 0.95f * settingsOpacity_)));
             if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                 const wchar_t* clear = Loc(L"Clear");
                 target_->DrawTextW(clear, static_cast<UINT32>(wcslen(clear)), tf, clearBox,
@@ -20293,7 +20385,7 @@ class Renderer {
                 D2D1::RectF(btnX, T + kBtnY, accentRight, T + kBtnY + kBtnH);
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(accentBox, kBtnH * 0.5f, kBtnH * 0.5f),
-                AcquireBrush(WithAlpha(currentAccent_, 0.95f * settingsOpacity_)));
+                AcquireBrush(WithAlpha(timerInk_, 0.95f * settingsOpacity_)));
 
             if (active) {
                 timerLiveLabel_ = running ? Loc(L"Pause") : Loc(L"Resume");
@@ -20549,7 +20641,7 @@ class Renderer {
         // old boxed version; "on" state reads through the accent ink instead
         // of a filled background.
         ID2D1SolidColorBrush* ink = AcquireBrush(
-            WithAlpha(accent ? currentAccent_ : material_.textPrimary,
+            WithAlpha(accent ? timerInk_ : material_.textPrimary,
                       (accent ? 0.98f : 0.90f) * settingsOpacity_));
         if (!ink) return;
         const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
@@ -20562,7 +20654,7 @@ class Renderer {
         const float r = (pill.bottom - pill.top) * 0.5f;
         target_->FillRoundedRectangle(
             D2D1::RoundedRect(pill, r, r),
-            AcquireBrush(accent ? WithAlpha(currentAccent_, 0.95f * settingsOpacity_)
+            AcquireBrush(accent ? WithAlpha(timerInk_, 0.95f * settingsOpacity_)
                                 : WithAlpha(material_.textTertiary, 0.16f * settingsOpacity_)));
         if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -20677,13 +20769,13 @@ class Renderer {
         } else if (g_chatMenu == 2) {
             const std::vector<std::wstring> efforts =
                 ChatSplitEfforts(ChatReasoningEfforts(settings));
-            static const wchar_t* kLadder[4] = {L"Off", L"Fast", L"Think", L"Deep"};
+            static const wchar_t* kLadder[2] = {L"Off", L"On"};
             const int steps = std::max(1, ChatThinkingSteps(settings));
             const int level = ChatThinkingLevel(settings);
             for (int i = 0; i < steps; ++i) {
                 std::wstring label;
                 if (efforts.empty()) {
-                    label = Loc(kLadder[i]);
+                    label = Loc(kLadder[std::min(1, i)]);
                 } else if (i == 0) {
                     label = Loc(L"Off");   // advertised lists start at "low"
                 } else {
@@ -21898,48 +21990,65 @@ class Renderer {
                     0.96f * settingsOpacity_, 0.0f);
             }
 
-            const bool onDarkFill = colorCard || imageCard;
-            const D2D1_COLOR_F chipText = colorCard
-                                              ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.85f * settingsOpacity_)
-                                              : (imageCard
-                                                     ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * settingsOpacity_)
-                                                     : WithAlpha(material_.textSecondary, 0.9f * settingsOpacity_));
+            // Legibility scrim: the island's own background, painted on the card
+            // itself (so it sits behind every glyph and icon) with a long, eased
+            // falloff instead of a hard band. It keeps pin / star / more readable
+            // over photos and bright swatches without reading as an overlay.
+            if (!colorCard) {
+                const D2D1_COLOR_F bg = material_.base;
+                const D2D1_GRADIENT_STOP scrimStops[6] = {
+                    {0.00f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.90f)},
+                    {0.22f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.70f)},
+                    {0.42f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.48f)},
+                    {0.62f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.26f)},
+                    {0.82f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.08f)},
+                    {1.00f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.0f)},
+                };
+                const float scrimBottom =
+                    std::min(cardsTop + 62.0f, cardsTop + cardH - 6.0f);
+                if (ID2D1LinearGradientBrush* scrim = UseLinearGradient(
+                        clipScrimGrad_, scrimStops, 6,
+                        D2D1::Point2F(cardLeft, cardsTop),
+                        D2D1::Point2F(cardLeft, scrimBottom))) {
+                    scrim->SetOpacity(settingsOpacity_);
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(
+                            D2D1::RectF(cardLeft, cardsTop, cardLeft + cardW, scrimBottom),
+                            ClipboardLayout::kCardRadius, ClipboardLayout::kCardRadius),
+                        scrim);
+                }
+            }
+
             const D2D1_COLOR_F bodyText = colorCard ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.95f * settingsOpacity_)
                                                     : WithAlpha(material_.textPrimary, 0.9f * settingsOpacity_);
             const D2D1_COLOR_F footText = colorCard ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.7f * settingsOpacity_)
                                                     : WithAlpha(material_.textTertiary, 0.8f * settingsOpacity_);
-
-            // Timestamp only. The coloured dot and the Text/Link/Image label were
-            // removed: the body already shows what the entry is.
-            if (smallTextFormat_ && !colorCard) {
-                const std::wstring chip = ClipRelative(it.ts, UnixNow());
-                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                const float chipLeft = cardLeft + 10.0f;
-                const float chipRight = cardLeft + cardW - 90.0f;
-                if (imageCard) {
-                    // Scrim pill so the label stays readable over any photo.
-                    const D2D1_RECT_F scrim =
-                        D2D1::RectF(chipLeft, cardsTop + 3.0f, chipLeft + 52.0f, cardsTop + 21.0f);
-                    target_->FillRoundedRectangle(D2D1::RoundedRect(scrim, 9.0f, 9.0f),
-                        AcquireBrush(WithAlpha(D2D1::ColorF(0.0f, 0.0f, 0.0f), 0.45f * settingsOpacity_)));
-                    smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    target_->DrawTextW(chip.c_str(), static_cast<UINT32>(chip.size()), smallTextFormat_.Get(),
-                                       scrim, AcquireBrush(chipText), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                } else {
-                    target_->DrawTextW(chip.c_str(), static_cast<UINT32>(chip.size()), smallTextFormat_.Get(),
-                        D2D1::RectF(chipLeft + 4.0f, cardsTop + 4.0f, chipRight, cardsTop + 20.0f),
-                        AcquireBrush(chipText), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }
-                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            }
 
             const float bodyTop = cardsTop + 30.0f;
             // Text/image cards lost their footer, so the body gets that space back.
             const float bodyBottom = cardsTop + cardH -
                 ((ctype == kClipText || ctype == kClipImage) ? 12.0f : 26.0f);
             if (colorCard) {
-                // Deliberately nothing: the swatch is the whole card.
+                // The swatch is the card, but the code is what you copied: print it
+                // in the middle, dark on a light colour and light on a dark one.
+                if (smallTextFormat_ && !hex.empty()) {
+                    const float lum = (0.299f * cr + 0.587f * cg + 0.114f * cb2) / 255.0f;
+                    const D2D1_COLOR_F ink = lum > 0.55f
+                                                 ? D2D1::ColorF(0.05f, 0.05f, 0.08f,
+                                                                0.92f * settingsOpacity_)
+                                                 : D2D1::ColorF(1.0f, 1.0f, 1.0f,
+                                                                0.97f * settingsOpacity_);
+                    // Bottom-left, like every other card's copy: the code was
+                    // centred in the whole swatch before, which read as a label
+                    // floating in the middle of the colour.
+                    smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    target_->DrawTextW(hex.c_str(), static_cast<UINT32>(hex.size()),
+                                       smallTextFormat_.Get(),
+                                       D2D1::RectF(cardLeft + 12.0f, cardsTop + cardH - 30.0f,
+                                                   cardLeft + cardW - 12.0f, cardsTop + cardH - 8.0f),
+                                       AcquireBrush(ink), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
             } else if (ctype == kClipLink) {
                 const float bcx = cardLeft + cardW * 0.5f, bcy = (bodyTop + bodyBottom) * 0.5f, br = 18.0f;
                 target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bcx, bcy), br, br),
@@ -22006,12 +22115,10 @@ class Renderer {
             // Quiet until hovered: the buttons stay hittable, they just stop
             // shouting over the content of every card in the strip.
             const float btnAlpha = 0.55f + 0.45f * (hoveredCard ? 1.0f : 0.0f);
-            const D2D1_COLOR_F btnOnColor = onDarkFill
-                                                ? WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.95f * settingsOpacity_)
-                                                : WithAlpha(material_.textSecondary, 0.85f * settingsOpacity_);
-            const D2D1_COLOR_F btnIdleColor = onDarkFill
-                                                  ? WithAlpha(D2D1::ColorF(0.05f, 0.05f, 0.08f), 0.55f * settingsOpacity_)
-                                                  : WithAlpha(material_.textTertiary, 0.55f * settingsOpacity_);
+            // Legibility (user request): pin / star / more are 80% white at rest on
+            // every card, colour and image cards included, instead of 55% grey.
+            const D2D1_COLOR_F btnIdleColor =
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.80f * settingsOpacity_);
             auto drawBtn = [&](float x, int sym, const D2D1_COLOR_F& color, bool filled) {
                 const D2D1_RECT_F b = D2D1::RectF(x, btnY, x + btn, btnY + btn);
                 if (filled) {
@@ -22027,11 +22134,9 @@ class Renderer {
                     DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.60f, sym, gb);
                 }
             };
-            drawBtn(pinX, it.pin ? SymPinFill : SymPin,
-                    it.pin ? pinColor : (onDarkFill ? btnOnColor : btnIdleColor), it.pin);
-            drawBtn(favX, it.fav ? SymStarFill : SymStar,
-                    it.fav ? favColor : (onDarkFill ? btnOnColor : btnIdleColor), it.fav);
-            drawBtn(menuX, SymEllipsis, onDarkFill ? btnOnColor : WithAlpha(material_.textSecondary, 0.8f * settingsOpacity_), false);
+            drawBtn(pinX, it.pin ? SymPinFill : SymPin, it.pin ? pinColor : btnIdleColor, it.pin);
+            drawBtn(favX, it.fav ? SymStarFill : SymStar, it.fav ? favColor : btnIdleColor, it.fav);
+            drawBtn(menuX, SymEllipsis, btnIdleColor, false);
         }
         target_->PopAxisAlignedClip();
 
@@ -22183,7 +22288,7 @@ class Renderer {
             {
                 const D2D1_RECT_F washRect = D2D1::RectF(rect.left, rect.top, rect.right,
                                                          rect.bottom - DockLayout::kDockReserve);
-                D2D1_COLOR_F wash = state.media.art ? state.media.art->sampledAccent : currentAccent_;
+                D2D1_COLOR_F wash = frameArt_ ? frameArt_->sampledAccent : currentAccent_;
                 wash.a = 0.12f * settings.pillOpacity;
                 if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
                     FillIslandShape(washRect, radius, settings.w11Style, settings.notchStyle, b);
@@ -26535,6 +26640,7 @@ class Renderer {
     ComPtr<IDWriteTextFormat> idleTextFormat_;
     ComPtr<IDWriteTextFormat> calDayLargeFormat_;
     ComPtr<IDWriteTextFormat> calGridFormat_;
+    ComPtr<IDWriteTextFormat> calHeaderFormat_;   // calendar header "FRI 27"
     ComPtr<IDWriteTextFormat> timeDashboardFormat_;
     ComPtr<IDWriteTextFormat> dateDashboardFormat_;
     ComPtr<IDWriteTextFormat> timerPillFormat_;
@@ -26573,9 +26679,6 @@ class Renderer {
     // teleporting the icons under the cursor.
     SpringValue dockHoverMix_[8];
     SpringValue dockRowX_;
-    SpringValue dockHlX_;
-    SpringValue dockHlW_;
-    bool        dockHlPrimed_ = false;
     double      dockAnimAt_ = 0.0;
     // One dt and one timestamp for every eased interaction mix drawn this frame.
     float       uiStateDt_ = 0.016f;
@@ -26692,6 +26795,10 @@ class Renderer {
     float  lyricsFxMix_ = 1.0f;      // 0 while resizing, eases to 1 after; scales lyric effects
     double lyricsFxLast_ = -1.0;
     float settingsOpacity_ = 0.96f;
+    // Timer ink. The countdown is a clock, not an alert: it reads white instead of
+    // taking the accent (user request), in the collapsed pill, the dock chip and
+    // the timer tab alike.
+    D2D1_COLOR_F timerInk_ = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
     // Notch flare width for this frame (0 = the original square top corners).
     float notchFlare_ = 0.0f;
     D2D1_COLOR_F pillBgColor_ = Ios::Color(0x000000);
@@ -26839,6 +26946,7 @@ class Renderer {
     ComPtr<ID2D1SolidColorBrush> raisedStrongBrush_;  // active card, badges, tracks
     LinearGradientSlot depthGrad_;
     LinearGradientSlot trackGrad_;
+    LinearGradientSlot clipScrimGrad_;   // clipboard card-top legibility scrim
     RadialGradientSlot bloomGrad_;
     ShapeEntry shapeCache_[kShapeCacheSize];
     uint64_t shapeClock_ = 0;
@@ -28457,8 +28565,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     // Chat: the wheel scrolls the transcript, not the tabs.
                     if (HandleChatWheel(wpt.x, wpt.y, delta)) return 0;
                 } else if (tabId == 3) {
-                    const MediaContentPoint pp = PanelContentFromClient(wpt.x, wpt.y, 3);
-                    if (pp.valid) {
+                    // Any wheel over an open Clipboard tab drives the carousel,
+                    // wherever the cursor is on the panel. Gating this on the
+                    // published content rect made a trackpad gesture fall through
+                    // to vertical tab switching instead of scrolling the strip.
+                    {
                         int count = 0;
                         {
                             std::lock_guard<std::mutex> lock(g_panelDataMutex);
@@ -28534,6 +28645,35 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
         }
 
+        case WM_MOUSEHWHEEL: {
+            // Two-finger horizontal gestures on a precision touchpad arrive here
+            // rather than as WM_MOUSEWHEEL. They move the clipboard carousel in
+            // the same direction as the wheel, so the strip only ever scrolls
+            // sideways.
+            POINT hpt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ScreenToClient(hwnd, &hpt);
+            const int hTab = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
+            if (hTab == 3) {
+                const int hDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+                int hCount = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g_panelDataMutex);
+                    hCount = static_cast<int>(g_clipHistory.size());
+                }
+                const float hContentW = hCount * (ClipboardLayout::kCardW + ClipboardLayout::kCardGap) -
+                                        ClipboardLayout::kCardGap;
+                const float hViewW = ClipboardLayout::kWidth - ClipboardLayout::kPadX * 2.0f;
+                const float hMaxCards = std::max(0.0f, hContentW - hViewW) /
+                                        (ClipboardLayout::kCardW + ClipboardLayout::kCardGap);
+                if (hMaxCards > 0.01f) {
+                    const float hSteps = static_cast<float>(hDelta) / WHEEL_DELTA;
+                    g_clipScrollTarget = Clamp(g_clipScrollTarget + hSteps, 0.0f, hMaxCards);
+                    g_layoutDirty = true;
+                }
+            }
+            return 0;
+        }
+
         case WM_RBUTTONUP: {
             POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const int tabId = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
@@ -28584,6 +28724,30 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == ID_LOOKUP_HOTKEY) {
                 Wh_Log(L"Chat/lookup hotkey fired.");
                 StartQuickLookup(hwnd);
+                return 0;
+            }
+            if (wParam == ID_CLIPBOARD_HOTKEY) {
+                // Alt+V: reveal the island already open on the Clipboard tab, so the
+                // hotkey really does mean "show me what I copied".
+                g_manuallyHidden = false;
+                Wh_SetIntValue(L"ManuallyHidden", 0);
+                g_autoHiddenParked = false;
+                g_fullscreenOverrideVisible = true;
+                g_hotkeyUnhideUntil.store(NowSeconds() + (g_settings.autoHideIdleSeconds > 0
+                                                              ? g_settings.autoHideIdleSeconds
+                                                              : 6.0));
+                // Pinned, not click-expanded: click-expand is dropped on the next
+                // frame while the cursor is away from the island, which is exactly
+                // the state a hotkey press starts in, so the tab opened and then
+                // collapsed straight back to the pill. Pinned stays up.
+                g_clickExpanded = true;
+                g_pinnedExpanded = true;
+                g_chatMini.store(false);
+                SwitchToTabId(3);
+                g_layoutDirty = true;
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                PostMessageW(hwnd, WM_APP_NEW_EVENT, 0, 0);
+                Wh_Log(L"Clipboard hotkey fired.");
                 return 0;
             }
             if (wParam == ID_HIDE_SHOW_HOTKEY) {

@@ -574,11 +574,12 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Dropdown panels | unverified | **solid** fill (base + 6% lift), single column, wheel + arrow scrolling, thin thumb, solid shadow; off-panel clicks/wheel close |
 | History page | unverified | last **15** chats (`kChatHistoryMax` 15), scrollable list, hovered row raises, accent dot on the newest, session index published per row |
 | Selected tab is remembered | unverified | `RememberCurrentTab()` (2493) writes `LastTabId` **immediately** (0.3 s coalesce for wheel runs) plus the 0.5 s render-loop flush, `WhTool_ModInit` restores it; the collapsed draw block no longer forces `g_idleTab = MediaTabIndex()` every frame |
-| Dock pill colour | unverified | (19653) composites in the card's own order -- tint scrim first, then `pillBgColor_` over it -- then `dockAlpha` |
+| Dock pill colour | unverified | (19653) composites in the card's own order -- tint scrim first, then `pillBgColor_` over it -- then `dockAlpha`; the cover average and the 12% accent only apply while `artLive` (media session present), so nothing playing means the designed accent, never the last track's colour |
 | Notch flare (curved shoulders) | unverified | `Appearance.NotchFlare`, notch shape only: surface drawn `notchFlare_` wider, `CreateNotchGeometry(rect, radius, flare)` scoops the extra width into both top corners |
 | Dock album-art backdrop | unverified | `DrawDock` re-draws the card's cover bitmap (`artBackdropDst_`/`artBackdropAlpha_`) masked to the stadium, before the hairline |
-| Dock interaction states | unverified | hover spring + press flash + sliding accent pill + row glide; hit test follows via `g_dockRowShiftMilli` |
-| Clipboard colour cards | unverified | the card already fills with the copied colour; `0xRRGGBB` / `0xAARRGGBB` (3010) added to the parser |
+| Card accent wash | unverified | `0.12 * pillOpacity` of the sampled accent, painted by BOTH card surfaces (`DrawMedia` and `DrawIdleDashboard`) so a tab keeps its adapted background when the island's primary kind changes (timer start) |
+| Dock interaction states | unverified | hover spring + press flash + row glide; hit test follows via `g_dockRowShiftMilli`. **No background behind the active button** (user request): the active tab is the icon brightness alone |
+| Clipboard tab (carousel, colour cards, legibility) | unverified | carousel is horizontal only -- wheel, `WM_MOUSEHWHEEL` and the thin scrollbar all drive `g_clipScrollTarget`; no relative-time tag; hex code bottom-left; island-bg scrim (`clipScrimGrad_`) painted on the card behind all content (6 eased stops, 62 px falloff); `0xRRGGBB` / `0xAARRGGBB` (3010) in the parser |
 | Hotkey open path (compact card) | unverified | tab-drift self-heal while mini is up + a leftover lookup panel is closed before the request is applied |
 | Island hover zoom | removed | user request: the pill no longer scales 1.025x on hover/pin; widget hover states kept |
 | Ask tab (tab 6) + compact card, one conversation | done | two surfaces, one stream, one scroll offset |
@@ -591,7 +592,8 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
 | Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
-| Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270 |
+| Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270; label ink now contrasts with `timerInk_` (dark on the white pill) |
+| Calendar header (weekday + date) | unverified | one white `calHeaderFormat_` string ("FRI 27", 14 px bold), ISO week number removed |
 | Timer hero typing (tap minutes / seconds) | unverified | tap left half = minutes, right half = seconds, MIN/SEC labels, 2 digits per half, caret only while editing, Enter / click-away / 5 s idle commits, Esc cancels |
 | Flicker fix (paint-time animations via `paintAnimUntil_`) | unverified | loop-side `needsRender`, per-second chip tick |
 | Flicker root cause (lyrics-availability flap -> focus war) | unverified | 5 s hysteresis on `g_lyricsTabAvailable`; trap 18 |
@@ -649,6 +651,98 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Clipboard tab legibility + horizontal gestures, calendar header, timer pill ink (compile 0/0, pending PASS)
+- **Stale album colour fixed.** The media monitor keeps the last cover after a session ends, and
+  every art-derived colour read `state.media.art` directly -- so the dock (and the card wash)
+  stayed on the last track's accent with nothing playing. `EnsureBrushes` now computes
+  `artLive = media.available && art`, publishes `frameArt_` only while it is true, and the Auto
+  accent falls back to iOS blue the moment it is false. One gate, every consumer.
+- **Dock icons at rest are 60% white now** (was 64%), user request. Hover still lifts to
+  86% and the active tab stays 92%.
+- **The timer tab keeps its adapted background.** The 12% accent wash only existed in
+  `DrawMedia`; the Timer tab is normally painted by `DrawIdleDashboard` (the timer activity is
+  promoted to Idle), so starting the timer swapped surfaces and dropped the wash. The idle
+  surface now paints the same wash into the same card region, behind tab content and dock.
+- **The clipboard scrim is behind everything and smooth now.** It was painted after the text,
+  so it dimmed the copy and read as a grey band dropping over the card. It now goes down on
+  the card itself (after the fill / cover image, before any text or button), from 90% at the
+  top edge through 70 / 48 / 26 / 8% to 0% at 62 px -- six stops instead of three, so the
+  falloff has no band edge and the icons sit on a clean card. Colour cards skip it.
+- **Timer Start / Pause / Clear labels are dark now.** The action pill fills with `timerInk_`
+  (white), but every label on it was hard-coded white, so Start and Pause were white on
+  white. `btnWhite` in the action row is now picked from `RelativeLuminance(timerInk_)`: a
+  light pill gets `(0.05, 0.05, 0.08)`, a dark one keeps white -- the label colour follows
+  the pill, not a constant.
+- **Clipboard cards lost their relative-time tag** (`ClipRelative`, now deleted with
+  `CalIsoWeekNumber` so the build stays warning-free).
+- **Clipboard hex code is bottom-left again** (leading / near) instead of centred in the
+  swatch, so it lines up with every other card's body copy.
+- **Card-top legibility scrim:** a vertical gradient in the island's own `material_.base`
+  colour, 90% at the card's top edge easing to 0% at 62 px (6 stops, so there is no visible
+  band edge). It is painted on the card right after its fill / image and *before* any text,
+  glyph or icon, so it always reads as the card's own shading and never as an overlay on
+  top of the content. Rounded-rect fill, so the card's corners stay clean. `clipScrimGrad_`
+  (`LinearGradientSlot`) is reset with the other gradient slots.
+- **Horizontal scrolling on a trackpad:** the clipboard branch of `WM_MOUSEWHEEL` no longer
+  requires `PanelContentFromClient(...).valid`, which could fail and let the gesture fall
+  through to vertical tab switching; and a new `WM_MOUSEHWHEEL` case (two-finger horizontal
+  gesture) scrolls the same carousel, clamped with the same fractional steps.
+- **Clipboard hotkey opens expanded:** the Alt+V branch set `g_clickExpanded` only, and the
+  render loop drops that on the next frame when the cursor is not over the island -- exactly
+  where a hotkey press starts -- so the tab flashed and fell back to the pill. It now also sets
+  `g_pinnedExpanded = true`, which is not hover-dependent.
+- **Calendar header:** the ISO week number is gone, and "FRI 27" is one string in one new
+  `calHeaderFormat_` (14 px, `DWRITE_FONT_WEIGHT_BOLD` -- one step above the semibold the two
+  parts used to share) drawn pure white. Weekday was red, the date was a different size.
+
+### Thinking levels come from the model; catalog is chat models only (compile 0/0, pending PASS)
+- **No invented ladder.** `ChatThinkingSteps` returned 4 for a model that advertised nothing,
+  which put Off/Fast/Think/Deep on a model that never agreed to a reasoning parameter. A model
+  that declares nothing now gets Off / On (`ChatThinkingLabel`, `DrawChatMenu` kLadder), and On
+  simply does not send the field (`ChatEffortFor` already returns empty). Advertised levels are
+  used verbatim with one Off in front, so a model offering off/low/medium/high shows exactly
+  those five.
+- **Effort detection, in order of precision** (`ParseModelCatalog`): explicit `"efforts"` field ->
+  `"reasoning":{"supported_efforts":[...]}` (`ChatJoinStringArray`) -> `supported_parameters`
+  naming a reasoning parameter (OpenRouter's canonical minimal/low/medium/high) -> a stray
+  `reasoning_effort` / `include_reasoning` mention (low/medium/high).
+- **Catalog filtering:** `ChatModelIsChat` drops embedders, TTS, whisper/transcribe, speech,
+  dall-e / gpt-image / imagen, moderation, rerank, realtime, audio, sdxl/flux/stable-diffusion,
+  bge/nomic embedders, sora/veo, clip and text-similarity models by id, and honours
+  `output_modalities` when the provider reports it. Before this the menu could hold 60 rows of
+  models that cannot hold a conversation.
+
+### Colour code on clip cards, Alt+V clipboard hotkey, 80% white card icons, white timer ink (compile 0/0, pending PASS)
+- **Colour cards print the code.** The swatch still fills the card; the hex string is centred on
+  it in ink picked by luminance (`0.299r + 0.587g + 0.114b` > 0.55 -> near-black, else white), so
+  it stays readable on any colour.
+- **Clipboard tab hotkey, default Alt+V.** New `Shortcuts.ClipboardHotkeyEnabled` /
+  `ClipboardModifiers` / `ClipboardKey`, parsed exactly like Quick Lookup, registered as
+  `ID_CLIPBOARD_HOTKEY` (3) from the same `ApplyHideShowHotkey` entry point (render thread, after
+  the window exists) and re-registered when any of the three hotkey tuples change. The
+  `WM_HOTKEY` branch un-hides, un-parks, expands, drops Chat-mini, calls `SwitchToTabId(3)` and
+  posts `WM_APP_NEW_EVENT`.
+- **Card action icons (pin / star / more) are 80% white at rest** on every card, colour and
+  image cards included. `btnOnColor` and `onDarkFill` became dead and were removed with it.
+- **Timer ink is white, not the accent:** 13 `currentAccent_` uses in the timer band (collapsed
+  pill, dock chip, timer tab) now read `timerInk_` (`Render`-owned white constant).
+- **Not done: thinking steps and errors in the Ask tab.** Errors already land in the transcript
+  as an assistant turn (`Loc("Couldn't reach the model...")`, 13892) and reasoning is already
+  parsed out of `reasoning_content` (11381), but neither is rendered: there is no status row
+  while a reply is pending. That needs a pending-status line in the transcript (thinking level +
+  elapsed) plus a reasoning block per turn -- its own round.
+
+### Dock: no active background, colour match on every tab (compile 0/0, pending PASS)
+- **The accent well behind the active dock button is gone** (user request, it read as a
+  random block). `dockHlX_` / `dockHlW_` / `dockHlPrimed_` and the whole solve are deleted, so
+  there is nothing sliding and nothing to memory-manage; the active tab is the icon at 92%
+  vs 64% at rest, plus the hover/press easing that stays.
+- **Why the dock only matched on the music tab:** the card's stack is fill -> blurred cover
+  (music only) -> a **12% accent wash on every tab** (`Render`, `washRect`, drawn inside the
+  expanded layer). Take 3 copied only the cover average, so every other tab had the wash and
+  the dock did not. `DrawDock` now applies both, in the card's order: cover average at
+  `artBackdropAlpha_`, then the same `sampledAccent` wash at `0.12 * pillOpacity`.
 
 ### Dock colour match, take 3: the cover's average, not the cover's picture (compile 0/0, pending PASS)
 - **The bitmap in the dock was wrong.** `artBackdropDst_` is framed (cover-scaled, centred) to
