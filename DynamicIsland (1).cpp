@@ -57,6 +57,9 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - BorderMergedMode: false
     $name: Border-Merged Mode
     $description: Attach the island flush to the top edge of the monitor without a floating gap.
+  - NotchFlare: false
+    $name: Notch flare (curved shoulders)
+    $description: Only does anything with the macOS Notch shape. Curves the island's two top corners outward into the screen edge, so it melts into the top bezel like a liquid shoulder instead of meeting it at a square corner.
   - ShapeStyle: default
     $name: Island Shape Style
     $description: Change the overall shape of the island (Pill, Windows 11, or macOS Notch).
@@ -1316,6 +1319,7 @@ struct Settings {
     bool autoDpiScale = true;
     bool w11Style = false;
     bool notchStyle = false;
+    bool notchFlare = false;   // Appearance.NotchFlare: scooped top corners (notch only)
     // Color customization
     ThemePreset themePreset = ThemePreset::Obsidian;
     D2D1_COLOR_F pillBgColor = Ios::Color(0x000000);       // systemBackground, dark
@@ -1695,7 +1699,9 @@ D2D1_RECT_F g_chatChipThinkRect = {};
 int g_chatMenu = 0;
 int g_chatMenuHover = -1;                    // cell index under the pointer
 int g_chatMenuPage = 0;                      // first visible entry in a paged list
-int g_chatMenuPageSize = 12;                 // entries per page, set by the painter
+int g_chatMenuPageSize = 12;                 // entries per page (legacy, unused now)
+float g_chatMenuScroll = 0.0f;               // px scrolled inside the dropdown list
+D2D1_RECT_F g_chatMenuPanel = {};            // card-relative dropdown rect (wheel + clicks)
 bool g_chatMenuFresh = true;                 // open on the page holding the choice
 std::vector<D2D1_RECT_F> g_chatMenuItems;
 std::vector<int> g_chatMenuActions;          // parallel to g_chatMenuItems
@@ -1704,7 +1710,11 @@ D2D1_RECT_F g_chatExampleRects[3] = {};      // tappable starter prompts (empty 
 D2D1_RECT_F g_chatHistoryRect = {};          // "History" pill in the tab header
 D2D1_RECT_F g_chatJumpRect = {};             // "Latest" pill, shown when scrolled up
 D2D1_RECT_F g_chatCardRect = {};             // card the chat painted into last frame
-D2D1_RECT_F g_chatHistoryRows[6] = {};       // tappable rows in the history view
+D2D1_RECT_F g_chatHistoryRows[15] = {};      // tappable rows in the history view
+int g_chatHistoryRowSession[15] = {};        // session each published row opens
+float g_chatHistoryScroll = 0.0f;            // px scrolled inside the history list
+D2D1_RECT_F g_chatHistoryPanel = {};         // card-relative list rect (wheel routing)
+int g_chatHistoryHover = -1;                 // row under the pointer
 D2D1_RECT_F g_chatHistoryBackRect = {};      // "< Back" in the history view header
 int g_chatHistoryRowCount = 0;
 
@@ -1717,7 +1727,8 @@ struct ChatSession {
     double savedAt = 0.0;
 };
 std::vector<ChatSession> g_chatHistory;
-constexpr size_t kChatHistoryMax = 20;
+constexpr size_t kChatHistoryMax = 15;      // the last 15 conversations are kept
+constexpr int kChatHistoryVisible = 15;      // ...and the page can show all of them
 // Five minutes of inactivity ends a conversation: the next visit to the Ask
 // tab (or the next launch) starts a fresh session and archives the old one.
 constexpr double kChatSessionIdleSec = 300.0;
@@ -2475,6 +2486,32 @@ void ExpandedTabContentSize(const Settings& settings, int tabId, bool lyricsPane
     }
 }
 
+// The selected tab is a preference, not session state: the island reopens on the
+// tab it was left on, including across a restart. Written through Wh_SetIntValue
+// (the same store the other overrides use) and throttled -- the wheel can step
+// tabs faster than a settings write should happen, so the value is flushed by the
+// render loop once the selection has been still for half a second.
+bool g_tabPersistPending = false;
+double g_tabPersistAt = 0.0;
+double g_tabWrittenAt = -100.0;
+
+void RememberCurrentTab() {
+    const double now = NowSeconds();
+    g_tabPersistPending = true;
+    g_tabPersistAt = now;
+    // Write through immediately as well. The deferred flush below only runs on
+    // a render frame, and the loop parks (auto-hide, fullscreen) with no frames
+    // at all -- a tab picked before that would never reach the store. Fast
+    // wheel runs are still coalesced: anything inside the 0.3 s window rides
+    // the deferred flush instead of costing one write per notch.
+    if (now - g_tabWrittenAt < 0.3) return;
+    const Settings settings = GetSettingsCopy();
+    const int tabId = ExpandedTabIdAt(settings, NormalizedTabIndex(settings));
+    if (tabId >= 0 && Wh_SetIntValue(L"LastTabId", tabId)) {
+        g_tabWrittenAt = now;
+    }
+}
+
 // Moves the dashboard one tab (+1 = next, -1 = previous). Clamped at both ends:
 // pushing past the first or last tab is ignored completely (no wrap, no bounce),
 // so a free-spinning wheel or touchpad inertia can never make the edge tabs twitch.
@@ -2486,6 +2523,7 @@ void StepIdleTab(int direction) {
         return;
     }
     g_idleTab = next;
+    RememberCurrentTab();
     g_layoutDirty = true;
 }
 
@@ -2495,6 +2533,7 @@ void SwitchToTabId(int tabId) {
     const int idx = TabIndexOfId(settings, tabId);
     if (idx < 0) return;
     g_idleTab = idx;
+    RememberCurrentTab();
     g_layoutDirty = true;
 }
 
@@ -2984,6 +3023,28 @@ bool ClipParseColorText(const std::wstring& raw, int* rOut, int* gOut, int* bOut
 
     std::wstring low = t;
     for (auto& ch : low) ch = static_cast<wchar_t>(towlower(ch));
+
+    // 0xRRGGBB / 0xAARRGGBB: what code and design tools print. Note the alpha
+    // comes FIRST here, the opposite of CSS's #RRGGBBAA.
+    if (t.size() > 2 && low[0] == L'0' && low[1] == L'x') {
+        const size_t n = t.size() - 2;
+        if ((n != 6 && n != 8) || !std::all_of(t.begin() + 2, t.end(), isHex)) {
+            return false;
+        }
+        int r = 0, g = 0, bl = 0;
+        if (n == 6) {
+            r = hexVal(t[2]) * 16 + hexVal(t[3]);
+            g = hexVal(t[4]) * 16 + hexVal(t[5]);
+            bl = hexVal(t[6]) * 16 + hexVal(t[7]);
+        } else {
+            r = hexVal(t[4]) * 16 + hexVal(t[5]);
+            g = hexVal(t[6]) * 16 + hexVal(t[7]);
+            bl = hexVal(t[8]) * 16 + hexVal(t[9]);
+        }
+        wchar_t hex[16] = {};
+        swprintf_s(hex, L"#%02x%02x%02x", r, g, bl);
+        return emit(r, g, bl, hex);
+    }
 
     if (t[0] == L'#') {
         const size_t n = t.size() - 1;
@@ -4123,6 +4184,9 @@ void LoadSettings() {
     if (IsBottomPosition(next.position)) {
         next.notchStyle = false;
     }
+    // The flare is the top-edge shoulder curve; without the notch shape there is
+    // no top edge to curve into, so it rides along with it.
+    next.notchFlare = next.notchStyle && Wh_GetIntSetting(L"Appearance.NotchFlare") != 0;
 
     // Color settings — check local theme override first, then settings YAML.
     // Palettes live in kThemePalettes at file scope so the right-click menu
@@ -12713,6 +12777,7 @@ void ChatMenuOpen(int which) {
     g_chatMenu = (g_chatMenu == which) ? 0 : which;
     g_chatMenuHover = -1;
     g_chatMenuPage = 0;
+    g_chatMenuScroll = 0.0f;
     g_chatMenuFresh = true;
     g_layoutDirty = true;
     if (g_chatMenu == 1) {
@@ -13210,17 +13275,23 @@ bool HandleChatClick(int x, int y) {
     // A menu is modal inside the card: the click that picks a row, and the
     // click that dismisses it, both stop here. Nothing behind it reacts.
     if (!mini && g_chatMenu != 0) {
+        // The panel is modal, and only what is visible in it is clickable: rows
+        // scrolled out of view still publish rects (the keyboard walks them), so
+        // the pointer has to be inside the panel before any row test runs.
+        const bool insidePanel =
+            g_chatMenuPanel.right > g_chatMenuPanel.left &&
+            pt.x >= g_chatMenuPanel.left - 1.0f && pt.x <= g_chatMenuPanel.right + 1.0f &&
+            pt.y >= g_chatMenuPanel.top - 1.0f && pt.y <= g_chatMenuPanel.bottom + 1.0f;
+        if (!insidePanel) {
+            ChatMenuClose();
+            return true;
+        }
         for (size_t i = 0; i < g_chatMenuItems.size() && i < g_chatMenuActions.size();
              ++i) {
             if (hitRect(g_chatMenuItems[i], pt.x, pt.y, 1.0f)) {
                 ChatMenuSelect(g_chatMenuActions[i]);
                 return true;
             }
-        }
-        if ((g_chatMenu == 1 && hitRect(g_chatChipModelRect, pt.x, pt.y, 4.0f)) ||
-            (g_chatMenu == 2 && hitRect(g_chatChipThinkRect, pt.x, pt.y, 4.0f))) {
-            ChatMenuClose();
-            return true;
         }
         ChatMenuClose();
         return true;
@@ -13242,9 +13313,9 @@ bool HandleChatClick(int x, int y) {
             g_layoutDirty = true;
             return true;
         }
-        for (int i = 0; i < g_chatHistoryRowCount && i < 6; ++i) {
+        for (int i = 0; i < g_chatHistoryRowCount; ++i) {
             if (!hitRect(g_chatHistoryRows[i], pt.x, pt.y, 2.0f)) continue;
-            const int idx = static_cast<int>(g_chatHistory.size()) - 1 - i;
+            const int idx = g_chatHistoryRowSession[i];
             if (idx >= 0 && idx < static_cast<int>(g_chatHistory.size())) {
                 ui.turns = std::move(g_chatHistory[static_cast<size_t>(idx)].turns);
                 // It is the live conversation now; leaving the entry in the list
@@ -13295,12 +13366,16 @@ bool HandleChatClick(int x, int y) {
                 ChatStartNewSession();
             } else {
                 g_chatHistoryOpen = !g_chatHistoryOpen;
+                g_chatHistoryScroll = 0.0f;
+                g_chatHistoryHover = -1;
                 g_layoutDirty = true;
             }
             return true;
         }
         if (hitRect(histRect, pt.x, pt.y, 4.0f)) {
             g_chatHistoryOpen = !g_chatHistoryOpen;
+            g_chatHistoryScroll = 0.0f;
+            g_chatHistoryHover = -1;
             g_layoutDirty = true;
             return true;
         }
@@ -13429,12 +13504,44 @@ bool HandleChatWheel(int clientX, int clientY, int delta) {
     const MediaContentPoint pt = ChatPoint(clientX, clientY);
     if (!pt.valid) return false;
     const bool mini = ChatMiniMode();
+    const float steps = static_cast<float>(delta) / WHEEL_DELTA;
+    const auto inside = [&](const D2D1_RECT_F& r) {
+        return r.right > r.left && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top &&
+               pt.y <= r.bottom;
+    };
+
+    // An open dropdown owns the wheel: scrolling the list is the whole point of a
+    // menu that can be taller than the card. A notch anywhere else puts it away,
+    // the same way an outside click does.
+    if (!mini && g_chatMenu != 0) {
+        if (inside(g_chatMenuPanel)) {
+            g_chatMenuScroll = std::max(0.0f, g_chatMenuScroll - steps * 34.0f);
+            // Hover indices belong to the rows published before the scroll; clear
+            // the highlight rather than light up whatever moved under the pointer.
+            g_chatMenuHover = -1;
+            g_layoutDirty = true;
+            return true;
+        }
+        ChatMenuClose();
+        return true;
+    }
+
+    // The history page is modal as well: a notch over the list scrolls it, and a
+    // notch anywhere else on the page is swallowed instead of falling through to
+    // the transcript that is not on screen.
+    if (!mini && g_chatHistoryOpen) {
+        if (inside(g_chatHistoryPanel)) {
+            g_chatHistoryScroll = std::max(0.0f, g_chatHistoryScroll - steps * 46.0f);
+            g_layoutDirty = true;
+        }
+        return true;
+    }
+
     const ChatMini::Frame mf = ChatMini::MakeFrame(pt.width, pt.height);
     const ChatLayout::Frame cf = ChatLayout::MakeFrame(pt.width, pt.height);
     const float top = mini ? mf.transcriptTop : cf.transcriptTop;
     const float bottom = mini ? mf.transcriptBottom : cf.transcriptBottom;
     if (pt.y < top || pt.y > bottom) return false;
-    const float steps = static_cast<float>(delta) / WHEEL_DELTA;
     ChatUiState& ui = g_chatUi;
     ui.scroll = std::max(0.0f, ui.scroll + steps * 44.0f);
     g_layoutDirty = true;
@@ -16192,6 +16299,13 @@ class Renderer {
     }
 
     void EnsureBrushes(const Settings& settings, const SharedState& state, double now) {
+        // Shoulder width for the macOS notch. The surface rect is drawn this much
+        // wider on each side and CreateNotchGeometry scoops the extra width back
+        // into the two top corners. Capped well inside the render padding so the
+        // curves can never be cut by the window edge.
+        notchFlare_ = (settings.notchStyle && settings.notchFlare)
+                          ? Clamp(14.0f * settings.sizeScale, 6.0f, kRenderPadX * 0.55f)
+                          : 0.0f;
         D2D1_COLOR_F targetAccent = settings.customAccent;
         bool accentNeedsContrastCheck = true;
         if (settings.accentMode == AccentMode::Ios) {
@@ -16324,11 +16438,11 @@ class Renderer {
     struct RadialGradientSlot { ComPtr<ID2D1RadialGradientBrush> brush; uint64_t key = 0; };
 
     struct ShapeKey {
-        float l = 0, t = 0, r = 0, b = 0, radius = 0;
+        float l = 0, t = 0, r = 0, b = 0, radius = 0, flare = 0;
         bool notch = false;
         bool operator==(const ShapeKey& o) const {
             return l == o.l && t == o.t && r == o.r && b == o.b &&
-                   radius == o.radius && notch == o.notch;
+                   radius == o.radius && flare == o.flare && notch == o.notch;
         }
     };
     struct ShapeEntry {
@@ -16477,8 +16591,16 @@ class Renderer {
 
     // Rounded-rect or notch geometry, cached by rect + radius. Returns a ref-counted
     // pointer, so a caller holding it is safe even if the entry is evicted meanwhile.
-    ComPtr<ID2D1Geometry> GetShapeGeometry(D2D1_RECT_F rect, float radius, bool notch) {
-        const ShapeKey key{rect.left, rect.top, rect.right, rect.bottom, radius, notch};
+    // `flare` is passed explicitly by the surface stack (DrawPillSurface,
+    // DrawSoftShadow). Everything else passes 0 and keeps the square-corner notch
+    // shape: the shoulder curve needs a rect that was widened for it, so applying
+    // it to a plain rect (the accent wash, the battery ring, the tab masks) inset
+    // the shape by the flare width and left the card's own colour showing as dark
+    // bands down both sides.
+    ComPtr<ID2D1Geometry> GetShapeGeometry(D2D1_RECT_F rect, float radius, bool notch,
+                                           float flare) {
+        if (!notch) flare = 0.0f;
+        const ShapeKey key{rect.left, rect.top, rect.right, rect.bottom, radius, flare, notch};
         ShapeEntry* victim = &shapeCache_[0];
         for (ShapeEntry& e : shapeCache_) {
             if (e.geom && e.key == key) {
@@ -16492,7 +16614,7 @@ class Renderer {
 
         ComPtr<ID2D1Geometry> geom;
         if (notch) {
-            ComPtr<ID2D1PathGeometry> path = CreateNotchGeometry(rect, radius);
+            ComPtr<ID2D1PathGeometry> path = CreateNotchGeometry(rect, radius, flare);
             if (path) path.As(&geom);
         }
         if (!geom && !notch && UseSquircle(rect, radius)) {
@@ -16609,8 +16731,17 @@ class Renderer {
         // The pill is NOT given its own backdrop window: the acrylic region renders
         // with square-ish corners at this small size that peek past the rounded fill.
         // DrawDock paints the pill as a clean solid stadium instead.
-        DrawSoftShadow(cardRect, cardRadius, settings);
-        DrawPillSurface(cardRect, cardRadius, activity.kind, settings);
+        // Notch flare: the surface is drawn `notchFlare_` wider on each side and
+        // the shape builder insets the body back to cardRect, so only the two top
+        // shoulders change. Content keeps using `rect` and never moves; the extra
+        // width lives inside the render padding, so nothing is clipped.
+        D2D1_RECT_F surfaceRect = cardRect;
+        if (notchFlare_ > 0.0f) {
+            surfaceRect.left -= notchFlare_;
+            surfaceRect.right += notchFlare_;
+        }
+        DrawSoftShadow(surfaceRect, cardRadius, settings);
+        DrawPillSurface(surfaceRect, cardRadius, activity.kind, settings);
 
         if (activity.kind == IslandKind::Progress) {
             DrawProgressRing(rect, state.progress.percent);
@@ -16753,7 +16884,7 @@ class Renderer {
                 rect.left - grow, rect.top - grow * 0.55f + yOffset,
                 rect.right + grow, rect.bottom + grow + yOffset);
             FillIslandShape(shadowRect, radius + grow, settings.w11Style,
-                            settings.notchStyle, brush);
+                            settings.notchStyle, brush, notchFlare_);
         }
         brush->SetOpacity(1.0f);
     }
@@ -16789,7 +16920,7 @@ class Renderer {
             return;
         }
         brush->SetOpacity(Clamp(botA, 0.0f, 1.0f));
-        FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, brush);
+        FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, brush, notchFlare_);
     }
 
     // A wide, very soft accent wash bled in from the top of the surface. Driven
@@ -16821,7 +16952,7 @@ class Renderer {
             return;
         }
         brush->SetOpacity(Clamp(strength * settingsOpacity_, 0.0f, 1.0f));
-        FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, brush);
+        FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, brush, notchFlare_);
     }
 
     // Rounded inner card used by every dashboard, so panels across the media,
@@ -16887,31 +17018,61 @@ class Renderer {
         }
     }
 
-    ComPtr<ID2D1PathGeometry> CreateNotchGeometry(D2D1_RECT_F rect, float radius) {
+    // macOS notch silhouette. The bottom corners are always round; with flare > 0
+    // the two top corners are scooped instead of square: the side wall drops in by
+    // `flare` and a quarter arc bends out to the top edge, so the island melts
+    // into the screen edge with a shoulder instead of meeting it at 90 degrees.
+    // The caller passes a rect that is already `flare` wider on each side, so the
+    // body stays exactly where it was -- only the shoulders grow -- and the whole
+    // path stays inside the rect, which keeps every layer/mask that uses it from
+    // clipping the curves off.
+    ComPtr<ID2D1PathGeometry> CreateNotchGeometry(D2D1_RECT_F rect, float radius, float flare) {
         ComPtr<ID2D1PathGeometry> geom;
         if (FAILED(d2dFactory_->CreatePathGeometry(&geom))) return nullptr;
 
         ComPtr<ID2D1GeometrySink> sink;
         if (FAILED(geom->Open(&sink))) return nullptr;
 
-        float r = std::min({radius, (rect.right - rect.left) * 0.5f, (rect.bottom - rect.top) * 0.5f});
+        const float h = rect.bottom - rect.top;
+        float f = std::min({flare, (rect.right - rect.left) * 0.25f, h * 0.5f});
+        if (f < 1.0f) f = 0.0f;
+        const float bodyL = rect.left + f;
+        const float bodyR = rect.right - f;
+        float r = std::min({radius, (bodyR - bodyL) * 0.5f, h * 0.5f});
         if (r < 0.0f) r = 0.0f;
 
         sink->BeginFigure(D2D1::Point2F(rect.left, rect.top), D2D1_FIGURE_BEGIN_FILLED);
         sink->AddLine(D2D1::Point2F(rect.right, rect.top));
-        sink->AddLine(D2D1::Point2F(rect.right, rect.bottom - r));
+        if (f > 0.0f) {
+            // Right shoulder: from the top edge down onto the side wall.
+            sink->AddArc(D2D1::ArcSegment(
+                D2D1::Point2F(bodyR, rect.top + f),
+                D2D1::SizeF(f, f), 0.0f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+        }
+        sink->AddLine(D2D1::Point2F(bodyR, rect.bottom - r));
         if (r > 0.0f) {
             sink->AddArc(D2D1::ArcSegment(
-                D2D1::Point2F(rect.right - r, rect.bottom),
+                D2D1::Point2F(bodyR - r, rect.bottom),
                 D2D1::SizeF(r, r), 0.0f,
                 D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-            sink->AddLine(D2D1::Point2F(rect.left + r, rect.bottom));
+            sink->AddLine(D2D1::Point2F(bodyL + r, rect.bottom));
             sink->AddArc(D2D1::ArcSegment(
-                D2D1::Point2F(rect.left, rect.bottom - r),
+                D2D1::Point2F(bodyL, rect.bottom - r),
                 D2D1::SizeF(r, r), 0.0f,
                 D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
         } else {
-            sink->AddLine(D2D1::Point2F(rect.left, rect.bottom));
+            sink->AddLine(D2D1::Point2F(bodyL, rect.bottom));
+        }
+        if (f > 0.0f) {
+            sink->AddLine(D2D1::Point2F(bodyL, rect.top + f));
+            // Left shoulder: from the side wall back out to the top edge.
+            sink->AddArc(D2D1::ArcSegment(
+                D2D1::Point2F(rect.left, rect.top),
+                D2D1::SizeF(f, f), 0.0f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+        } else {
+            sink->AddLine(D2D1::Point2F(rect.left, rect.top));
         }
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         sink->Close();
@@ -16920,13 +17081,14 @@ class Renderer {
     }
 
     ComPtr<ID2D1Geometry> CreateIslandMaskGeometry(D2D1_RECT_F rect, float radius, bool notchStyle) {
-        return GetShapeGeometry(rect, radius, notchStyle);
+        return GetShapeGeometry(rect, radius, notchStyle, 0.0f);
     }
 
-    void FillIslandShape(D2D1_RECT_F rect, float radius, bool w11Style, bool notchStyle, ID2D1Brush* brush) {
+    void FillIslandShape(D2D1_RECT_F rect, float radius, bool w11Style, bool notchStyle, ID2D1Brush* brush,
+                         float flare = 0.0f) {
         if (!brush) return;
         if (notchStyle || UseSquircle(rect, radius)) {
-            ComPtr<ID2D1Geometry> geom = GetShapeGeometry(rect, radius, notchStyle);
+            ComPtr<ID2D1Geometry> geom = GetShapeGeometry(rect, radius, notchStyle, flare);
             if (geom) {
                 target_->FillGeometry(geom.Get(), brush);
                 return;
@@ -16935,17 +17097,18 @@ class Renderer {
         target_->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush);
     }
 
-    void DrawIslandShape(D2D1_RECT_F rect, float radius, bool w11Style, bool notchStyle, ID2D1Brush* brush, float strokeWidth) {
+    void DrawIslandShape(D2D1_RECT_F rect, float radius, bool w11Style, bool notchStyle, ID2D1Brush* brush,
+                         float strokeWidth, float flare = 0.0f) {
         if (!brush) return;
         if (notchStyle) {
-            auto geom = CreateNotchGeometry(rect, radius);
+            auto geom = CreateNotchGeometry(rect, radius, flare);
             if (geom) {
                 target_->DrawGeometry(geom.Get(), brush, strokeWidth);
                 return;
             }
         }
         if (UseSquircle(rect, radius)) {
-            ComPtr<ID2D1Geometry> g = GetShapeGeometry(rect, radius, false);
+            ComPtr<ID2D1Geometry> g = GetShapeGeometry(rect, radius, false, 0.0f);
             if (g) { target_->DrawGeometry(g.Get(), brush, strokeWidth); return; }
         }
         target_->DrawRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush, strokeWidth);
@@ -17115,14 +17278,22 @@ class Renderer {
         artBackdropShown_ = alpha > 0.005f;
         if (alpha <= 0.005f) return;
         ID2D1Bitmap* bmp = EnsureArtBackdrop(*frameArt_, settings.artBackdropBlur);
-        if (!bmp) return;
+        if (!bmp) {
+            artBackdropShown_ = false;
+            return;
+        }
         const float rw = rect.right - rect.left, rh = rect.bottom - rect.top;
         if (rw <= 1.0f || rh <= 1.0f) return;
         const float sc = std::max(rw / static_cast<float>(kArtBgW), rh / static_cast<float>(kArtBgH));
         const float dw = kArtBgW * sc, dh = kArtBgH * sc;
         const float cx = (rect.left + rect.right) * 0.5f, cy = (rect.top + rect.bottom) * 0.5f;
         const D2D1_RECT_F dst = D2D1::RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f);
-        ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, settings.notchStyle);
+        // Published for DrawDock: the dock is a slice of this same surface, so it
+        // re-uses this exact destination rect and strength instead of scaling its
+        // own copy (which would put the cover in a different place).
+        artBackdropAlpha_ = alpha;
+        artBackdropDst_ = dst;
+        ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, settings.notchStyle, notchFlare_);
         ID2D1Layer* layer = AcquireLayer();
         const bool masked = mask && layer;
         if (masked) {
@@ -17144,7 +17315,7 @@ class Renderer {
     void DrawPillSurface(D2D1_RECT_F rect, float radius, IslandKind kind, const Settings& settings) {
         // The dark tint scrim deepens the solid background.
         if (tintBrush_) {
-            FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, tintBrush_.Get());
+            FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, tintBrush_.Get(), notchFlare_);
         }
 
         // User-defined pill background color. The authored alpha is combined
@@ -17153,7 +17324,7 @@ class Renderer {
         D2D1_COLOR_F bg = pillBgColor_;
         bg.a = Clamp(bg.a * settingsOpacity_, 0.0f, 1.0f);
         if (ID2D1SolidColorBrush* fillBrush = AcquireBrush(bg)) {
-            FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, fillBrush);
+            FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, fillBrush, notchFlare_);
         }
         DrawArtBackdrop(rect, radius, settings);
 
@@ -17190,7 +17361,8 @@ class Renderer {
             if (ID2D1SolidColorBrush* border = AcquireBrush(borderColor)) {
                 D2D1_RECT_F borderRect = D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f,
                                                      rect.right - 0.5f, rect.bottom - 0.5f);
-                DrawIslandShape(borderRect, radius, settings.w11Style, settings.notchStyle, border, strokeWidth);
+                DrawIslandShape(borderRect, radius, settings.w11Style, settings.notchStyle, border, strokeWidth,
+                                notchFlare_);
             }
         }
     }
@@ -18858,7 +19030,8 @@ class Renderer {
         }
 
         if (expandedAlpha <= 0.01f) {
-            g_idleTab = HomeTabIndex(settings);
+            // The selected tab is deliberately NOT reset here: collapsing the card
+            // and reopening it (or restarting the mod) returns to the same tab.
             ResetTabTransition();
         }
 
@@ -19562,14 +19735,54 @@ class Renderer {
         const int activeId = (tabIdx >= 0 && tabIdx < static_cast<int>(activeTabs.size()))
                                  ? activeTabs[tabIdx] : -1;
 
-        // Floating pill background — a clean solid stadium in the card's own colour.
-        // No backdrop window (that rendered square corners), so no translucency cap.
-        D2D1_COLOR_F pillColor = material_.base;
-        pillColor.a = Clamp(pillColor.a * settingsOpacity_, 0.0f, 1.0f) * dockAlpha;
+        // Floating pill background: the SAME colour stack the card paints, so the
+        // dock reads as part of the island instead of a slightly different grey.
+        // DrawPillSurface lays the tint scrim down first and the user background
+        // over it, so the dock composites those two into one solid fill (it has no
+        // depth/bloom of its own -- it is a control strip, not a surface).
+        D2D1_COLOR_F pillColor = D2D1::ColorF(0.010f, 0.010f, 0.012f,
+                                             Clamp(settings.tintOpacity, 0.0f, 1.0f));
+        {
+            // Order matters and it is the card's order: scrim first, then the
+            // user background over it. Compositing them the other way round put
+            // the scrim on top of an opaque fill, which is why the dock always
+            // sat a shade darker than the surface it belongs to.
+            D2D1_COLOR_F bg = pillBgColor_;
+            bg.a = Clamp(bg.a * settingsOpacity_, 0.0f, 1.0f);
+            const float outA = bg.a + pillColor.a * (1.0f - bg.a);
+            if (outA > 0.001f) {
+                pillColor.r = (bg.r * bg.a + pillColor.r * pillColor.a * (1.0f - bg.a)) / outA;
+                pillColor.g = (bg.g * bg.a + pillColor.g * pillColor.a * (1.0f - bg.a)) / outA;
+                pillColor.b = (bg.b * bg.a + pillColor.b * pillColor.a * (1.0f - bg.a)) / outA;
+                pillColor.a = outA;
+            }
+        }
+        pillColor.a *= dockAlpha;
         const D2D1_RECT_F pill = D2D1::RectF(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, rect.bottom);
         const float pillR = pillH * 0.5f;
         if (ID2D1SolidColorBrush* pb = AcquireBrush(pillColor)) {
             target_->FillRoundedRectangle(D2D1::RoundedRect(pill, pillR, pillR), pb);
+        }
+        // Album-art backdrop, exactly as the card paints it: same bitmap, same
+        // destination rect, same strength, masked to the stadium and faded with
+        // dockAlpha. With it off (or on any non-media tab) nothing is drawn and
+        // the pill stays the flat colour above. Layered before the hairline so the
+        // edge stays crisp on top.
+        if (artBackdropShown_ && artBackdropAlpha_ > 0.005f) {
+            ID2D1Bitmap* artBmp = EnsureArtBackdrop(*frameArt_, settings.artBackdropBlur);
+            ComPtr<ID2D1Geometry> artMask = GetShapeGeometry(pill, pillR, false, 0.0f);
+            ID2D1Layer* artLayer = AcquireLayer();
+            if (artBmp && artMask && artLayer) {
+                const float artAlpha = Clamp(artBackdropAlpha_ * dockAlpha, 0.0f, 1.0f);
+                target_->PushLayer(D2D1::LayerParameters(pill, artMask.Get(),
+                                                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                         D2D1::IdentityMatrix(), artAlpha,
+                                                         nullptr, D2D1_LAYER_OPTIONS_NONE),
+                                   artLayer);
+                target_->DrawBitmap(artBmp, artBackdropDst_, 1.0f,
+                                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                target_->PopLayer();
+            }
         }
         if (ID2D1SolidColorBrush* bb = AcquireBrush(WithAlpha(material_.hairline, material_.hairline.a * settingsOpacity_ * dockAlpha))) {
             target_->DrawRoundedRectangle(D2D1::RoundedRect(pill, pillR, pillR), bb, 1.0f);
@@ -20266,6 +20479,12 @@ class Renderer {
     // catalog splits into two columns instead of running off the card. The
     // chosen cell carries an accent dot. Cells publish their card-relative
     // rects and actions for the hit test.
+    // Chip dropdown. One solid panel above the chip that opened it, one cell per
+    // choice, scrolled with the wheel (or arrow keys) instead of paged: a long
+    // model list should feel like a list, not like a wizard. Every cell is
+    // published in order -- including the ones scrolled out of view -- so the
+    // keyboard can reach the whole catalog, while clicks and hover are gated on
+    // the panel itself (see HandleChatClick / WM_MOUSEMOVE).
     void DrawChatMenu(D2D1_RECT_F card, float anchorRight, float anchorTop,
                       const Settings& settings) {
         struct Row {
@@ -20312,105 +20531,101 @@ class Renderer {
         }
         g_chatMenuItems.clear();
         g_chatMenuActions.clear();
+        g_chatMenuPanel = D2D1_RECT_F{};
         if (entries.empty()) return;
         IDWriteTextFormat* tf = smallTextFormat_.Get();
         if (!tf) return;
 
-        const float rowH = 25.0f, gapY = 2.0f, gapX = 2.0f, pad = 7.0f;
-        const bool twoCols = entries.size() > 6;
-        const int cols = twoCols ? 2 : 1;
-
-        // How many cells fit between the card's top and the chip the menu hangs
-        // from. A short list uses what it needs; a long one pages instead of
-        // running off the card, and the refresh cell stays reachable.
-        const float spaceTop = card.top + 6.0f;
-        const float spaceBottom = anchorTop - 6.0f;
-        const float availH = std::max(rowH + pad * 2.0f, spaceBottom - spaceTop);
-        const int rowsPerCol =
-            std::max(1, static_cast<int>((availH - pad * 2.0f + gapY) / (rowH + gapY)));
-        const int capacity = rowsPerCol * cols;
-        const int reserved = hasFooter ? 1 : 0;
-        const bool paged = static_cast<int>(entries.size()) > capacity - reserved;
-        const int visible = std::max(1, paged ? capacity - reserved - 1 : capacity - reserved);
-        g_chatMenuPageSize = visible;
-
-        if (g_chatMenuPage > static_cast<int>(entries.size()) - visible) {
-            g_chatMenuPage = std::max(0, static_cast<int>(entries.size()) - visible);
-        }
-        if (g_chatMenuFresh) {
-            // Open on the page holding the current choice, not on page one.
-            g_chatMenuPage = 0;
-            for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
-                if (entries[static_cast<size_t>(i)].selected && i >= visible) {
-                    g_chatMenuPage = i - visible + 1;
-                    break;
-                }
-            }
-            g_chatMenuFresh = false;
-        }
-
-        std::vector<Row> shown;
-        for (int i = 0; i < visible && g_chatMenuPage + i < static_cast<int>(entries.size());
-             ++i) {
-            shown.push_back(entries[static_cast<size_t>(g_chatMenuPage + i)]);
-        }
-        if (paged) {
-            const int last =
-                std::min(static_cast<int>(entries.size()), g_chatMenuPage + visible);
-            wchar_t count[48] = {};
-            swprintf_s(count, L" \u00b7 %d-%d of %d", g_chatMenuPage + 1, last,
-                       static_cast<int>(entries.size()));
-            std::wstring more = Loc(L"More");
-            more += count;
-            shown.push_back({more, -2, false});
-        }
-        if (hasFooter) shown.push_back(footer);
+        const float rowH = 26.0f, gapY = 2.0f, pad = 6.0f, scrollW = 4.0f;
+        const int total = static_cast<int>(entries.size()) + (hasFooter ? 1 : 0);
+        const float contentH = total * rowH + (total > 0 ? total - 1 : 0) * gapY;
 
         float widest = 0.0f;
-        for (const Row& r : shown) widest = std::max(widest, MeasureAdvance(r.label, tf));
-        // Never let a long model id push the panel outside the card; two
-        // columns share the width.
-        const float inner =
-            (card.right - card.left) - 12.0f - pad * 2.0f - gapX * (cols - 1);
-        const float colW = std::max(90.0f, std::min(inner / cols, widest + 34.0f));
-        const float panelW = colW * cols + pad * 2.0f + gapX * (cols - 1);
-        const int perCol = (static_cast<int>(shown.size()) + cols - 1) / cols;
-        const float panelH = pad * 2.0f + perCol * rowH + (perCol - 1) * gapY;
+        for (const Row& r : entries) widest = std::max(widest, MeasureAdvance(r.label, tf));
+        if (hasFooter) widest = std::max(widest, MeasureAdvance(footer.label, tf));
+
+        // One column, hugging the chip it hangs from: never wider than the card,
+        // never taller than the room above the chip, and only as wide as its text.
+        const float innerMax = (card.right - card.left) - 24.0f;
+        const float panelW =
+            std::min(innerMax, std::max(160.0f, widest + 42.0f + scrollW));
+        const float spaceTop = card.top + 6.0f;
+        const float spaceBottom = anchorTop - 8.0f;
+        const float maxH = std::max(rowH + pad * 2.0f, spaceBottom - spaceTop);
+        const float panelH = std::min(maxH, contentH + pad * 2.0f);
+        const float viewH = std::max(rowH, panelH - pad * 2.0f);
 
         const float panelRight = std::min(card.right - 6.0f, anchorRight);
         const float panelLeft = std::max(card.left + 6.0f, panelRight - panelW);
-        const float panelBottom = anchorTop - 6.0f;
-        const float panelTop = std::max(card.top + 6.0f, panelBottom - panelH);
+        const float panelBottom = spaceBottom;
+        const float panelTop = panelBottom - panelH;
         const D2D1_RECT_F panel = D2D1::RectF(panelLeft, panelTop, panelRight, panelBottom);
+        g_chatMenuPanel = ChatHitRect(panel, card);
 
-        // A soft drop shadow, then the raised card: the menu has to read as
-        // floating above the transcript, not as part of it.
+        const float maxScroll = std::max(0.0f, contentH - viewH);
+        if (g_chatMenuFresh) {
+            // Open with the current choice in view: a long catalog should not make
+            // the user hunt for the entry they are already on.
+            g_chatMenuScroll = 0.0f;
+            for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+                if (!entries[static_cast<size_t>(i)].selected) continue;
+                const float y = i * (rowH + gapY);
+                if (y + rowH > viewH) g_chatMenuScroll = y + rowH - viewH;
+                break;
+            }
+            g_chatMenuFresh = false;
+        }
+        // Keyboard navigation must never walk out of the viewport.
+        if (g_chatMenuHover >= 0 && g_chatMenuHover < total) {
+            const float y = g_chatMenuHover * (rowH + gapY);
+            if (y < g_chatMenuScroll) {
+                g_chatMenuScroll = y;
+            } else if (y + rowH > g_chatMenuScroll + viewH) {
+                g_chatMenuScroll = y + rowH - viewH;
+            }
+        }
+        g_chatMenuScroll = Clamp(g_chatMenuScroll, 0.0f, maxScroll);
+
+        // A soft drop shadow, then a SOLID fill (the pill's own base lifted a few
+        // percent). The raised card wash this used to paint was see-through, and a
+        // menu floating over a live transcript has to be readable, not tinted.
         if (ID2D1SolidColorBrush* shadow = AcquireBrush(
-                WithAlpha(D2D1::ColorF(0.0f, 0.0f, 0.0f), 0.28f * settingsOpacity_))) {
+                WithAlpha(D2D1::ColorF(0.0f, 0.0f, 0.0f), 0.30f * settingsOpacity_))) {
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(panel.left, panel.top + 3.0f,
                                               panel.right, panel.bottom + 3.0f),
                                   10.0f, 10.0f),
                 shadow);
         }
-        DrawCard(panel, 10.0f, true);
+        D2D1_COLOR_F panelFill = MixColor(material_.base, material_.textPrimary, 0.06f);
+        panelFill.a = settingsOpacity_;
+        if (ID2D1SolidColorBrush* body = AcquireBrush(panelFill)) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(panel, 10.0f, 10.0f), body);
+        }
 
-        for (size_t i = 0; i < shown.size(); ++i) {
-            const int col = static_cast<int>(i) / perCol;
-            const int row = static_cast<int>(i) % perCol;
-            const float x = panelLeft + pad + col * (colW + gapX);
-            const float y = panelTop + pad + row * (rowH + gapY);
-            const D2D1_RECT_F cell = D2D1::RectF(x, y, x + colW, y + rowH);
-            if (cell.bottom > panelBottom - pad + 0.5f) continue;
-            if (static_cast<int>(i) == g_chatMenuHover) {
+        const float listLeft = panel.left + pad;
+        const float listRight = panel.right - pad - (maxScroll > 0.5f ? scrollW + 2.0f : 0.0f);
+        target_->PushAxisAlignedClip(
+            D2D1::RectF(listLeft - 1.0f, panel.top + pad, panel.right - 2.0f,
+                        panel.top + pad + viewH),
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        for (int i = 0; i < total; ++i) {
+            const bool isFooter = hasFooter && i == total - 1;
+            const Row& row = isFooter ? footer : entries[static_cast<size_t>(i)];
+            const float y = panel.top + pad + i * (rowH + gapY) - g_chatMenuScroll;
+            const D2D1_RECT_F cell =
+                D2D1::RectF(listLeft, y, listRight, y + rowH);
+            if (i == g_chatMenuHover) {
                 if (ID2D1SolidColorBrush* hover = AcquireBrush(
-                        WithAlpha(material_.textTertiary, 0.18f * settingsOpacity_))) {
+                        WithAlpha(material_.textTertiary, 0.20f * settingsOpacity_))) {
                     target_->FillRoundedRectangle(
-                        D2D1::RoundedRect(cell, 6.0f, 6.0f), hover);
+                        D2D1::RoundedRect(cell, 7.0f, 7.0f), hover);
                 }
             }
             float textLeft = cell.left + 10.0f;
-            if (shown[i].selected) {
+            if (!isFooter && row.selected) {
                 if (ID2D1SolidColorBrush* dot = AcquireBrush(
                         WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
                     target_->FillEllipse(
@@ -20423,17 +20638,40 @@ class Renderer {
             }
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const std::wstring label =
+                FitText(row.label, tf, std::max(20.0f, cell.right - 8.0f - textLeft));
+            const bool accent = !isFooter && row.selected;
             target_->DrawTextW(
-                shown[i].label.c_str(), static_cast<UINT32>(shown[i].label.size()), tf,
-                D2D1::RectF(textLeft, cell.top, cell.right - 6.0f, cell.bottom),
-                AcquireBrush(WithAlpha(shown[i].selected ? currentAccent_
-                                                         : material_.textPrimary,
-                                       (shown[i].selected ? 0.95f : 0.82f) *
+                label.c_str(), static_cast<UINT32>(label.size()), tf,
+                D2D1::RectF(textLeft, cell.top, cell.right - 8.0f, cell.bottom),
+                AcquireBrush(WithAlpha(accent ? currentAccent_
+                                              : (isFooter ? material_.textSecondary
+                                                          : material_.textPrimary),
+                                       (accent ? 0.95f : (isFooter ? 0.80f : 0.92f)) *
                                            settingsOpacity_)),
                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             g_chatMenuItems.push_back(ChatHitRect(cell, card));
-            g_chatMenuActions.push_back(shown[i].action);
+            g_chatMenuActions.push_back(row.action);
+        }
+        target_->PopAxisAlignedClip();
+
+        // Scroll indicator: a thin thumb with no track, so a long list reads as
+        // scrollable without adding chrome to the panel.
+        if (maxScroll > 0.5f) {
+            const float trackTop = panel.top + pad;
+            const float thumbH = std::max(20.0f, viewH * (viewH / contentH));
+            const float t = g_chatMenuScroll / maxScroll;
+            const float thumbTop = trackTop + t * (viewH - thumbH);
+            if (ID2D1SolidColorBrush* thumb = AcquireBrush(
+                    WithAlpha(material_.textSecondary, 0.34f * settingsOpacity_))) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(panel.right - scrollW - 2.0f, thumbTop,
+                                    panel.right - 2.0f, thumbTop + thumbH),
+                        scrollW * 0.5f, scrollW * 0.5f),
+                    thumb);
+            }
         }
     }
 
@@ -20911,8 +21149,12 @@ class Renderer {
     // to mis-hit. Rows are published as they are painted.
     void DrawChatHistoryView(D2D1_RECT_F rect, const ChatLayout::Frame& f, float padX) {
         g_chatHistoryRowCount = 0;
-        for (int i = 0; i < 6; ++i) g_chatHistoryRows[i] = D2D1_RECT_F{};
+        for (int i = 0; i < kChatHistoryVisible; ++i) {
+            g_chatHistoryRows[i] = D2D1_RECT_F{};
+            g_chatHistoryRowSession[i] = -1;
+        }
         g_chatHistoryBackRect = D2D1_RECT_F{};
+        g_chatHistoryPanel = D2D1_RECT_F{};
 
         const float L = rect.left, T = rect.top;
         const float headerCy = T + f.headerTop + f.headerH * 0.5f;
@@ -20951,10 +21193,10 @@ class Renderer {
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
-        // Rows own everything under the header, so the list uses the space the
-        // composer had instead of being squeezed into the transcript band.
-        const D2D1_RECT_F panel = D2D1::RectF(L + padX, T + f.headerTop + f.headerH + 10.0f,
-                                              rect.right - padX, rect.bottom - padX * 0.5f);
+        // The list owns everything under the header, composer band included.
+        const D2D1_RECT_F panel = D2D1::RectF(L + padX, T + f.headerTop + f.headerH + 8.0f,
+                                              rect.right - padX, rect.bottom - 12.0f);
+        g_chatHistoryPanel = ChatHitRect(panel, rect);
         if (panel.bottom - panel.top < 24.0f) return;
 
         if (g_chatHistory.empty()) {
@@ -20973,40 +21215,60 @@ class Renderer {
             return;
         }
 
-        // Taller rows than the old overlay: the composer is gone in this view, so
-        // each conversation gets a comfortable, thumb-sized band.
-        const float rowGap = 6.0f;
-        const int total = static_cast<int>(g_chatHistory.size());
-        const float rowH = std::min(54.0f, (panel.bottom - panel.top - 8.0f -
-                                            rowGap * 5.0f) / 6.0f);
-        for (int i = 0; i < total && i < 6; ++i) {
-            const float top = panel.top + 8.0f + i * (rowH + rowGap);
-            if (top + rowH > panel.bottom - 4.0f) break;
+        const int total =
+            std::min(static_cast<int>(g_chatHistory.size()), kChatHistoryVisible);
+        const float rowH = 46.0f, gapY = 6.0f, scrollW = 4.0f;
+        const float contentH = total * rowH + (total - 1) * gapY;
+        const float viewH = panel.bottom - panel.top;
+        const float maxScroll = std::max(0.0f, contentH - viewH);
+        g_chatHistoryScroll = Clamp(g_chatHistoryScroll, 0.0f, maxScroll);
+        const float listRight = panel.right - (maxScroll > 0.5f ? scrollW + 8.0f : 0.0f);
+
+        target_->PushAxisAlignedClip(panel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (int i = 0; i < total; ++i) {
+            const float top = panel.top + i * (rowH + gapY) - g_chatHistoryScroll;
+            if (top + rowH < panel.top - 0.5f || top > panel.bottom + 0.5f) continue;
+            const int sessionIdx = static_cast<int>(g_chatHistory.size()) - 1 - i;
+            if (sessionIdx < 0) continue;
             const D2D1_RECT_F row =
-                D2D1::RectF(panel.left, top, panel.right, top + rowH);
-            // The island's own row card (same raise the clipboard cards and the
-            // composer use), so the list reads as part of this tab instead of a
-            // panel painted on top of it.
-            DrawCard(row, 12.0f, false);
-            const ChatSession& session = g_chatHistory[static_cast<size_t>(total - 1 - i)];
-            // "messages" used to count only the questions, so a three-question
-            // conversation offered "3 messages" while showing six bubbles.
+                D2D1::RectF(panel.left, top, listRight, top + rowH);
+            const bool hovered = (g_chatHistoryHover == i);
+            // The island's own row card; hovering raises it one step, the same way
+            // the clipboard cards react, so the list feels alive under the pointer.
+            DrawCard(row, 12.0f, hovered);
+
+            const ChatSession& session = g_chatHistory[static_cast<size_t>(sessionIdx)];
             int messages = 0;
             for (const ChatTurn& t : session.turns) {
                 if (!t.text.empty()) ++messages;
             }
+            // The newest conversation carries an accent dot, so "the one I was just
+            // in" is findable without reading timestamps.
+            float textLeft = row.left + 14.0f;
+            if (i == 0) {
+                if (ID2D1SolidColorBrush* dot = AcquireBrush(
+                        WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                    target_->FillEllipse(
+                        D2D1::Ellipse(D2D1::Point2F(row.left + 10.0f, row.top + rowH * 0.5f),
+                                      2.6f, 2.6f),
+                        dot);
+                }
+                textLeft = row.left + 21.0f;
+            }
             if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
                 tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 const std::wstring title =
-                    FitText(session.title, tf, row.right - row.left - 16.0f);
-                const float titleTop = row.top + rowH * 0.5f - 17.0f;
+                    FitText(session.title, tf, row.right - 12.0f - textLeft);
                 target_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), tf,
-                                   D2D1::RectF(row.left + 12.0f, titleTop,
-                                               row.right - 12.0f, titleTop + 16.0f),
+                                   D2D1::RectF(textLeft, row.top + 4.0f,
+                                               row.right - 12.0f, row.top + rowH * 0.5f + 2.0f),
                                    AcquireBrush(WithAlpha(material_.textPrimary,
-                                                          0.92f * settingsOpacity_)),
+                                                          (hovered ? 1.0f : 0.93f) *
+                                                              settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 wchar_t meta[96] = {};
                 const int age = session.savedAt > 0.0
                                     ? static_cast<int>((WallSeconds() - session.savedAt) / 60.0)
@@ -21017,19 +21279,39 @@ class Renderer {
                     } else if (age < 60 * 24) {
                         swprintf_s(meta, Loc(L"%d messages  \u00b7  %dh ago"), messages, age / 60);
                     } else {
-                        swprintf_s(meta, Loc(L"%d messages  \u00b7  %dd ago"), messages, age / (60 * 24));
+                        swprintf_s(meta, Loc(L"%d messages  \u00b7  %dd ago"), messages,
+                                   age / (60 * 24));
                     }
                 } else {
                     swprintf_s(meta, Loc(L"%d messages"), messages);
                 }
                 target_->DrawTextW(meta, static_cast<UINT32>(wcslen(meta)), tf,
-                                   D2D1::RectF(row.left + 12.0f, titleTop + 17.0f,
-                                               row.right - 12.0f, titleTop + 33.0f),
+                                   D2D1::RectF(textLeft, row.top + rowH * 0.5f - 1.0f,
+                                               row.right - 12.0f, row.bottom - 4.0f),
                                    AcquireBrush(WithAlpha(material_.textSecondary,
-                                                          0.95f * settingsOpacity_)),
+                                                          0.92f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
-            g_chatHistoryRows[g_chatHistoryRowCount++] = ChatHitRect(row, g_chatCardRect);
+            g_chatHistoryRows[g_chatHistoryRowCount] = ChatHitRect(row, g_chatCardRect);
+            g_chatHistoryRowSession[g_chatHistoryRowCount] = sessionIdx;
+            ++g_chatHistoryRowCount;
+        }
+        target_->PopAxisAlignedClip();
+
+        if (maxScroll > 0.5f) {
+            const float thumbH = std::max(20.0f, viewH * (viewH / contentH));
+            const float t = g_chatHistoryScroll / maxScroll;
+            const float thumbTop = panel.top + t * (viewH - thumbH);
+            if (ID2D1SolidColorBrush* thumb = AcquireBrush(
+                    WithAlpha(material_.textSecondary, 0.34f * settingsOpacity_))) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(panel.right - scrollW, thumbTop, panel.right,
+                                    thumbTop + thumbH),
+                        scrollW * 0.5f, scrollW * 0.5f),
+                    thumb);
+            }
         }
     }
 
@@ -21947,7 +22229,11 @@ class Renderer {
 
         // Collapsed UI
         if (collapsedAlpha > 0.01f && mask && layer) {
-            g_idleTab = MediaTabIndex(settings);
+            // The collapsed pill paints media, but it does not own the tab
+            // selection. Forcing the media tab here on every collapsed frame is
+            // exactly what made "reopen on my last tab" impossible: it reset the
+            // selection (and the id that gets persisted) the moment the island
+            // shrank, so the stored value was always the media tab.
             ResetTabTransition();
             target_->PushLayer(D2D1::LayerParameters(rect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), collapsedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);;
 
@@ -24518,7 +24804,7 @@ class Renderer {
 
     void DrawAlbumArt(const MediaSnapshot& media, D2D1_RECT_F rect, double now,
                       float radius = Ios::kRadiusControl, bool drawBadge = true) {
-        ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, false);
+        ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, false, 0.0f);
         ID2D1Layer* layer = AcquireLayer();
         const bool roundedClip = mask && layer;
         if (roundedClip) {
@@ -26115,6 +26401,8 @@ class Renderer {
     D2D1_COLOR_F artAvgColor_ = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
     bool adaptiveTextActive_ = false;
     bool artBackdropShown_ = false;
+    D2D1_RECT_F artBackdropDst_ = D2D1::RectF(0, 0, 0, 0);
+    float artBackdropAlpha_ = 0.0f;
     ComPtr<ID2D1Bitmap> notificationIconBitmap_;
     ComPtr<ID2D1Bitmap> mediaSourceIconBitmap_;
     ComPtr<ID2D1Bitmap> clipboardIconBitmap_;
@@ -26198,6 +26486,8 @@ class Renderer {
     float  lyricsFxMix_ = 1.0f;      // 0 while resizing, eases to 1 after; scales lyric effects
     double lyricsFxLast_ = -1.0;
     float settingsOpacity_ = 0.96f;
+    // Notch flare width for this frame (0 = the original square top corners).
+    float notchFlare_ = 0.0f;
     D2D1_COLOR_F pillBgColor_ = Ios::Color(0x000000);
     // Design tokens for the current frame, rebuilt by EnsureBrushes.
     MaterialTokens material_{};
@@ -27346,8 +27636,14 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             }
                             const bool mini = ChatMiniMode();
                             if (!mini && g_chatMenu != 0) {
+                                const bool inPanel =
+                                    g_chatMenuPanel.right > g_chatMenuPanel.left &&
+                                    cpt.x >= g_chatMenuPanel.left &&
+                                    cpt.x <= g_chatMenuPanel.right &&
+                                    cpt.y >= g_chatMenuPanel.top &&
+                                    cpt.y <= g_chatMenuPanel.bottom;
                                 int hit = -1;
-                                for (size_t i = 0; i < g_chatMenuItems.size(); ++i) {
+                                for (size_t i = 0; inPanel && i < g_chatMenuItems.size(); ++i) {
                                     if (over(g_chatMenuItems[i], cpt.x, cpt.y, 1.0f)) {
                                         hit = static_cast<int>(i);
                                         break;
@@ -27371,11 +27667,20 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                 return TRUE;
                             }
                             if (!mini && g_chatHistoryOpen) {
-                                for (int i = 0; i < g_chatHistoryRowCount && i < 6; ++i) {
+                                int hover = -1;
+                                for (int i = 0; i < g_chatHistoryRowCount; ++i) {
                                     if (over(g_chatHistoryRows[i], cpt.x, cpt.y, 2.0f)) {
-                                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                                        return TRUE;
+                                        hover = i;
+                                        break;
                                     }
+                                }
+                                if (hover != g_chatHistoryHover) {
+                                    g_chatHistoryHover = hover;
+                                    g_layoutDirty = true;
+                                }
+                                if (hover >= 0) {
+                                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                                    return TRUE;
                                 }
                             }
                             if (!mini && !g_chatHistoryOpen) {
@@ -28534,6 +28839,14 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         bool needsRender = false;
 
+        // Flush the remembered tab once the selection has settled, so a fast wheel
+        // run costs one settings write instead of one per notch.
+        if (g_tabPersistPending && now - g_tabPersistAt > 0.5) {
+            g_tabPersistPending = false;
+            const int tabId = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
+            if (tabId >= 0) Wh_SetIntValue(L"LastTabId", tabId);
+        }
+
         // A hotkey press only leaves a request behind; the switch happens here, on
         // the frame that sizes the pill. Opening the chat from the message handler
         // meant the first frame measured the collapsed clock strip and the card then
@@ -29437,6 +29750,15 @@ void StopThreads() {
 
 BOOL WhTool_ModInit() {
     LoadSettings();
+    // Reopen on the tab that was selected when the island last closed.
+    {
+        const int lastTab = Wh_GetIntValue(L"LastTabId", -1);
+        if (lastTab >= 0) {
+            const Settings settings = GetSettingsCopy();
+            const int idx = TabIndexOfId(settings, lastTab);
+            if (idx >= 0) g_idleTab = idx;
+        }
+    }
     EnsureCalSelInit();
     LoadTodos();
     LoadClipHistory();

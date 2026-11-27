@@ -21,6 +21,12 @@ assistant or dock code.**
    `g_dockHitTimer` (§5).
 5. Never invent visuals — the island has exactly three primitives (§7).
 6. Finish by updating §8.2 line numbers, §12 status and §14 changelog.
+7. Appearance extras added last: `Appearance.NotchFlare` (curved shoulders, macOS Notch
+   shape only -- the flare is an explicit per-call argument, never a global, or every layer
+   that is not the surface gets its body inset) and the dock pill now re-draws the card's
+   album-art backdrop from `artBackdropDst_` / `artBackdropAlpha_`. The selected tab is
+   remembered through `Wh_SetIntValue(L"LastTabId")` written inside `RememberCurrentTab()`;
+   nothing may overwrite `g_idleTab` on a collapsed frame.
 
 ---
 
@@ -77,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **29,645 lines, 1,409,802 bytes,
+Snapshot at the last update: `DynamicIsland (1).cpp` = **29,850 lines, 1,420,154 bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 ---
@@ -342,15 +348,17 @@ Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
 | `ChatSubmit` / `ChatStopStreaming` | 12888 / 12926 | push turns + start / settle tail |
 | `HandleChatKeyDown` / `HandleChatChar` | 12945 / 13069 | typing, Enter, Esc (stops a stream first), Tab |
 | `ChatFieldRect` / `ChatChipSize` / `ChatSendRect` | 13081 / 13095 / 13107 | composer + circular send button geometry |
-| `HandleChatClick` / `HandleChatWheel` | 13147 / 13253 | every chat control; wheel scroll |
+| `HandleChatClick` / `HandleChatWheel` | 13261 / 13444 | every chat control; wheel routes to the open dropdown, then the history page, then the transcript |
 | `ChatPump` | 13733 | hotkey retry, job build, stream drain, actions, toast |
 | `ChatWorkerLoop` | 13529 | POST + SSE, one retry on the configured model |
 | `ChatActionBrief` / `ChatStateDigest` | 13649 / 13676 | system-prompt tail (see §9) |
 | `ChatExtractActions` / `ChatRunAction` | 13642 / 13644 | marker strip / action execution |
 | `EnsureChatBubbles` | 19672 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
 | `DrawChatTranscript` | 20040 | bubbles, grouping, springs, typing matrix, scroll |
-| `DrawAiDashboardMini` / `DrawAiDashboard` | 20344 / 20548 | compact card / full tab |
-| `DrawChatHistoryList` | 20309 | history overlay (layered over the transcript) |
+| `DrawAiDashboardMini` / `DrawAiDashboard` | 20908 / 21156 | compact card / full tab |
+| `DrawChatChip` | 20270 | solid model / thinking chip; accent outline while its dropdown is open |
+| `DrawChatMenu` | 20325 | solid single-column dropdown over the chip, wheel + arrow scrolling, thumb |
+| `DrawChatHistoryView` | 20987 | history page (not an overlay): last 15 chats, scrollable, hover rows |
 
 ### 8.3 Request pipeline
 
@@ -562,7 +570,14 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 
 | Area | State | Notes |
 |---|---|---|
-| Model / thinking pickers (small solid chips under the composer) | unverified | 20 px `DrawChatChip` pills, 11 px labels, **dropdown menus kept** (`DrawChatMenu` 20269 hangs off each chip) |
+| Model / thinking pickers (small solid chips under the composer) | unverified | 20 px `DrawChatChip` pills, 11 px labels, **dropdown menus kept** (`DrawChatMenu` 20325 hangs off each chip) |
+| Dropdown panels | unverified | **solid** fill (base + 6% lift), single column, wheel + arrow scrolling, thin thumb, solid shadow; off-panel clicks/wheel close |
+| History page | unverified | last **15** chats (`kChatHistoryMax` 15), scrollable list, hovered row raises, accent dot on the newest, session index published per row |
+| Selected tab is remembered | unverified | `RememberCurrentTab()` (2493) writes `LastTabId` **immediately** (0.3 s coalesce for wheel runs) plus the 0.5 s render-loop flush, `WhTool_ModInit` restores it; the collapsed draw block no longer forces `g_idleTab = MediaTabIndex()` every frame |
+| Dock pill colour | unverified | (19653) composites in the card's own order -- tint scrim first, then `pillBgColor_` over it -- then `dockAlpha` |
+| Notch flare (curved shoulders) | unverified | `Appearance.NotchFlare`, notch shape only: surface drawn `notchFlare_` wider, `CreateNotchGeometry(rect, radius, flare)` scoops the extra width into both top corners |
+| Dock album-art backdrop | unverified | `DrawDock` re-draws the card's cover bitmap (`artBackdropDst_`/`artBackdropAlpha_`) masked to the stadium, before the hairline |
+| Clipboard colour cards | unverified | the card already fills with the copied colour; `0xRRGGBB` / `0xAARRGGBB` (3010) added to the parser |
 | Hotkey open path (compact card) | unverified | tab-drift self-heal while mini is up + a leftover lookup panel is closed before the request is applied |
 | Island hover zoom | removed | user request: the pill no longer scales 1.025x on hover/pin; widget hover states kept |
 | Ask tab (tab 6) + compact card, one conversation | done | two surfaces, one stream, one scroll offset |
@@ -633,6 +648,106 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Flare fix: dark bands down both sides (compile 0/0, pending PASS)
+- **Symptom the user saw:** with the flare on, the tinted album wash sat ~14 px inside the
+  card and the card's own dark colour showed as vertical bands down the left and right.
+  Cause: `notchFlare_` was applied to *every* shape built that frame, and the flare builder
+  insets the body by the flare width. Only the surface stack passes a rect that was widened
+  for it, so everything else (the accent wash over the tabs, the battery ring, tab masks)
+  got a body 14 px narrower than its own rect.
+- **Fix:** the flare is now an explicit per-call argument, not a global. `GetShapeGeometry`,
+  `FillIslandShape` and `DrawIslandShape` take `float flare = 0.0f`; only `DrawPillSurface`
+  (tint, fill, depth, bloom, contour), `DrawSoftShadow` and the art-backdrop mask pass
+  `notchFlare_`. Every other caller is back to the exact pre-flare shape. When the option is
+  off, nothing changes anywhere.
+
+### Dock gets the album-art backdrop (compile 0/0, pending PASS)
+- **The dock pill now carries the cover backdrop too.** It is a separate stadium outside the
+  card's rect, so it never received `DrawArtBackdrop` and stayed a flat grey strip next to an
+  art-tinted card. `DrawArtBackdrop` publishes `artBackdropDst_` / `artBackdropAlpha_`, and
+  `DrawDock` re-draws the same bitmap into that same destination rect, masked to the stadium
+  and faded by `dockAlpha`, *before* the hairline. Same picture, same place, so the pill reads
+  as a slice of the card instead of a second surface. Off (or on any non-media tab) nothing is
+  drawn and the dock is the flat tint+bg colour.
+
+### Notch flare: curved shoulders on the notch shape (compile 0/0, pending PASS)
+- **New option `Appearance.NotchFlare`** (settings UI: "Notch flare (curved shoulders)"). Only
+  does anything with the macOS Notch shape; `LoadSettings` gates it on `notchStyle`, so a
+  bottom-anchored island or any other shape ignores it. Nothing changes with it off -- the
+  old square-corner path is byte-for-byte the old path.
+- **Shape:** `CreateNotchGeometry(rect, radius, flare)` (17022) now takes a flare width. With
+  flare > 0 the two top corners are scooped instead of square: the side wall drops in by
+  `flare` and a quarter arc (COUNTER_CLOCKWISE, the arc centre sits *outside* the shape)
+  bends out to the top edge, so the island melts into the screen edge with a shoulder. Bottom
+  corners and the body stay exactly where they were.
+- **Why the surface rect is inflated instead of the path overflowing it:** the whole path must
+  stay inside the rect it is built for, otherwise every `PushLayer(contentBounds = rect)` and
+  mask using `GetShapeGeometry` clips the curves off (the collapsed strip is drawn inside one
+  of those layers). So `DrawPill` draws the surface on `cardRect` widened by `notchFlare_` on
+  each side and the builder insets the body back to `cardRect`; content keeps using `rect` and
+  never moves. `notchFlare_` is set once per frame in `EnsureBrushes`
+  (`Clamp(14 * sizeScale, 6, kRenderPadX * 0.55)`, so it can never reach the window edge) and
+  is part of `ShapeKey`, so the geometry cache cannot hand back a squared shape.
+- Known limit: `DrawIslandShape` calls that pass the *un-inflated* content rect (the BatteryLow
+  red ring) get the body inset by the flare width. Cosmetic only, BatteryLow alert only.
+
+### Remembered tab, dock matches the island fill, 0x colour codes (compile 0/0, pending PASS)
+- **The selected tab is now remembered -- for real this time.** Two things ate it. (1) The
+  collapsed draw block re-assigned `g_idleTab = MediaTabIndex(settings)` on *every* frame
+  the card was collapsed, so by the time the island was reopened (or the id flushed) the
+  selection was always the media tab. That line is gone: the collapsed pill still paints
+  media, but it no longer owns the selection. (2) `RememberCurrentTab()` (2493) only set a
+  pending flag for the render loop to flush 0.5 s later, and the loop parks with no frames
+  at all (auto-hide / fullscreen), so the write often never happened. It now calls
+  `Wh_SetIntValue(L"LastTabId", tabId)` immediately, coalescing anything inside 0.3 s
+  (fast wheel runs) onto the deferred flush. `WhTool_ModInit` maps the stored **tab id**
+  back through `TabIndexOfId`, so it survives restarts and tab-list changes; a stored id
+  whose module is now off is simply ignored.
+- **The dock pill uses the island's own colour.** Two bugs, one symptom. It painted
+  `material_.base` at first, then the round-B fix composited the tint scrim *over* an
+  opaque `pillBgColor_` -- the opposite of the card, which lays the scrim down first and
+  the background over it. With an opaque background the scrim therefore darkened the dock
+  the card never sees, which is exactly the "dock doesn't match" shade. `DrawDock`
+  (19653) now composites in the card's own order (background over scrim, alphas
+  included, tint not multiplied by the opacity slider because the card doesn't do that
+  either) and applies `dockAlpha` last. Known limit: with *Album art backdrop* on, the card
+  is tinted by the cover art and the dock cannot sample it, so it stays at the base
+  colour.
+- **Clipboard colour cards already filled with the copied colour** (`colorCard` -> a
+  full-card `FillRoundedRectangle`); the parser now also accepts `0xRRGGBB` and
+  `0xAARRGGBB` (alpha FIRST, unlike CSS) next to `#RGB`, `#RRGGBB`, `#RRGGBBAA`,
+  `rgb()/rgba()` and bare `255, 255, 255` triples. Bare hex without a prefix stays text
+  on purpose -- "abcdef" is a word far more often than a colour.
+
+### AI tab UX: solid scrollable dropdowns, 15-chat scrollable history, hover feedback (compile 0/0, pending PASS)
+- **Dropdowns are solid and scrollable** (`DrawChatMenu` 20325). The panel used to be a
+  translucent raised wash with two columns and a "More" page cell; a menu over a live
+  transcript has to be readable, so it is now filled with `MixColor(base, textPrimary,
+  0.06)` at `settingsOpacity_` (plus the existing soft shadow) and it scrolls. One
+  column, 26 px rows, wheel (`g_chatMenuScroll`, 34 px/notch) and Up/Down both work,
+  a 4 px thumb shows position when the list is taller than the panel, and the open
+  chip keeps an accent outline so the panel has a visible owner.
+- **Rows publish in order, visibility is gated.** Every row rect is published (so the
+  keyboard can walk a catalog longer than the panel), but clicks, hover and the hand
+  cursor now require the pointer to be inside `g_chatMenuPanel`; an outside click or
+  notch closes the menu, exactly like a popover. Previously a click anywhere on the
+  card dismissed it and off-screen rows could not exist at all.
+- **History: last 15, scrollable, better rows** (`DrawChatHistoryView` 20987).
+  `kChatHistoryMax` 20 -> **15** and the page shows up to `kChatHistoryVisible` 15
+  rows in a clipped scroll region with its own thumb (`g_chatHistoryScroll`). Rows are
+  46 px cards: title on top, "6 messages · 12m ago" under it, the newest one carrying
+  an accent dot. Hovering a row raises its card (`DrawCard(row, 12, hovered)`) and
+  turns the cursor into a hand.
+- **Row -> session binding fixed.** The hit test used to derive the session from the
+  row number (`size - 1 - i`), which silently breaks the moment rows are clipped for
+  scrolling. Each published row now stores `g_chatHistoryRowSession[i]`.
+- Wheel routing order is dropdown -> history page -> transcript, and the two upper
+  surfaces are modal: a notch that is not over their panel cannot scroll the chat
+  underneath a page that is covering it.
+- Design notes applied: a popover stays anchored to its trigger and closes on outside
+  input; hover must give instant feedback (row raise, hand cursor); a scrolling region
+  needs a visible position indicator; surfaces that carry text must be opaque.
 
 ### AI tab: small solid picker chips, hotkey open path hardened, hover zoom removed (compile 0/0, pending PASS)
 - Re-applied on top of the restored build that added the chip dropdowns
