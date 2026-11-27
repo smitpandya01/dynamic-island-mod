@@ -83,8 +83,17 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **29,850 lines, 1,420,154 bytes,
+Snapshot at the last update: `DynamicIsland (1).cpp` = **30,661 lines, 1,463,593 bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
+
+**REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
+pass…") were made from a stale pre-timer base, which silently dropped the typeable
+MM:SS hero, the "Start keeps the tab" latch (`g_timerTabOwnsSurface`) and the
+`extraSeconds` plumbing while the doc kept describing them. The set was restored
+forward onto the current tree (the newer `timerInk_` / `timerActionMorph_` styling
+was kept) — see the top §14 entry. Lesson: before a snapshot-style commit, `grep`
+the previous commit's signature symbols to confirm the base actually contains
+everything the doc claims.
 
 ---
 
@@ -160,15 +169,19 @@ Thread contract: the worker never touches UI state. It writes `g_chatStreamText`
 is `g_chatJob` + `g_chatJobPending` under `g_chatJobMutex` + `g_chatJobCv`. Staleness is
 decided **only** by `g_chatStreamId != job.id`.
 
-Render-loop order that matters (≈27,550–28,450):
+Render-loop order that matters (grep the anchors; the restore pass of 2026-11-27
+shifted everything below the timer block by ~+150 lines):
 
 ```
-apply g_chatOpenRequest (1 = compact, 2 = tab)   line 27784
-→ isHidden / isHoverExpanded
+ChatPump()                                       ≈29090 (drains streams, starts requests)
+→ lyrics-availability hysteresis (trap 18)
+→ apply g_chatOpenRequest (1 = compact, 2 = tab)
+→ hoverHeld / isHidden / isHoverExpanded
+→ auto-collapse check
+→ Timer → Idle promotion (pinned || isHoverExpanded)
 → sizing (primary.width / primary.height from ExpandedTabContentSize)
-→ auto-collapse check                            line 27877
-→ ChatPump()                                     line 27538
-→ renderer.Render(...)                           line 28428
+→ spring targets
+→ renderer.Render(...)
 → parking decision
 ```
 
@@ -277,6 +290,12 @@ parked (SW_HIDE)= springs settled && (hidden || fullscreen) && !chatOpen
 
 - `g_chatOpen` (1764) is the chat's **own latch**. Open-ness must not ride on
   `g_clickExpanded`/`g_pinnedExpanded`: settings reloads, toasts and mouse-out clear those.
+- **Focus loss collapses the surface at once** (`WM_KILLFOCUS` → `ChatCloseSurface`,
+  guarded by focus-held ≥1.2 s + surface age ≥1.5 s): an outside click — including mid-
+  stream — drops the card/tab to the pill. The auto-collapse quiet window only handles
+  the no-click case and never fires while streaming, which is why the explicit close
+  exists. States that never held focus keep the hover-out path; a focus-less pinned tab
+  is a deliberate pin and stays.
 - Every close path goes through `ChatCloseSurface()` (12261); every interaction refresh
   goes through `ChatTouch()` (12262).
 - `g_chatOpenRequest` (1768) is the hotkey's only effect; the render loop applies it
@@ -333,32 +352,38 @@ Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
 
 | Function | Line | Job |
 |---|---|---|
-| `ChatOpenQuickPanel` | 12264 | hotkey entry: toggle / open compact card |
-| `StartQuickLookup` | 12299 | hotkey handler — chat branch runs *before* the manual-hide gate |
-| `ChatTabIsOpen` | 12096 | compact card: latch wins (tab drift tolerated); full tab: selection must be Ask, else latch OR island flags |
-| `ChatMiniMode` / `ChatEnterMini` | 12556 / 12565 | compact surface flag / switch surface |
-| `ChatCloseSurface` / `ChatTouch` | 12261 / 12262 | single close path / "user is here" refresh |
-| `ChatMarkTurnsDirty` | 12591 | bump `rev` so bubble layouts rebuild |
-| `SaveChatHistoryToDisk` / `LoadChatHistoryFromDisk` | 12605 / 12626 | `panels\chats.txt` (`DIWCHAT 1`) |
-| `SaveChatLiveToDisk` / `LoadChatLiveFromDisk` | 12573 / 12697 | `panels\chat-live.txt` (`DIWLIVE 1`, incl. draft) |
-| `ChatEndpointIsLocal` | 12759 | Local/Cloud badge on the model pill |
-| `ChatCycleThinking` | 12785 | Off → Fast → Think → Deep |
-| `ChatStartNewSession` | 12803 | stop stream, archive nothing, reset turns |
-| `ChatInsertText` / `ChatTrimHistory` | 12850 / 12873 | paste (newlines folded) / whole-pair trim |
-| `ChatSubmit` / `ChatStopStreaming` | 12888 / 12926 | push turns + start / settle tail |
-| `HandleChatKeyDown` / `HandleChatChar` | 12945 / 13069 | typing, Enter, Esc (stops a stream first), Tab |
-| `ChatFieldRect` / `ChatChipSize` / `ChatSendRect` | 13081 / 13095 / 13107 | composer + circular send button geometry |
-| `HandleChatClick` / `HandleChatWheel` | 13261 / 13444 | every chat control; wheel routes to the open dropdown, then the history page, then the transcript |
-| `ChatPump` | 13733 | hotkey retry, job build, stream drain, actions, toast |
-| `ChatWorkerLoop` | 13529 | POST + SSE, one retry on the configured model |
-| `ChatActionBrief` / `ChatStateDigest` | 13649 / 13676 | system-prompt tail (see §9) |
-| `ChatExtractActions` / `ChatRunAction` | 13642 / 13644 | marker strip / action execution |
-| `EnsureChatBubbles` | 19672 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
-| `DrawChatTranscript` | 20040 | bubbles, grouping, springs, typing matrix, scroll |
-| `DrawAiDashboardMini` / `DrawAiDashboard` | 20908 / 21156 | compact card / full tab |
-| `DrawChatChip` | 20270 | solid model / thinking chip; accent outline while its dropdown is open |
-| `DrawChatMenu` | 20325 | solid single-column dropdown over the chip, wheel + arrow scrolling, thumb |
-| `DrawChatHistoryView` | 20987 | history page (not an overlay): last 15 chats, scrollable, hover rows |
+| `ChatOpenQuickPanel` | 12037 | hotkey entry: toggle / open compact card |
+| `StartQuickLookup` | 12060 | hotkey handler — chat branch runs *before* the manual-hide gate |
+| `ChatTabIsOpen` | 12303 | compact card: latch wins (tab drift tolerated); full tab: selection must be Ask, else latch OR island flags |
+| `ChatMiniMode` / `ChatEnterMini` | 12324 / 12336 | compact surface flag / switch surface |
+| `ChatCloseSurface` / `ChatTouch` | 12347 / 12360 | single close path / "user is here" refresh |
+| `ChatMarkTurnsDirty` | 12365 | bump `rev` so bubble layouts rebuild |
+| `SaveChatHistoryToDisk` / `LoadChatHistoryFromDisk` | 12379 / 12400 | `panels\chats.txt` (`DIWCHAT 1`); the loader keeps the NEWEST `kChatHistoryMax` |
+| `SaveChatLiveToDisk` / `LoadChatLiveFromDisk` | 12460 / 12480 | `panels\chat-live.txt` (`DIWLIVE 1`, incl. draft); the loader trims whole pairs |
+| `ChatEndpointIsLocal` | 12982 | Local/Cloud badge on the model pill |
+| ~~`ChatCycleThinking`~~ | removed | thinking levels come from the model catalog now (`ChatThinkingSteps` / `ChatMenuSelect`) |
+| `ChatStartNewSession` | 13019 | stop stream, archive nothing, reset turns |
+| `ChatInsertText` / `ChatTrimHistory` | 13067 / 13090 | paste (newlines folded) / whole-pair trim |
+| `ChatSubmit` / `ChatStopStreaming` | 13105 / 13143 | push turns + start / settle tail |
+| `HandleChatKeyDown` / `HandleChatChar` | 13162 / 13310 | typing, Enter, Esc (stops a stream first), Tab |
+| `ChatFieldRect` / `ChatChipSize` / `ChatSendRect` | 13322 / 13336 / 13348 | composer + circular send button geometry |
+| `HandleChatClick` / `HandleChatWheel` | 13394 / 13634 | every chat control; wheel routes to the open dropdown, then the history page, then the transcript |
+| `ChatPump` | 14159 | hotkey retry, job build, stream drain, actions, toast |
+| `ChatWorkerLoop` | 13955 | POST + SSE, one retry on the configured model |
+| `ChatActionBrief` / `ChatStateDigest` | 14075 / 14102 | system-prompt tail (see §9) |
+| `ChatExtractActions` / `ChatRunAction` | 14881 / 14917 | marker strip / action execution |
+| `EnsureChatBubbles` | 20805 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
+| `DrawChatTranscript` | 21387 | bubbles, grouping, springs, typing matrix, scroll |
+| `DrawAiDashboardMini` / `DrawAiDashboard` | 21578 / 21831 | compact card / full tab |
+| `DrawChatChip` | 20930 | solid model / thinking chip; accent outline while its dropdown is open |
+| `DrawChatMenu` | 20995 | solid single-column dropdown over the chip, wheel + arrow scrolling, thumb |
+| `DrawChatHistoryView` | 21657 | history page (not an overlay): last 15 chats, scrollable, hover rows |
+
+Timer-tab anchors after the restore (§5): `StartFocusTimer` ≈14402 (with `extraSeconds`),
+edit state + handlers ≈14465–14650 (`TimerEditState`, `BeginTimerEdit`, `EndTimerEdit`,
+`ApplyTimerBuffer`, `CommitTimerEdit`, `HandleTimerEditChar`, `HandleTimerEditKeyDown`,
+`TimerEditCommitIfOutside`), `TimerTabHitTest` ≈14655 (hero = action 15),
+`HandleTimerClick` ≈14740, `DrawTimerDashboard` ≈20321, `ChooseActivities` latch ≈27220.
 
 ### 8.3 Request pipeline
 
@@ -589,12 +614,13 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Bubble material, grouping, springs, typing matrix, open-by-clip | unverified | user has not seen this pass rendered yet |
 | Flicker (the whole saga) | **PASS** | root cause = legacy accent blur surface under a layered island. Superseded: the whole material feature is now REMOVED and the card is a solid fill, so no DWM material surface exists at all. `grep FLICK\|BISECT\|flickReason\|DwmBackdrop\|BackdropMaterial` = 0 |
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
-| Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before |
+| Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before; `tab.*` now sets `g_pinnedExpanded` too so the tab survives the cursor being elsewhere |
+| Audit round 2026-11-27 (assistant tab expansion, archive keeps newest 15, WM_MOUSELEAVE hover clears, carousel trap-14, dock chip hit geometry, CHATCLICK removed, misc cleanups) | unverified | all compile 0/0; details in the top §14 entry |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
 | Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
-| Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270; label ink now contrasts with `timerInk_` (dark on the white pill) |
+| Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270; label ink now contrasts with `timerInk_` (dark on the white pill); **ruler-is-the-picker + Start-keeps-the-tab (`g_timerTabOwnsSurface`) restored 2026-11-27** — the ruler never becomes a progress bar, presets deselect when typed seconds are non-zero |
 | Calendar header (weekday + date) | unverified | one white `calHeaderFormat_` string ("FRI 27", 14 px bold), ISO week number removed |
-| Timer hero typing (tap minutes / seconds) | unverified | tap left half = minutes, right half = seconds, MIN/SEC labels, 2 digits per half, caret only while editing, Enter / click-away / 5 s idle commits, Esc cancels |
+| Timer hero typing (tap minutes / seconds) | unverified | **restored 2026-11-27 after the stale-base regression** (was missing from the tree between `2c0a580` and this restore); tap left half = minutes, right half = seconds, MIN/SEC labels, 2 digits per half, caret only while editing, Enter / click-away / 5 s idle commits, Esc cancels; hero accent pieces read `timerInk_` |
 | Flicker fix (paint-time animations via `paintAnimUntil_`) | unverified | loop-side `needsRender`, per-second chip tick |
 | Flicker root cause (lyrics-availability flap -> focus war) | unverified | 5 s hysteresis on `g_lyricsTabAvailable`; trap 18 |
 | Ctrl+hover see-through | removed | user request; `SetClickThrough` back to idle-only |
@@ -651,6 +677,69 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Timer rounds restored + audit fixes (compile 0/0, pending PASS)
+- **The lost timer set is back.** Commits `176ca42`/`2d18802` were built from a stale
+  pre-`2c0a580` base, which silently dropped the typeable MM:SS hero, `g_timerTabSeconds`,
+  `g_timerTabOwnsSurface` ("Start keeps the tab"), `StartFocusTimer(..., extraSeconds)`,
+  the hero hit band (action 15) and the timer-edit key routing. All restored forward and
+  merged with the newer styling that stayed in the tree: the hero's accent pieces /
+  underline / caret / MIN-SEC labels read `timerInk_` (not `currentAccent_`), and the
+  action row keeps `timerActionMorph_`. The ruler is again the PICKER only
+  (`pickMinutes` includes typed seconds; `KnobFraction` deleted, now truly unused);
+  presets deselect when typed seconds are non-zero.
+- **`g_timerTabOwnsSurface` now clears when the island collapses** (user-reported miss,
+  fixed in `fix_timer_pill.py`): the `2c0a580` snapshot only cleared the latch on timer
+  end / tab change, so with the Timer tab still selected a running timer never fell
+  back to the 148×48 ring pill after collapsing — "the active timer should show in the
+  collapsed island". The render loop now clears it whenever `!pinned && !isHoverExpanded`
+  (right after `isHoverExpanded` is finalized); the next frame's `ChooseActivities`
+  pushes `IslandKind::Timer` again and the pill takes over, hover re-expands onto the
+  Timer tab. Net behavior: the latch only matters while expanded; collapsed, a running
+  timer is ALWAYS the ring pill regardless of the selected tab.
+- **The blue tint with nothing playing is gone** (`fix_wash.py`, user-reported): the 12 %
+  wash on the card (both the idle-surface path and the media dashboard) and the mirrored
+  blend on the dock pill fell back to `currentAccent_` whenever no art was live — the
+  designed iOS blue — so a media-less island sat on a permanent navy wash. The wash is
+  an ART tint: all three sites now draw only while `frameArt_` is set (media session
+  with real art), and card + dock skip together, so they still match in every state.
+  (`AccentBloom` is 0 by default, so the wash was the only blue source.) Collapsed pill
+  was never washed and is unchanged.
+- **Clicking outside the island collapses it immediately** (`fix_outside_click.py`,
+  user request): `WM_KILLFOCUS` now calls `ChatCloseSurface()` — the chat card or the
+  expanded Ask tab drops to the pill on any outside click / Alt-Tab / Start menu,
+  including **while the AI is still streaming** (the quiet-window auto-collapse
+  deliberately never fires mid-stream, which is what let the card linger forever).
+  A stream in flight keeps running in the background and lands as the "Answer
+  ready" toast; transcript + draft are saved by the close; a running timer keeps
+  ticking as the ring pill. Guarded exactly like the `WA_INACTIVE` mini-dismiss
+  (`g_chatFocusConfirmed` + focus held ≥1.2 s + surface ≥1.5 s old) so the focus
+  Windows yanks back after the hotkey's borrowed `SetForegroundWindow` cannot close
+  a freshly opened card. States that never took focus (timer tab etc.) still collapse
+  via hover-out; a focus-less pinned tab stays pinned by design. §6 updated.
+- **Audit fixes (from `AUDIT-2026-11-27.md`, all compile 0/0):**
+  1. Assistant `tab.*` actions now also set `g_pinnedExpanded` — the loop dropped
+     `g_clickExpanded` next frame whenever the cursor was off the island, so
+     "open my clipboard" flashed and collapsed. Same fix the Alt+V hotkey needed.
+  2. `LoadChatHistoryFromDisk` loads every session and trims from the FRONT, so an
+     upgrade from the 20-cap era keeps the newest 15 instead of the oldest.
+  3. `WM_MOUSELEAVE`: the calendar-nav clear was nested inside the lyrics-button `if`
+     (misplaced brace) and is now a sibling; `g_chatHoverChip` / `g_chatMenuHover` /
+     `g_chatHistoryHover` are cleared too (WM_SETCURSOR stops firing once the pointer
+     leaves, so a chip could stay lit).
+  4. Clipboard carousel ease uses `paintAnimUntil_` instead of `g_layoutDirty` (trap 14).
+  5. `DockHitTest`'s timer chip mirrors `DrawDockTimerChip`'s eased geometry
+     (`chipRight = cx + (rowW + blockW)/2 − kPillPadX`, `chipLeft = chipRight − chipW·mix`);
+     the old anchor was full-width and sat up to ~40 px right of the visible chip mid-ease.
+  6. `CHATCLICK` diagnostic removed; "Model error (HTTP 0)" no longer published when the
+     status query itself failed; live-chat loader trims whole pairs; `chipMix_` index
+     clamped (`ClampInt(slot, 1, 2)`); island.hide comment matches the code; dead `rev`
+     read dropped; thumb-cache flush raised to 96; history-row hit rects clipped to the
+     history panel.
+- Restore script kept as `fix_round.py` (28 asserted edits, atomic). See also the
+  REGRESSION NOTE under §0.
+
+### Clipboard tab legibility + horizontal gestures, calendar header, timer pill ink (compile 0/0, pending PASS)
 
 ### Clipboard tab legibility + horizontal gestures, calendar header, timer pill ink (compile 0/0, pending PASS)
 - **Stale album colour fixed.** The media monitor keeps the last cover after a session ends, and

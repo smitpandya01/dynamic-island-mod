@@ -2449,11 +2449,6 @@ namespace TimerTabLayout {
     constexpr float TrackRight(float cardW) {
         return cardW - kPadX - kRulerBtn - kRulerInset;
     }
-    // Uniform minute -> track fraction, shared by the knob and the hit test.
-    constexpr float KnobFraction(int minutes) {
-        return static_cast<float>(minutes - kMinMinutes) /
-               static_cast<float>(kMaxMinutes - kMinMinutes);
-    }
 }
 
 // Content-space size of an expanded tab, excluding the floating dock pill. The
@@ -2866,10 +2861,15 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
     if (timerOn) {
         // The chip is a control (pause / resume / clear), not a label: it gets the
         // same slack as a dock button so it never feels harder to hit than a tab.
-        const float chipX = startX + rowW + DockLayout::kTimerGap * 2.0f +
-                            DockLayout::kTimerDividerW;
-        if (px >= chipX - DockLayout::kHitPad &&
-            px <= chipX + DockLayout::kTimerChipW + DockLayout::kHitPad &&
+        // Geometry mirrors DrawDockTimerChip exactly -- the chip is unrolled from
+        // the pill's inner right edge at the SAME eased width the painter draws,
+        // so the hit box follows the grow/shrink instead of a settled full-width
+        // guess (the old anchor sat up to ~40 px right of the visible chip
+        // mid-animation, even though it agreed exactly once settled).
+        const float chipRight = cx + (rowW + blockW) * 0.5f - DockLayout::kPillPadX;
+        const float chipLeft = chipRight - DockLayout::kTimerChipW * mix;
+        if (px >= chipLeft - DockLayout::kHitPad &&
+            px <= chipRight + DockLayout::kHitPad &&
             py >= btnCy - DockLayout::kTimerChipH * 0.5f - DockLayout::kHitPad &&
             py <= btnCy + DockLayout::kTimerChipH * 0.5f + DockLayout::kHitPad) {
             return kDockTimerHit;
@@ -12406,7 +12406,10 @@ void LoadChatHistoryFromDisk() {
     ChatSession current;
     bool haveSession = false;
     const auto flush = [&]() {
-        if (haveSession && !current.turns.empty() && g_chatHistory.size() < kChatHistoryMax) {
+        // Load everything first: the file is stored oldest-first and the cap was
+        // 20 before it became 15, so gating here would keep the OLDEST sessions
+        // and silently drop the newest on upgrade. Trimmed from the front below.
+        if (haveSession && !current.turns.empty()) {
             g_chatHistory.push_back(std::move(current));
         }
         current = ChatSession{};
@@ -12446,6 +12449,9 @@ void LoadChatHistoryFromDisk() {
         }
     }
     flush();
+    while (g_chatHistory.size() > kChatHistoryMax) {
+        g_chatHistory.erase(g_chatHistory.begin());
+    }
 }
 
 // The live conversation, so closing the island or restarting does not throw away
@@ -12534,8 +12540,14 @@ void LoadChatLiveFromDisk() {
     }
     g_chatLastActiveWall = savedAt > 0.0 ? savedAt : WallSeconds();
     if (g_chatUi.turns.size() > 24) {
-        g_chatUi.turns.erase(g_chatUi.turns.begin(),
-                             g_chatUi.turns.end() - 24);
+        size_t drop = g_chatUi.turns.size() - 24;
+        // Turns are question/answer pairs; drop whole pairs so a restored
+        // conversation never starts with a dangling answer (ChatTrimHistory rule).
+        if ((drop & 1u) != 0) ++drop;
+        if (drop < g_chatUi.turns.size()) {
+            g_chatUi.turns.erase(g_chatUi.turns.begin(),
+                                 g_chatUi.turns.begin() + static_cast<std::ptrdiff_t>(drop));
+        }
     }
     g_chatUi.scroll = 0.0f;
     ++g_chatUi.rev;
@@ -13385,25 +13397,6 @@ bool HandleChatClick(int x, int y) {
     if (!pt.valid) return false;
     ChatUiState& ui = g_chatUi;
 
-    // TEMP DIAG: one line per chat click -- raw client point, the scale it was
-    // un-mapped with, and where it landed in card space. Remove once the buttons
-    // are confirmed. (Throttled only against accidental repeats.)
-    {
-        static ULONGLONG s_lastChatDiag = 0;
-        const ULONGLONG t = GetTickCount64();
-        if (t - s_lastChatDiag > 120) {
-            s_lastChatDiag = t;
-            const D2D1_RECT_F fld = ChatFieldRect(pt);
-            Wh_Log(L"CHATCLICK client=%d,%d scale=%.3f mini=%d hist=%d "
-                   L"card=%.1f,%.1f,%.1f,%.1f pt=%.1f,%.1f "
-                   L"field=%.1f,%.1f,%.1f,%.1f back=%.1f,%.1f",
-                   x, y, g_settings.sizeScale, ChatMiniMode() ? 1 : 0, g_chatHistoryOpen ? 1 : 0,
-                   g_chatCardRect.left, g_chatCardRect.top, g_chatCardRect.right,
-                   g_chatCardRect.bottom, pt.x, pt.y, fld.left, fld.top, fld.right, fld.bottom,
-                   g_chatHistoryBackRect.left, g_chatHistoryBackRect.top);
-        }
-    }
-
     const bool mini = ChatMiniMode();
     // Pills sit a few pixels apart and are small targets, so each one gets a little
     // slack: a click near an edge still lands instead of falling through.
@@ -13943,7 +13936,10 @@ bool ChatStreamRequest(const ChatJob& job) {
                             ok = true;
                         }
                     }
-                } else if (status != 200) {
+                } else if (status >= 100 && status != 200) {
+                    // A status of 0 here means the query itself failed (or Send/
+                    // Receive dropped before it ran); the worker loop's generic
+                    // "Couldn't reach the model" fallback covers that case.
                     ChatPublishReplace(job.id, std::wstring(L"Model error (HTTP ") +
                                                             std::to_wstring(status) + L")");
                 }
@@ -14263,12 +14259,10 @@ void ChatPump() {
 
     ChatTurn& tail = ui.turns.back();
     std::wstring text;
-    unsigned rev = 0;
     {
         std::lock_guard<std::mutex> lock(g_chatStreamMutex);
         text = g_chatStreamText;
     }
-    rev = g_chatStreamRev.load(std::memory_order_relaxed);
     {
         // Markers are commands, not prose: strip them before the bubble ever sees
         // them, and park them until the answer settles and they can be executed.
@@ -14285,8 +14279,6 @@ void ChatPump() {
             ChatMarkTurnsDirty();
         }
     }
-    (void)rev;
-
     if (g_chatStreamDone.load(std::memory_order_acquire)) {
         tail.done = true;
         tail.pending = false;
@@ -14399,14 +14391,17 @@ void SeekMediaToTicks(int64_t targetTicks);
 
 void HandleStatusClickAtPoint(HWND, LPARAM) {}
 
-void StartFocusTimer(int minutes, bool isBreak) {
+void StartFocusTimer(int minutes, bool isBreak, int extraSeconds = 0) {
+    // extraSeconds carries the seconds a user typed straight into the Timer tab's
+    // hero number (MM:SS); every other caller leaves it at 0.
+    const int total = std::max(1, minutes * 60 + extraSeconds);
     {
         std::lock_guard lock(g_stateMutex);
         g_state.timer.active = true;
         g_state.timer.running = true;
         g_state.timer.isBreak = isBreak;
-        g_state.timer.totalSeconds = minutes * 60;
-        g_state.timer.endsAt = NowSeconds() + minutes * 60;
+        g_state.timer.totalSeconds = total;
+        g_state.timer.endsAt = NowSeconds() + total;
         g_state.timer.remainingAtPause = 0.0;
         g_state.timer.justFinished = false;
     }
@@ -14447,9 +14442,148 @@ void StopFocusTimer() {
 // session exists. Pending choices live here so they survive across frames; a
 // running session always wins for what the countdown shows.
 int g_timerTabMinutes = 25;
+int g_timerTabSeconds = 0;   // only non-zero when typed straight into the hero
 bool g_timerTabBreak = false;
+// Set when a session is started from the Timer tab: that tab keeps the surface
+// (Start morphs into Pause/Stop in place) instead of the island swapping itself
+// for the collapsed ring pill. Cleared when the island collapses, the timer ends,
+// or the user moves to another tab -- from then on the live pill behaves as usual.
+bool g_timerTabOwnsSurface = false;
 
-struct TimerHit { int action = 0; int minutes = 0; };
+// Inline editor for the hero number. Tapping the minutes half or the seconds
+// half of the big time picks which one the digits go to -- there is no separator
+// to type, and a MIN / SEC label under the number says what is live. Everything
+// else (ruler, presets, -/+) keeps using whole minutes.
+struct TimerEditState {
+    bool active = false;
+    int part = 0;            // 0 = minutes, 1 = seconds
+    std::wstring buffer;     // digits typed for that half (empty = unchanged)
+    double caretResetAt = 0.0;
+    double lastInputAt = 0.0;
+    HWND prevForeground = nullptr;
+};
+TimerEditState g_timerEdit;
+
+void BeginTimerEdit(HWND hwnd, int part) {
+    const bool wasActive = g_timerEdit.active;
+    g_timerEdit.active = true;
+    g_timerEdit.part = part == 1 ? 1 : 0;
+    g_timerEdit.buffer.clear();
+    g_timerEdit.caretResetAt = NowSeconds();
+    g_timerEdit.lastInputAt = g_timerEdit.caretResetAt;
+    if (!wasActive) {
+        HWND fg = GetForegroundWindow();
+        g_timerEdit.prevForeground = (fg && fg != hwnd) ? fg : nullptr;
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_NOACTIVATE) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        }
+        ForceForeground(hwnd);
+    }
+    g_layoutDirty = true;
+}
+
+void EndTimerEdit(HWND hwnd, bool restoreFocus) {
+    HWND previous = g_timerEdit.prevForeground;
+    const bool hadFocus = GetForegroundWindow() == hwnd;
+    g_timerEdit = TimerEditState{};
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+    if (restoreFocus && hadFocus && previous && IsWindow(previous) && IsWindowVisible(previous)) {
+        SetForegroundWindow(previous);
+    }
+    g_layoutDirty = true;
+}
+
+// Writes the typed digits into the half being edited. An empty buffer leaves the
+// pick alone, so a tap-and-do-nothing never changes the timer.
+void ApplyTimerBuffer() {
+    if (g_timerEdit.buffer.empty()) return;
+    int v = 0;
+    for (wchar_t c : g_timerEdit.buffer) v = v * 10 + static_cast<int>(c - L'0');
+    if (g_timerEdit.part == 1) {
+        g_timerTabSeconds = std::min(59, v);
+    } else {
+        g_timerTabMinutes = std::min(TimerTabLayout::kMaxMinutes, v);
+    }
+    // 0:00 is not a timer; the shortest pick is one second.
+    if (g_timerTabMinutes * 60 + g_timerTabSeconds < 1) g_timerTabSeconds = 1;
+    g_timerEdit.buffer.clear();
+}
+
+void CommitTimerEdit(HWND hwnd, bool restoreFocus) {
+    if (!g_timerEdit.active) return;
+    ApplyTimerBuffer();
+    EndTimerEdit(hwnd, restoreFocus);
+}
+
+bool HandleTimerEditChar(wchar_t ch) {
+    if (!g_timerEdit.active) return false;
+    // Digits only: which half they land in was decided by the tap.
+    if (ch < L'0' || ch > L'9') return true;
+    TimerEditState& e = g_timerEdit;
+    if (e.buffer.size() >= 2) e.buffer.erase(0, 1);   // a numeric field keeps the last two
+    e.buffer.push_back(ch);
+    e.caretResetAt = NowSeconds();
+    e.lastInputAt = e.caretResetAt;
+    g_layoutDirty = true;
+    return true;
+}
+
+bool HandleTimerEditKeyDown(HWND hwnd, WPARAM vk) {
+    if (!g_timerEdit.active) return false;
+    TimerEditState& e = g_timerEdit;
+    const auto touched = [&]() {
+        e.caretResetAt = NowSeconds();
+        e.lastInputAt = e.caretResetAt;
+        g_layoutDirty = true;
+    };
+    const auto switchPart = [&](int part) {
+        ApplyTimerBuffer();   // keep what was typed in the half being left
+        e.part = part;
+        touched();
+    };
+    switch (vk) {
+        case VK_RETURN:
+            CommitTimerEdit(hwnd, true);
+            return true;
+        case VK_ESCAPE:
+            EndTimerEdit(hwnd, true);   // cancel: the previous pick stands
+            return true;
+        case VK_BACK:
+            if (!e.buffer.empty()) e.buffer.pop_back();
+            touched();
+            return true;
+        case VK_DELETE:
+            e.buffer.clear();
+            touched();
+            return true;
+        case VK_LEFT:
+        case VK_UP:
+        case VK_HOME:
+            switchPart(0);
+            return true;
+        case VK_RIGHT:
+        case VK_DOWN:
+        case VK_END:
+            switchPart(1);
+            return true;
+        default:
+            // The island owns the keyboard while the number is being typed.
+            return true;
+    }
+}
+
+// Called before every left click: an edit ends when the click is not on the hero.
+void TimerEditCommitIfOutside(int clientX, int clientY) {
+    if (!g_timerEdit.active) return;
+    const MediaContentPoint pt = PanelContentFromClient(clientX, clientY, 7);
+    const bool onHero = pt.valid && pt.y >= TimerTabLayout::kTimeY &&
+                        pt.y <= TimerTabLayout::kTimeY + TimerTabLayout::kTimeH;
+    if (!onHero) CommitTimerEdit(g_hwnd, false);
+}
+
+struct TimerHit { int action = 0; int minutes = 0; int part = 0; };
 
 // Hit test for the Timer tab, in the coordinates PanelContentFromClient hands
 // out (relative to the published card rect). action: 0 none, 1..3 preset,
@@ -14501,6 +14635,14 @@ TimerHit TimerTabHitTest(int clientX, int clientY) {
 
     if (locked) return hit;  // the picker is read-only during a session
 
+    // The hero number: the left half types minutes, the right half types seconds.
+    // No separator to remember, and the label says which half is live.
+    if (inBox(0.0f, kTimeY, W, kTimeH)) {
+        hit.action = 15;
+        hit.part = px >= W * 0.5f ? 1 : 0;
+        return hit;
+    }
+
     // Round - / + buttons and the ruler between them.
     if (inBox(kPadX, kRulerY, kRulerBtn, kRulerBtn)) { hit.action = 7; return hit; }
     if (inBox(W - kPadX - kRulerBtn, kRulerY, kRulerBtn, kRulerBtn)) {
@@ -14540,20 +14682,27 @@ bool HandleTimerClick(int clientX, int clientY) {
     switch (hit.action) {
         case 1: case 2: case 3:
             g_timerTabMinutes = kPresets[hit.action - 1];
+            g_timerTabSeconds = 0;
             break;
         case 7:
             g_timerTabMinutes =
                 std::max(TimerTabLayout::kMinMinutes, g_timerTabMinutes - 1);
+            g_timerTabSeconds = 0;
             break;
         case 8:
             g_timerTabMinutes =
                 std::min(TimerTabLayout::kMaxMinutes, g_timerTabMinutes + 1);
+            g_timerTabSeconds = 0;
             break;
         case 13:
             g_timerTabMinutes =
                 std::max(TimerTabLayout::kMinMinutes,
                          std::min(TimerTabLayout::kMaxMinutes, hit.minutes));
+            g_timerTabSeconds = 0;
             break;
+        case 15:
+            BeginTimerEdit(g_hwnd, hit.part);
+            return true;
         case 14:
             g_timerTabBreak = !g_timerTabBreak;
             break;
@@ -14568,7 +14717,10 @@ bool HandleTimerClick(int clientX, int clientY) {
             } else if (timer.justFinished) {
                 StopFocusTimer();
             } else if (!timer.active) {
-                StartFocusTimer(g_timerTabMinutes, g_timerTabBreak);
+                StartFocusTimer(g_timerTabMinutes, g_timerTabBreak, g_timerTabSeconds);
+                // Started from this tab: keep this tab (button morphs to Pause/Stop,
+                // hero counts down) instead of handing the island to the ring pill.
+                g_timerTabOwnsSurface = true;
             } else {
                 ToggleTimerPause();
             }
@@ -14878,7 +15030,12 @@ std::wstring ChatRunAction(const std::wstring& rawCmd) {
                 ChatCloseSurface();
             }
             SwitchToTabId(t.id);
+            // Pinned, not just click-expanded: the loop drops g_clickExpanded on
+            // the next frame when the cursor is away from the island -- the state
+            // an assistant action almost always runs in -- so the tab opened and
+            // collapsed straight back. Same fix the Alt+V hotkey needed.
             g_clickExpanded = true;
+            g_pinnedExpanded = true;
             g_layoutDirty = true;
             TriggerNudge();
             return t.label;
@@ -14948,7 +15105,7 @@ std::wstring ChatRunAction(const std::wstring& rawCmd) {
         const bool hide = verb == L"hide" || has(sub, L"hide");
         const bool show = verb == L"show" || has(sub, L"show");
         if (!hide && !show) return L"";
-        if (hide) ChatCloseSurface();   // an open chat card is exempt from hiding
+        if (hide) ChatCloseSurface();   // close the chat first so the latch agrees
         g_manuallyHidden = hide;
         Wh_SetIntValue(L"ManuallyHidden", hide ? 1 : 0);
         g_layoutDirty = true;
@@ -19129,13 +19286,20 @@ class Renderer {
             // flattened the Timer tab. Same wash, same region, behind the tab and
             // the dock.
             {
-                const D2D1_RECT_F washRect =
-                    D2D1::RectF(rect.left, rect.top, rect.right, contentRect.bottom);
-                D2D1_COLOR_F wash = frameArt_ ? frameArt_->sampledAccent : currentAccent_;
-                wash.a = 0.12f * settings.pillOpacity;
-                if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
-                    FillIslandShape(washRect, dashRadius, settings.w11Style,
-                                    settings.notchStyle, b);
+                // The wash is an ART-derived tint, not a permanent accent layer:
+                // with no media session (or art-less media) there is nothing to
+                // adapt to, so the card stays on its neutral fill. Falling back
+                // to currentAccent_ here painted a permanent blue wash over every
+                // tab while nothing was playing.
+                if (frameArt_) {
+                    const D2D1_RECT_F washRect =
+                        D2D1::RectF(rect.left, rect.top, rect.right, contentRect.bottom);
+                    D2D1_COLOR_F wash = frameArt_->sampledAccent;
+                    wash.a = 0.12f * settings.pillOpacity;
+                    if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
+                        FillIslandShape(washRect, dashRadius, settings.w11Style,
+                                        settings.notchStyle, b);
+                    }
                 }
             }
             const float fullW = std::max(MediaLayout::kExpandedWidth, contentRect.right - contentRect.left);
@@ -19943,17 +20107,19 @@ class Renderer {
         //   1. the blurred cover (music tab only), at the card's own strength, as
         //      its AVERAGE colour -- the picture is framed to the card, so a slice
         //      of it drawn here was the wrong part of the artwork;
-        //   2. the 12% accent wash the card wears on EVERY tab (Render, above the
-        //      tab content). Copying only the cover is why the dock matched on the
-        //      music tab and nowhere else.
+        //   2. the 12% art wash the card wears while a media session with real
+        //      art is live (Render, above the tab content). It is an ART tint,
+        //      not an accent layer: with nothing playing the card skips it and
+        //      so does the dock, or the pair sat on a blue wash no media ever
+        //      asked for.
         if (artBackdropShown_ && artBackdropAlpha_ > 0.005f) {
             const float aa = Clamp(artBackdropAlpha_, 0.0f, 1.0f);
             pillColor.r += (artAvgColor_.r - pillColor.r) * aa;
             pillColor.g += (artAvgColor_.g - pillColor.g) * aa;
             pillColor.b += (artAvgColor_.b - pillColor.b) * aa;
         }
-        {
-            const D2D1_COLOR_F wash = frameArt_ ? frameArt_->sampledAccent : currentAccent_;
+        if (frameArt_) {
+            const D2D1_COLOR_F wash = frameArt_->sampledAccent;
             const float wa = Clamp(0.12f * settingsOpacity_, 0.0f, 1.0f);
             pillColor.r += (wash.r - pillColor.r) * wa;
             pillColor.g += (wash.g - pillColor.g) * wa;
@@ -20228,43 +20394,137 @@ class Renderer {
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
-        // Hero number: session remaining, or the pending pick while idle.
-        wchar_t big[32] = {};
-        if (finished) {
-            wcscpy_s(big, L"0:00");
-        } else if (active) {
-            const int rem = static_cast<int>(std::ceil(remaining));
-            swprintf_s(big, L"%d:%02d", rem / 60, rem % 60);
-        } else {
-            swprintf_s(big, L"%d:00", g_timerTabMinutes);
+        // Five seconds without a keystroke commits the typed number and leaves
+        // edit mode. Editing keeps frames coming, so this is checked here rather
+        // than from a timer.
+        if (g_timerEdit.active &&
+            (locked || nowSec - g_timerEdit.lastInputAt > 5.0)) {
+            CommitTimerEdit(g_hwnd, true);
         }
-        if (IDWriteTextFormat* tf = hugeTextFormat_.Get()) {
-            const float heroAlpha =
-                finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
-            target_->DrawTextW(big, static_cast<UINT32>(wcslen(big)), tf,
-                               D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH),
-                               AcquireBrush(WithAlpha(finished ? timerInk_
-                                                               : material_.textPrimary,
-                                                      heroAlpha * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        const bool editing = g_timerEdit.active && !locked;
+
+        // The pending pick, split into the two halves the editor understands.
+        wchar_t mmBuf[8] = {}, ssBuf[8] = {};
+        swprintf_s(mmBuf, L"%d", g_timerTabMinutes);
+        swprintf_s(ssBuf, L"%02d", g_timerTabSeconds);
+        std::wstring mmText = mmBuf;
+        std::wstring ssText = ssBuf;
+        bool mmDim = false, ssDim = false;   // empty buffer -> dim placeholder
+        if (editing) {
+            if (g_timerEdit.part == 0) {
+                if (g_timerEdit.buffer.empty()) mmDim = true;
+                else mmText = g_timerEdit.buffer;
+            } else {
+                if (g_timerEdit.buffer.empty()) ssDim = true;
+                else ssText = g_timerEdit.buffer;
+            }
         }
 
-        // Minute ruler. Idle it is the picker (knob = pending minutes); with a
-        // session it becomes the progress bar (knob = elapsed), so one control
-        // serves both states without a second bar.
+        const D2D1_RECT_F heroBox = D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH);
+        if (IDWriteTextFormat* tf = hugeTextFormat_.Get()) {
+            // The shared DWrite formats keep the alignment of whichever tab
+            // painted last, so the hero pins its own.
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (!editing) {
+                // Session remaining, or the pending pick while idle.
+                std::wstring hero;
+                if (finished) {
+                    hero = L"0:00";
+                } else if (active) {
+                    const int rem = static_cast<int>(std::ceil(remaining));
+                    wchar_t buf[32] = {};
+                    swprintf_s(buf, L"%d:%02d", rem / 60, rem % 60);
+                    hero = buf;
+                } else {
+                    hero = mmText + L":" + ssText;
+                }
+                const float heroAlpha =
+                    finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
+                target_->DrawTextW(hero.c_str(), static_cast<UINT32>(hero.size()), tf, heroBox,
+                                   AcquireBrush(WithAlpha(finished ? timerInk_
+                                                                   : material_.textPrimary,
+                                                          heroAlpha * settingsOpacity_)),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            } else {
+                // Draw MM / : / SS as three measured pieces so the half being
+                // typed can stand out while the other stays readable. The accent
+                // is timerInk_ (the timer band's ink round), not currentAccent_.
+                const float mmW = MeasureAdvance(mmText, tf);
+                const float colW = MeasureAdvance(L":", tf);
+                const float ssW = MeasureAdvance(ssText, tf);
+                const float totalW = mmW + colW + ssW;
+                const float left = (L + R) * 0.5f - totalW * 0.5f;
+                const float opacity = settingsOpacity_;
+                const auto piece = [&](const std::wstring& s, float x, float w,
+                                       ID2D1SolidColorBrush* brush) {
+                    target_->DrawTextW(
+                        s.c_str(), static_cast<UINT32>(s.size()), tf,
+                        D2D1::RectF(x, T + kTimeY, x + w + 2.0f, T + kTimeY + kTimeH), brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                };
+                const bool editMin = g_timerEdit.part == 0;
+                piece(mmText, left, mmW,
+                      AcquireBrush(WithAlpha(editMin ? timerInk_ : material_.textPrimary,
+                                             (mmDim ? 0.30f : (editMin ? 1.0f : 0.55f)) * opacity)));
+                piece(L":", left + mmW, colW,
+                      AcquireBrush(WithAlpha(material_.textPrimary, 0.45f * opacity)));
+                piece(ssText, left + mmW + colW, ssW,
+                      AcquireBrush(WithAlpha(editMin ? material_.textPrimary : timerInk_,
+                                             (ssDim ? 0.30f : (editMin ? 0.55f : 1.0f)) * opacity)));
+
+                const float segLeft = editMin ? left : left + mmW + colW;
+                const float segW = editMin ? mmW : ssW;
+                // Underline marks the live half even when the caret is blinking off.
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(segLeft, T + kTimeY + kTimeH - 6.0f,
+                                                  segLeft + segW, T + kTimeY + kTimeH - 3.0f),
+                                      1.5f, 1.5f),
+                    AcquireBrush(WithAlpha(timerInk_, 0.55f * opacity)));
+                const bool caretOn =
+                    std::fmod(std::max(0.0, nowSec - g_timerEdit.caretResetAt), 1.0) < 0.55;
+                if (caretOn) {
+                    const float caretX = segLeft + segW + 1.0f;
+                    target_->DrawLine(
+                        D2D1::Point2F(caretX, T + kTimeY + kTimeH * 0.18f),
+                        D2D1::Point2F(caretX, T + kTimeY + kTimeH * 0.82f),
+                        AcquireBrush(WithAlpha(timerInk_, 0.95f * opacity)), 2.0f);
+                }
+                // MIN / SEC under each half: the answer to "what am I typing".
+                if (IDWriteTextFormat* lf = smallTextFormat_.Get()) {
+                    lf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    const float labY = T + kTimeY + kTimeH;
+                    const wchar_t* minLabel = L"MIN";
+                    const wchar_t* secLabel = L"SEC";
+                    target_->DrawTextW(minLabel, 3, lf,
+                                       D2D1::RectF(left - 8.0f, labY, left + mmW + 8.0f,
+                                                   labY + 11.0f),
+                                       AcquireBrush(WithAlpha(
+                                           editMin ? timerInk_ : material_.textTertiary,
+                                           (editMin ? 0.95f : 0.45f) * opacity)));
+                    target_->DrawTextW(secLabel, 3, lf,
+                                       D2D1::RectF(left + mmW + colW - 8.0f, labY,
+                                                   left + totalW + 8.0f, labY + 11.0f),
+                                       AcquireBrush(WithAlpha(
+                                           editMin ? material_.textTertiary : timerInk_,
+                                           (editMin ? 0.45f : 0.95f) * opacity)));
+                }
+                paintAnimUntil_ = nowSec + 0.05;   // keep the blink ticking
+            }
+        }
+
         const float midY = T + kRulerY + kRulerBtn * 0.5f;
         const float trackL = L + TrackLeft();
         const float trackR = L + TrackRight(W);
-        const float knobFrac =
-            finished
-                ? 1.0f
-                : (active && timer.totalSeconds > 0
-                       ? Clamp(static_cast<float>(
-                                   1.0 - remaining /
-                                             static_cast<double>(timer.totalSeconds)),
-                               0.0f, 1.0f)
-                       : Clamp(KnobFraction(g_timerTabMinutes), 0.0f, 1.0f));
-        const float passedFrac = knobFrac;
+        // The strip is the PICKER, never a progress bar: it keeps showing the
+        // chosen duration while a session runs. Progress lives in the hero number
+        // counting down and in the collapsed pill's ring -- reusing the ruler for
+        // elapsed time made one control mean two different things.
+        const float pickMinutes = static_cast<float>(g_timerTabMinutes) +
+                                  static_cast<float>(g_timerTabSeconds) / 60.0f;
+        const float passedFrac = Clamp(
+            (pickMinutes - static_cast<float>(kMinMinutes)) /
+                static_cast<float>(kMaxMinutes - kMinMinutes),
+            0.0f, 1.0f);
 
         // Round - / + buttons flanking the ruler.
         for (int side = 0; side < 2; ++side) {
@@ -20323,7 +20583,8 @@ class Renderer {
             const float x = presetX + i * (kPresetW + kPresetGap);
             const D2D1_RECT_F chip =
                 D2D1::RectF(x, T + kPresetY, x + kPresetW, T + kPresetY + kPresetH);
-            const bool sel = !locked && g_timerTabMinutes == kPresets[i];
+            const bool sel = !locked && g_timerTabMinutes == kPresets[i] &&
+                             g_timerTabSeconds == 0;
             if (sel) {
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(chip, kPresetH * 0.5f, kPresetH * 0.5f),
@@ -20677,7 +20938,7 @@ class Renderer {
     // of buttons. Each chip is still the anchor its dropdown hangs from.
     void DrawChatChip(D2D1_RECT_F pill, const std::wstring& label, bool open, int slot) {
         const float r = (pill.bottom - pill.top) * 0.5f;
-        StateMix& mix = chipMix_[slot & 3];
+        StateMix& mix = chipMix_[ClampInt(slot, 1, 2)];
         if (mix.Step((g_chatHoverChip == slot) ? 1.0f : 0.0f, uiStateDt_)) {
             paintAnimUntil_ = uiStateNow_ + 0.05;
         }
@@ -21548,7 +21809,12 @@ class Renderer {
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
-            g_chatHistoryRows[g_chatHistoryRowCount] = ChatHitRect(row, g_chatCardRect);
+            // Publish the rect clipped to the panel: a row scrolled half out of
+            // the list must not extend its click target past the visible bottom.
+            const D2D1_RECT_F clippedRow = D2D1::RectF(
+                std::max(row.left, panel.left), std::max(row.top, panel.top),
+                std::min(row.right, panel.right), std::min(row.bottom, panel.bottom));
+            g_chatHistoryRows[g_chatHistoryRowCount] = ChatHitRect(clippedRow, g_chatCardRect);
             g_chatHistoryRowSession[g_chatHistoryRowCount] = sessionIdx;
             ++g_chatHistoryRowCount;
         }
@@ -21900,7 +22166,9 @@ class Renderer {
         if (std::fabs(g_clipScrollTarget - g_clipScroll) > 0.002f) {
             g_clipScroll += (g_clipScrollTarget - g_clipScroll) *
                             (1.0f - std::exp(-scrollDt * 16.0f));
-            g_layoutDirty = true;  // keep frames coming until it settles
+            // Trap 14: paint-time animation must not set g_layoutDirty -- it
+            // re-arms window-upkeep churn and pins the loop at full render rate.
+            paintAnimUntil_ = uiStateNow_ + 0.05;
         } else {
             g_clipScroll = g_clipScrollTarget;
         }
@@ -21981,7 +22249,7 @@ class Renderer {
             if (imageCard && it.thumb) {
                 auto found = clipThumbs_.find(it.thumb->generation);
                 if (found == clipThumbs_.end()) {
-                    if (clipThumbs_.size() > 64) clipThumbs_.clear();
+                    if (clipThumbs_.size() > 96) clipThumbs_.clear();
                     found = clipThumbs_.emplace(it.thumb->generation, ClipThumbBitmap{}).first;
                 }
                 DrawCoverFitBitmapPixels(
@@ -22285,10 +22553,11 @@ class Renderer {
             // A faint wash of the album's own colour gives the card the tinted
             // glass look of the reference without adding a new material system.
             // Confined to the card region so the floating pill's gap stays clear.
-            {
+            // Only while real art is live -- no art, no tint (see the idle path).
+            if (frameArt_) {
                 const D2D1_RECT_F washRect = D2D1::RectF(rect.left, rect.top, rect.right,
                                                          rect.bottom - DockLayout::kDockReserve);
-                D2D1_COLOR_F wash = frameArt_ ? frameArt_->sampledAccent : currentAccent_;
+                D2D1_COLOR_F wash = frameArt_->sampledAccent;
                 wash.a = 0.12f * settings.pillOpacity;
                 if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
                     FillIslandShape(washRect, radius, settings.w11Style, settings.notchStyle, b);
@@ -27066,7 +27335,15 @@ std::vector<IslandKind> ChooseActivities(const SharedState& state, const Setting
     if (settings.progress && state.progress.active) {
         activities.push_back(IslandKind::Progress);
     }
-    if (settings.timerEnabled &&
+    // A timer started from the Timer tab keeps that tab on screen until the
+    // island is collapsed or the user leaves the tab, so the live activity never
+    // yanks the whole island into the ring pill mid-interaction.
+    if (g_timerTabOwnsSurface &&
+        (!state.timer.active ||
+         ExpandedTabIdAt(settings, NormalizedTabIndex(settings)) != 7)) {
+        g_timerTabOwnsSurface = false;
+    }
+    if (settings.timerEnabled && !g_timerTabOwnsSurface &&
         ((state.timer.justFinished && now < state.timer.finishedExpiresAt) ||
          state.timer.active)) {
         activities.push_back(IslandKind::Timer);
@@ -27865,12 +28142,14 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
 
         case WM_KEYDOWN:
+            if (HandleTimerEditKeyDown(hwnd, wParam)) return 0;
             if (HandleLookupKeyDown(hwnd, wParam)) return 0;
             if (HandleChatKeyDown(hwnd, wParam)) return 0;
             if (HandleTodoKeyDown(hwnd, wParam)) return 0;
             break;
 
         case WM_CHAR:
+            if (HandleTimerEditChar(static_cast<wchar_t>(wParam))) return 0;
             if (HandleLookupChar(static_cast<wchar_t>(wParam))) return 0;
             if (HandleChatChar(static_cast<wchar_t>(wParam))) return 0;
             if (HandleTodoChar(static_cast<wchar_t>(wParam))) return 0;
@@ -27883,6 +28162,26 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (g_todoInput.active) {
                 CommitTodoEdit(hwnd);
+            }
+            if (g_timerEdit.active) {
+                CommitTimerEdit(hwnd, false);   // focus is already gone
+            }
+            // Any focus loss dismisses the surface at once, user request: an
+            // outside click while the AI is answering (or anything else is up)
+            // collapses the card / expanded tab to the pill instead of waiting
+            // out the quiet window. Every chat surface holds the keyboard, so
+            // the island reliably sees this message on an outside click; states
+            // that never took focus already collapse via hover-out. The stream
+            // keeps running in the background and lands as the "Answer ready"
+            // toast; the transcript and draft were just saved by the close.
+            // Guarded like the WA_INACTIVE branch below: focus Windows yanks
+            // back to the interrupted app right after the hotkey's borrowed
+            // SetForegroundWindow is NOT the user clicking outside, and
+            // collapsing on that made the hotkey look like it did nothing.
+            if (g_chatFocusConfirmed &&
+                NowSeconds() - g_chatFocusHeldAt > 1.2 &&
+                NowSeconds() - g_chatSurfaceOpenedAt > 1.5) {
+                ChatCloseSurface();
             }
             return 0;
 
@@ -28045,6 +28344,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             {
                 int xPos = GET_X_LPARAM(lParam);
                 int yPos = GET_Y_LPARAM(lParam);
+
+                // A click anywhere but the hero ends a number being typed. This
+                // runs before the dock/tab handling so switching tabs mid-edit
+                // commits instead of leaving the window holding the keyboard.
+                TimerEditCommitIfOutside(xPos, yPos);
 
                 s_touchStart.x = xPos;
                 s_touchStart.y = yPos;
@@ -28222,9 +28526,24 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (g_hoveredLyricsBtn.exchange(false)) {
                 g_layoutDirty = true;
+            }
             if (g_hoveredCalNav.exchange(-1) != -1) {
                 g_layoutDirty = true;
             }
+            // Chat hover states are published from WM_SETCURSOR, which stops
+            // firing the moment the pointer leaves the window: clear them here
+            // so a chip/menu row/ history row cannot stay lit.
+            if (g_chatHoverChip != 0) {
+                g_chatHoverChip = 0;
+                g_layoutDirty = true;
+            }
+            if (g_chatMenuHover != -1) {
+                g_chatMenuHover = -1;
+                g_layoutDirty = true;
+            }
+            if (g_chatHistoryHover != -1) {
+                g_chatHistoryHover = -1;
+                g_layoutDirty = true;
             }
             // The clipboard card highlight used to stay stuck on the last card
             // after the pointer left the island entirely.
@@ -29347,6 +29666,18 @@ DWORD WINAPI RenderThreadProc(void*) {
         } else if (isHoverExpanded || hoverUnhides || pinned || isTransientAlert || unhideGraceActive ||
                    chatOpen) {
             lastInteractionTime = now;
+        }
+
+        // The owns-surface latch only lives while the island is EXPANDED. Once the
+        // card collapses (pointer away, auto-hide), a running timer falls back to
+        // the 148x48 ring pill even with the Timer tab still selected (SS13 item
+        // 15). The next frame's ChooseActivities pushes IslandKind::Timer again,
+        // and hovering the pill re-expands straight onto the Timer tab. Without
+        // this clear the latch suppressed the pill for as long as tab 7 stayed
+        // selected -- the "started a timer and the collapsed island ignores it"
+        // report. (The 2c0a580 snapshot only cleared on timer end / tab change.)
+        if (g_timerTabOwnsSurface && !pinned && !isHoverExpanded) {
+            g_timerTabOwnsSurface = false;
         }
 
         // DrawDock only runs on frames that paint the expanded card, so clear
