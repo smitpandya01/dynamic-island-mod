@@ -572,6 +572,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
 | Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
 | Timer tab (ruler, 3 presets, Focus/Break pill, morphing Start/Pause/Stop) | unverified | rebuilt; `Modules.TimerTab`, 380×270 |
+| Timer hero typing (tap minutes / seconds) | unverified | tap left half = minutes, right half = seconds, MIN/SEC labels, 2 digits per half, caret only while editing, Enter / click-away / 5 s idle commits, Esc cancels |
 | Flicker fix (paint-time animations via `paintAnimUntil_`) | unverified | loop-side `needsRender`, per-second chip tick |
 | Flicker root cause (lyrics-availability flap -> focus war) | unverified | 5 s hysteresis on `g_lyricsTabAvailable`; trap 18 |
 | Ctrl+hover see-through | removed | user request; `SetClickThrough` back to idle-only |
@@ -606,21 +607,74 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 13. Open the Timer tab → 380×270 card: header Focus pill toggles to Break, hero shows the
     pending `m:ss`, the ruler knob sits at 25 and clicking the track or `−`/`+` moves it,
     the selected preset is the only tinted one. Start → the accent pill visibly narrows
-    into Pause + Stop over ~220 ms, the hero counts down, the knob tracks elapsed progress,
-    and the picker rows dim. Pause → `Resume` + dimmed knob; Stop → back to Start.
+    into Pause + Stop over ~220 ms, the hero counts down, the ruler keeps the pick
+    (it never becomes a progress bar), and the picker rows dim. Pause → `Resume` + dimmed knob; Stop → back to Start.
+    Tap the left half of the hero (MIN label) → type `10` → tap the right half
+    (SEC label) → type `24` → Enter → it reads `10:24` and Start runs 10 min 24 s.
+    Tap seconds alone, type `35` → `10:35`. Tap and type nothing for 5 s → back to
+    the previous pick. Escape mid-typing discards.
 14. With a timer running, CPU should stay near idle (per-second repaints, not a
     continuous render loop) and the island must not flicker.
-15. Start a timer (tab or assistant) → the island collapses to the 148×48 ring pill with
-    `m:ss`, no badge or label. Hover it → the island expands to a normal tab surface
-    with the dock (previously impossible while a session ran). Pause → ring and digits
-    dim to 45 %, Resume restores them. Let it finish → full accent ring + `Done`, then
-    the pill falls back to media/idle. Set Text size to max → the digits still fit.
+15. Start a timer **from the Timer tab** → the tab stays: Start morphs to Pause + Stop,
+    the hero counts down, the ruler keeps showing the pick. Then collapse the island →
+    it becomes the 148×48 ring pill with `m:ss`, no badge or label. Hover it → the
+    island expands to a normal tab surface with the dock (previously impossible while
+    a session ran). Pause → ring and digits dim to 45 %, Resume restores them. Let it
+    finish → full accent ring + `Done`, then the pill falls back to media/idle. Set
+    Text size to max → the digits still fit. Starting from the assistant instead
+    still collapses straight to the pill.
 16. Turn ExpandOnHover off, start a timer, click the collapsed pill → it expands, and
     the selected tab is Timer (dock `7` highlighted).
 
 ---
 
 ## 14. Changelog (newest first)
+
+### Timer flow: the ruler stays a picker, Start keeps the tab (compile 0/0, pending PASS)
+- The `|||||||||` strip no longer turns into a progress bar. It is the picker and
+  nothing else: during a session the marks keep showing the chosen duration (seconds
+  included) while the hero counts down. Progress lives in the hero and in the
+  collapsed pill's ring -- one control must not mean two things.
+  `TimerTabLayout::KnobFraction` deleted with it (unused; it would have broken the
+  0-warning baseline).
+- Starting from the Timer tab no longer hands the island to the collapsed ring pill.
+  New `g_timerTabOwnsSurface` suppresses the `IslandKind::Timer` activity while that
+  tab is selected and the island is open, so the Start pill morphs into Pause + Stop
+  in place. Cleared when the island collapses (`!pinned && !isHoverExpanded`), when
+  the timer ends, or when another tab is selected -- after that the live pill behaves
+  exactly as it always did.
+- Assistant-started timers are unchanged: with another tab selected the ring pill
+  still takes over as before.
+
+### Timer hero number is typeable, minutes and seconds separately (compile 0/0, pending PASS)
+- **Tap the left half of the big time to type minutes, the right half to type
+  seconds.** There is no separator to type and no mode to guess: the digits go to
+  the half you tapped. First attempt took a bare `35` as 35 minutes with no way to
+  reach seconds -- that is why it is split.
+- While editing: the live half is accent with an underline and a blinking caret,
+  the other half drops to 55%, an untouched half shows its value dim as a
+  placeholder, and small `MIN` / `SEC` labels under the number name both halves.
+- Digits only, two per half (a third replaces the first). `Backspace` deletes,
+  `Delete` clears, `Left`/`Up`/`Home` switch to minutes, `Right`/`Down`/`End` to
+  seconds (the typed value is applied on the way across).
+  **Enter** or a click anywhere else commits, **Escape** cancels, **5 s without a
+  keystroke** commits and leaves. `0:00` is bumped to `0:01`.
+- New state: `g_timerTabSeconds` (pending seconds) and `TimerEditState g_timerEdit`
+  (`active`, `part`, `buffer`) next to the timer-tab globals. Ruler, presets and
+  `-`/`+` still pick whole minutes and clear the seconds.
+- `StartFocusTimer(minutes, isBreak, extraSeconds = 0)` -- one entry point for the
+  tab, the assistant actions and the typed path; total is clamped to 1 s..60 min.
+- Focus: the overlay drops `WS_EX_NOACTIVATE` and takes the foreground exactly like
+  the calendar's to-do row, and restores both on exit. `WM_CHAR` / `WM_KEYDOWN`
+  route to `HandleTimerEditChar` / `HandleTimerEditKeyDown` **before** lookup, chat
+  and to-do, and every key is swallowed while editing so it cannot leak.
+- Paint: MM / `:` / SS are drawn as three measured pieces (`MeasureAdvance`) so one
+  half can be accent, hero alignment is pinned to CENTER (shared DWrite formats keep
+  the last tab's alignment), and the 5 s timeout is checked inside
+  `DrawTimerDashboard` because editing keeps `paintAnimUntil_` alive -- no WM_TIMER.
+- `TimerTabHitTest` gained action 15 (the hero band, `y 48..106`), split at the card
+  centre into `part` 0/1, refused while a session is locked so the number stays
+  read-only mid-run.
 
 ### Ask click offset SOLVED: ChatPoint skipped the sizeScale un-map (compile 0/0, pending PASS)
 - The reported symptom ("the history / new-chat icons only click when the mouse is
