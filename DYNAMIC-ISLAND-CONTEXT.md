@@ -77,8 +77,8 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **28,913 lines, 1,333,149 bytes,
-LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors**.
+Snapshot at the last update: `DynamicIsland (1).cpp` = **29,645 lines, 1,409,802 bytes,
+LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 ---
 
@@ -287,7 +287,8 @@ parked (SW_HIDE)= springs settled && (hidden || fullscreen) && !chatOpen
 |---|---|---|
 | Card | `DrawCard` (16594) | flat fill, radius parameter, `raisedBrush_`/`raisedStrongBrush_`. **No strokes, no 1px borders, no shadows.** |
 | Header pill | `DrawChatHeaderPill` (19790), clipboard `Clear` | `textTertiary @ 0.16` fill, radius = h/2, label `textSecondary @ 0.85`, 20–22 px |
-| Input field | `DrawLookupField` (24874), `DrawChatField` (19834) | card r=12 + accent glyph @19 px + key chip r=6 + text at +38 px + 1.5 px accent caret |
+| Input field | `DrawLookupField` (24874), `DrawChatField` (19933) | card r=12 + accent glyph @19 px + key chip r=6 + text at +38 px + 1.5 px accent caret |
+| Chip (model / thinking picker) | `DrawChatChip` (20220) | `DrawCard(pill, h/2, true)` solid raised fill, 11 px label, 20 px tall, 10 px end padding; accent outline while its dropdown is open |
 | Ghost pill | `DrawChatGhostPill` (19813) | `textTertiary @ 0.11` fill — secondary actions only |
 
 House rules: multiply every alpha by `settingsOpacity_`; route every user string through
@@ -328,7 +329,7 @@ Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
 |---|---|---|
 | `ChatOpenQuickPanel` | 12264 | hotkey entry: toggle / open compact card |
 | `StartQuickLookup` | 12299 | hotkey handler — chat branch runs *before* the manual-hide gate |
-| `ChatTabIsOpen` | 12260 | latch OR island flags |
+| `ChatTabIsOpen` | 12096 | compact card: latch wins (tab drift tolerated); full tab: selection must be Ask, else latch OR island flags |
 | `ChatMiniMode` / `ChatEnterMini` | 12556 / 12565 | compact surface flag / switch surface |
 | `ChatCloseSurface` / `ChatTouch` | 12261 / 12262 | single close path / "user is here" refresh |
 | `ChatMarkTurnsDirty` | 12591 | bump `rev` so bubble layouts rebuild |
@@ -348,7 +349,7 @@ Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
 | `ChatExtractActions` / `ChatRunAction` | 13642 / 13644 | marker strip / action execution |
 | `EnsureChatBubbles` | 19672 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
 | `DrawChatTranscript` | 20040 | bubbles, grouping, springs, typing matrix, scroll |
-| `DrawAiDashboardMini` / `DrawAiDashboard` | 20231 / 20388 | compact card / full tab |
+| `DrawAiDashboardMini` / `DrawAiDashboard` | 20344 / 20548 | compact card / full tab |
 | `DrawChatHistoryList` | 20309 | history overlay (layered over the transcript) |
 
 ### 8.3 Request pipeline
@@ -561,6 +562,9 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 
 | Area | State | Notes |
 |---|---|---|
+| Model / thinking pickers (small solid chips under the composer) | unverified | 20 px `DrawChatChip` pills, 11 px labels, **dropdown menus kept** (`DrawChatMenu` 20269 hangs off each chip) |
+| Hotkey open path (compact card) | unverified | tab-drift self-heal while mini is up + a leftover lookup panel is closed before the request is applied |
+| Island hover zoom | removed | user request: the pill no longer scales 1.025x on hover/pin; widget hover states kept |
 | Ask tab (tab 6) + compact card, one conversation | done | two surfaces, one stream, one scroll offset |
 | Model chip (Local/Cloud + fallback), thinking levels | done | provider-agnostic shaping |
 | History archive (20) + searchable list | partial | list + restore + age; **no search / pin / rename / delete** |
@@ -629,6 +633,37 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### AI tab: small solid picker chips, hotkey open path hardened, hover zoom removed (compile 0/0, pending PASS)
+- Re-applied on top of the restored build that added the chip dropdowns
+  (`DrawChatMenu` 20269, `ChatMenuOpen/Select/Close`, `ChatModelEntry`, model-list
+  refresh). Chips stay the menu anchors: the panel still hangs from `modelRect.top` /
+  `thinkRect.top`, right-aligned to the chip's right edge.
+- **Model / thinking pickers are chips now**, not bare footer text. New `DrawChatChip`
+  (20220): a 20 px pill on the island's own raised card fill (`DrawCard(r=h/2, strong)`),
+  11 px label, 10 px padding per end, 6 px apart, right-aligned on the hint row and
+  vertically centred on it. The model id is ellipsized (`FitText`, 150 px) before it is
+  measured, so a long id cannot push the pair off the card. The chip whose dropdown is
+  open gets an accent outline so the panel has a visible owner. Click behaviour is the
+  dropdown, unchanged; both still publish `g_chatChipModelRect` / `g_chatChipThinkRect`.
+- **Hover zoom removed** (user request). `DrawPill` used to scale the whole pill 1.025x
+  while `hover || pinned`; on the Ask card that moved every word under the cursor. The
+  scale passed to `DrawPill` is now always 1.0 (`hoverScale_` stays for the lyrics
+  layout, which multiplies by it). Expand-on-hover behaviour and every widget hover
+  state (dock icons, nav chevrons, chips) are untouched.
+- **Hotkey open path hardened** ("Ctrl+Alt+Space triggers but the mini chat does not
+  open"):
+  1. `ChatTabIsOpen` (12175) no longer requires the selected index to map to tab 6
+     while the compact card is up. The mini card draws no dock, so nothing on screen
+     can move the selection on purpose -- only the tab list shifting underneath (a
+     module toggled, lyrics availability changed) can, and then the card was flagged
+     open while `isHoverExpanded` stayed false and it was never given room to size.
+  2. A search panel still up owns the keyboard (so `ChatTabIsOpen` is false and the
+     card is never sized); the request branch now calls `CloseLookupPanel(hwnd)` before
+     applying a chat request.
+  3. The render loop re-selects tab 6 whenever `g_chatMini && g_chatOpen` and the
+     selected index no longer maps to Ask -- the latch is authoritative for a surface
+     that has no dock, so a tab-list shift can never orphan an open card.
 
 ### Timer flow: the ruler stays a picker, Start keeps the tab (compile 0/0, pending PASS)
 - The `|||||||||` strip no longer turns into a progress bar. It is the picker and

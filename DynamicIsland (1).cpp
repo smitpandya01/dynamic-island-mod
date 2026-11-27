@@ -982,6 +982,7 @@ std::atomic<float> g_dockHitRight{0.0f};
 std::atomic<float> g_dockHitBottom{0.0f};
 std::atomic<float> g_dockHitScale{1.0f};
 std::atomic<unsigned long long> g_dockHitStamp{0};
+std::atomic<int> g_dockHitLive{0};   // 1 while the dock (and its geometry) is on screen
 std::atomic<int> g_dockHitTimer{0};   // timer block width, in thousandths of full
 
 // Calendar / Clipboard panel hit geometry (content space), published by whichever
@@ -1680,7 +1681,7 @@ struct ChatUiState {
     unsigned rev = 0;          // bumped on any turn mutation (layout cache key)
     uint64_t requestId = 0;    // id of the last submitted request
     bool streaming = false;
-    int modelIndex = 0;        // 0 = the model from settings, 1.. = alternates
+    std::wstring modelId;      // chosen model id; empty = the configured model
     int thinkingOverride = -1; // -1 = follow Modules.ChatThinking
 };
 ChatUiState g_chatUi;
@@ -1688,6 +1689,16 @@ ChatUiState g_chatUi;
 // Last drawn chip rects (content space) so a click lands on what is on screen.
 D2D1_RECT_F g_chatChipModelRect = {};
 D2D1_RECT_F g_chatChipThinkRect = {};
+// Chip dropdowns. 0 closed, 1 model list, 2 thinking levels. The painter
+// publishes one card-relative rect per cell plus the action it performs, so
+// the click handler never re-derives the layout (same rule as every chip).
+int g_chatMenu = 0;
+int g_chatMenuHover = -1;                    // cell index under the pointer
+int g_chatMenuPage = 0;                      // first visible entry in a paged list
+int g_chatMenuPageSize = 12;                 // entries per page, set by the painter
+bool g_chatMenuFresh = true;                 // open on the page holding the choice
+std::vector<D2D1_RECT_F> g_chatMenuItems;
+std::vector<int> g_chatMenuActions;          // parallel to g_chatMenuItems
 D2D1_RECT_F g_chatClearRect = {};            // "New chat" button in the tab header
 D2D1_RECT_F g_chatExampleRects[3] = {};      // tappable starter prompts (empty state)
 D2D1_RECT_F g_chatHistoryRect = {};          // "History" pill in the tab header
@@ -1707,6 +1718,9 @@ struct ChatSession {
 };
 std::vector<ChatSession> g_chatHistory;
 constexpr size_t kChatHistoryMax = 20;
+// Five minutes of inactivity ends a conversation: the next visit to the Ask
+// tab (or the next launch) starts a fresh session and archives the old one.
+constexpr double kChatSessionIdleSec = 300.0;
 bool g_chatHistoryOpen = false;
 
 // Which of the two chat surfaces is on screen. Mini is the launcher-style card the
@@ -2103,6 +2117,54 @@ float SmoothStep01(float t) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// Cubic ease in/out. Zero velocity at both ends and frame-rate independent,
+// so a morph glides out and settles instead of moving at a constant rate.
+inline float EaseInOutCubic01(float t) {
+    t = Clamp(t, 0.0f, 1.0f);
+    return t < 0.5f ? 4.0f * t * t * t
+                    : 1.0f - 0.5f * std::pow(2.0f - 2.0f * t, 3.0f);
+}
+
+// One shared clock for the collapsed timer pill and the dock timer chip:
+// both surfaces should finish their introduction on the same frame.
+constexpr double kUiMorphSec = 0.28;
+
+// Time-based 0..1 morph. The target may flip mid-flight; the new leg starts
+// from the value currently on screen, so reversing never jumps.
+struct TimedMorph {
+    float value = 0.0f;
+    float from = 0.0f;
+    float target = 0.0f;
+    double startedAt = 0.0;
+    double duration = kUiMorphSec;
+
+    void Begin(float to, double now, double sec = kUiMorphSec) {
+        if (to == target) return;   // settled, or already heading there
+        from = value;
+        target = to;
+        startedAt = now;
+        duration = sec;
+    }
+    void Snap(float v) {
+        value = from = target = v;
+        startedAt = 0.0;
+    }
+    // Returns true while another frame is needed.
+    bool Step(double now) {
+        if (startedAt <= 0.0) return false;
+        if (value == target) { startedAt = 0.0; return false; }
+        const float p = Clamp(static_cast<float>((now - startedAt) / duration), 0.0f, 1.0f);
+        value = from + (target - from) * EaseInOutCubic01(p);
+        if (p >= 1.0f) {
+            value = target;
+            startedAt = 0.0;
+            return false;
+        }
+        return true;
+    }
+    bool Animating() const { return startedAt > 0.0; }
+};
+
 // ── Media source selection ───────────────────────────────────────────────────
 int ActiveMediaSourceIndex(const SharedState& state) {
     for (size_t i = 0; i < state.mediaSources.size(); ++i) {
@@ -2345,6 +2407,11 @@ namespace TimerTabLayout {
     constexpr float TrackLeft() { return kPadX + kRulerBtn + kRulerInset; }
     constexpr float TrackRight(float cardW) {
         return cardW - kPadX - kRulerBtn - kRulerInset;
+    }
+    // Uniform minute -> track fraction, shared by the knob and the hit test.
+    constexpr float KnobFraction(int minutes) {
+        return static_cast<float>(minutes - kMinMinutes) /
+               static_cast<float>(kMaxMinutes - kMinMinutes);
     }
 }
 
@@ -2632,7 +2699,12 @@ MediaContentPoint MediaContentFromClient(int clientX, int clientY) {
         stamp = 0;  // torn; force another attempt (or bail out below)
     }
 
-    if (stamp == 0 || GetTickCount64() - stamp > 500) {
+    // No age window: a settled island stops repainting, and the last painted
+    // rect is still the live one because nothing moved since. The 500 ms
+    // window here made the media tab's buttons dead a moment after the card
+    // appeared -- the same bug the panel path below documents. Owning-tab
+    // checks in the click handlers reject a rect from another surface.
+    if (stamp == 0) {
         return out;
     }
 
@@ -2685,7 +2757,11 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
         if (g_dockHitSeq.load(std::memory_order_relaxed) == before) break;
         stamp = 0;
     }
-    if (stamp == 0 || GetTickCount64() - stamp > 500) return -1;
+    // Liveness, not recency: the dock is painted on every expanded frame and
+    // a parked island does not move, so only "the dock is not on screen" can
+    // make this geometry wrong. A 500 ms age window is what made every dock
+    // tab stop responding a moment after the card settled.
+    if (stamp == 0 || g_dockHitLive.load(std::memory_order_relaxed) == 0) return -1;
     if (scale < 0.05f) scale = 1.0f;
     const float w = right - left, h = bottom - top;
     if (w <= 1.0f || h <= DockLayout::kDockReserve) return -1;
@@ -2773,9 +2849,11 @@ MediaContentPoint PanelContentFromClient(int clientX, int clientY, int wantKind)
     // A settled card stops repainting (the island parks its render loop), so "the
     // last frame was over 500 ms ago" is the normal state of the very card the user
     // is about to click. That check is what made the chat's buttons dead a moment
-    // after the card appeared. Geometry is republished on every resize, so a
-    // generous window still cannot resolve a click against an old layout.
-    if (stamp == 0 || GetTickCount64() - stamp > 10000) return out;
+    // after the card appeared. Even a 10 s window only postponed it; the correct
+    // guard is liveness. Nothing moves without a repaint, so the last published
+    // rect is still live, and the kind check below plus the per-tab gating in the
+    // click handlers reject geometry from a surface that is no longer there.
+    if (stamp == 0) return out;
     if (kind != wantKind) return out;
     if (scale < 0.05f) scale = 1.0f;
     const float w = right - left, h = bottom - top;
@@ -10446,7 +10524,8 @@ bool ParseHttpEndpoint(std::wstring url, HttpEndpoint* out) {
 }
 
 HttpResult HttpPostJson(const HttpEndpoint& ep, const std::wstring& path,
-                        const std::string& body, const std::wstring& headers) {
+                        const std::string& body, const std::wstring& headers,
+                        const wchar_t* method = L"POST") {
     HttpResult result;
     HINTERNET hSession = WinHttpOpen(kLookupUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -10459,7 +10538,7 @@ HttpResult HttpPostJson(const HttpEndpoint& ep, const std::wstring& path,
     HINTERNET hConnect = WinHttpConnect(hSession, ep.host.c_str(), ep.port, 0);
     if (hConnect) {
         HINTERNET hRequest =
-            WinHttpOpenRequest(hConnect, L"POST", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+            WinHttpOpenRequest(hConnect, method, path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                WINHTTP_DEFAULT_ACCEPT_TYPES, ep.https ? WINHTTP_FLAG_SECURE : 0);
         if (hRequest) {
             LPCWSTR headerPtr = headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str();
@@ -12096,13 +12175,20 @@ std::wstring g_chatFallbackModel;          // guarded by g_chatStreamMutex
 bool ChatTabIsOpen() {
     if (!g_settings.aiTab) return false;
     if (g_lookupUi.open) return false;   // the quick panel owns the keyboard then
-    if (ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings)) != 6) return false;
+    const bool chatTabSelected =
+        ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings)) == 6;
+    // Compact card: nothing on screen can move the selection (it draws no dock), so
+    // the latch is the truth and the render loop re-selects tab 6 if the tab list
+    // shifted. Full tab: the selection is the user's, so it has the final say.
+    if (g_chatMini.load()) return g_chatOpen.load() || chatTabSelected;
+    if (!chatTabSelected) return false;
     return g_chatOpen.load() || g_pinnedExpanded.load() || g_clickExpanded.load();
 }
 
 // One place that closes the surface, so no path can leave the latch and the
 // expansion flags disagreeing with each other.
 void ChatCloseSurface();
+void ChatMenuClose();
 
 // True while the compact card is the thing being drawn. Deliberately does not
 // require the panel to be expanded yet: the render loop asks this one frame
@@ -12113,11 +12199,15 @@ bool ChatMiniMode() {
 }
 
 double g_chatMiniOpenedAt = 0.0;
+// WallSeconds of the last frame any chat surface was on screen. Compared on
+// re-entry against kChatSessionIdleSec to decide "new session or resume".
+double g_chatLastActiveWall = 0.0;
 double g_chatSurfaceOpenedAt = -1e9;   // any chat surface (mini card or full tab)
 double g_chatFocusHeldAt = -1e9;       // when the island last actually took focus
 
 void ChatEnterMini(bool mini) {
     if (mini && !g_chatMini.load()) g_chatMiniOpenedAt = NowSeconds();
+    if (mini) ChatMenuClose();   // the dropdown belongs to the full tab's chips
     g_chatSurfaceOpenedAt = NowSeconds();
     g_chatMini.store(mini);
     g_chatOpen.store(true);
@@ -12131,6 +12221,7 @@ void ChatCloseSurface() {
     g_chatOpen.store(false);
     g_chatMini.store(false);
     g_chatHistoryOpen = false;
+    ChatMenuClose();
     g_clickExpanded = false;
     g_pinnedExpanded = false;
     g_layoutDirty = true;
@@ -12140,6 +12231,7 @@ void ChatCloseSurface() {
 // conversation that nobody has touched for a few seconds gives the island back.
 void ChatTouch() {
     g_chatQuietUntil.store(NowSeconds() + 3.0);
+    g_chatLastActiveWall = WallSeconds();
 }
 
 void ChatMarkTurnsDirty() {
@@ -12244,6 +12336,9 @@ void SaveChatLiveToDisk() {
     out += "D\t\t";
     out += LyricsCache::EscapeField(g_chatUi.draft);
     out += '\n';
+    out += "T\t\t";
+    out += std::to_string(static_cast<long long>(WallSeconds()));
+    out += '\n';
     const std::wstring dir = LyricsCache::PanelDataDir(true);
     if (!dir.empty()) LyricsCache::WriteFileAtomic(dir + L"\\chat-live.txt", out);
 }
@@ -12254,6 +12349,7 @@ void LoadChatLiveFromDisk() {
     std::string data;
     if (!LyricsCache::ReadFileToString(dir + L"\\chat-live.txt", data)) return;
     g_chatUi.turns.clear();
+    double savedAt = 0.0;   // wall clock of the last write
     size_t pos = 0;
     while (pos < data.size()) {
         size_t nl = data.find('\n', pos);
@@ -12279,8 +12375,36 @@ void LoadChatLiveFromDisk() {
         } else if (fields.size() >= 3 && fields[0] == "D") {
             g_chatUi.draft = LyricsCache::UnescapeField(fields[2]);
             g_chatUi.caret = g_chatUi.draft.size();
+        } else if (fields.size() >= 3 && fields[0] == "T") {
+            savedAt = static_cast<double>(_wtoi64(LyricsCache::UnescapeField(fields[2]).c_str()));
         }
     }
+    // A conversation left alone for five minutes is over. Archive it the way
+    // "New chat" would, then let the tab open empty.
+    if (savedAt > 0.0 && WallSeconds() - savedAt > kChatSessionIdleSec &&
+        !g_chatUi.turns.empty()) {
+        ChatSession session;
+        session.turns = std::move(g_chatUi.turns);
+        for (const ChatTurn& t : session.turns) {
+            if (t.user && !t.text.empty()) { session.title = t.text; break; }
+        }
+        if (session.title.empty()) session.title = Loc(L"Untitled chat");
+        if (session.title.size() > 58) {
+            session.title.resize(57);
+            session.title += L"...";
+        }
+        session.savedAt = savedAt;
+        g_chatHistory.push_back(std::move(session));
+        while (g_chatHistory.size() > kChatHistoryMax) {
+            g_chatHistory.erase(g_chatHistory.begin());
+        }
+        SaveChatHistoryToDisk();
+        g_chatUi.turns.clear();
+        g_chatUi.draft.clear();
+        g_chatUi.caret = 0;
+        SaveChatLiveToDisk();   // rewrite the file as an empty chat
+    }
+    g_chatLastActiveWall = savedAt > 0.0 ? savedAt : WallSeconds();
     if (g_chatUi.turns.size() > 24) {
         g_chatUi.turns.erase(g_chatUi.turns.begin(),
                              g_chatUi.turns.end() - 24);
@@ -12290,23 +12414,351 @@ void LoadChatLiveFromDisk() {
 }
 
 // ── Model + thinking chips ──────────────────────────────────────────────────
-// Index 0 is always the model from Modules.LookupModel, so the switcher can never
-// hide the endpoint the user configured. The rest are one-tap shortcuts.
-const wchar_t* const kChatAltModels[] = {L"gpt-4o-mini", L"gpt-4o", L"llama3.2"};
-constexpr int kChatAltModelCount = 3;
-constexpr int kChatModelChoices = kChatAltModelCount + 1;
+// The model list is whatever the endpoint actually serves (GET /models), not a
+// hardcoded array. The configured model is always present as a fallback entry
+// so the switcher can never hide what the user set.
+struct ChatModelEntry {
+    std::wstring id;
+    std::wstring label;          // display name (id, or the provider's name)
+    std::wstring efforts;        // "low,medium,high" / "on" / empty
+    bool configured = false;     // the Modules.LookupModel entry
+};
+
+std::mutex g_chatMutex;
+std::vector<ChatModelEntry> g_chatModels;   // catalog, guarded by g_chatMutex
+std::atomic<int> g_chatModelsState{0};      // 0 never, 1 loading, 2 ok, 3 failed
+std::atomic<double> g_chatModelsFetchedAt{0.0};
+std::wstring g_chatModelsForUrl;            // endpoint the catalog belongs to
 
 std::wstring ChatModelName(const Settings& settings) {
-    const int idx = g_chatUi.modelIndex;
-    if (idx >= 1 && idx <= kChatAltModelCount) {
-        return kChatAltModels[idx - 1];
-    }
+    if (!g_chatUi.modelId.empty()) return g_chatUi.modelId;
     return settings.lookupModel.empty() ? std::wstring(L"gpt-4o-mini") : settings.lookupModel;
 }
 
+int ChatThinkingLevel(const Settings& settings);  // defined just below
+
+// The catalog as the UI sees it: the configured model first, then whatever the
+// endpoint reported, de-duplicated.
+std::vector<ChatModelEntry> ChatModelsSnapshot(const Settings& settings) {
+    std::vector<ChatModelEntry> out;
+    ChatModelEntry configured;
+    configured.id = settings.lookupModel.empty() ? std::wstring(L"gpt-4o-mini")
+                                                 : settings.lookupModel;
+    configured.label = configured.id;
+    configured.configured = true;
+    out.push_back(configured);
+    std::lock_guard<std::mutex> lock(g_chatMutex);
+    for (const ChatModelEntry& e : g_chatModels) {
+        if (EqualsNoCase(e.id, configured.id)) continue;
+        out.push_back(e);
+    }
+    return out;
+}
+
+// Reasoning efforts the chosen model advertises. Empty = the model says
+// nothing, so the caller falls back to the generic Off/Fast/Think/Deep ladder.
+std::wstring ChatReasoningEfforts(const Settings& settings) {
+    const std::wstring want = ChatModelName(settings);
+    std::lock_guard<std::mutex> lock(g_chatMutex);
+    for (const ChatModelEntry& e : g_chatModels) {
+        if (EqualsNoCase(e.id, want)) return e.efforts;
+    }
+    return std::wstring();
+}
+
+// Splits "low,medium,high" into items; also accepts "low|medium|high".
+std::vector<std::wstring> ChatSplitEfforts(const std::wstring& efforts) {
+    std::vector<std::wstring> out;
+    size_t start = 0;
+    while (start <= efforts.size()) {
+        size_t end = efforts.find_first_of(L",|", start);
+        if (end == std::wstring::npos) end = efforts.size();
+        std::wstring item = efforts.substr(start, end - start);
+        const size_t a = item.find_first_not_of(L" \t");
+        const size_t b = item.find_last_not_of(L" \t");
+        if (a != std::wstring::npos) out.push_back(item.substr(a, b - a + 1));
+        start = end + 1;
+    }
+    return out;
+}
+
+// Display label for an effort token: "medium" -> "Medium".
+std::wstring ChatEffortLabel(const std::wstring& effort) {
+    if (effort.empty()) return effort;
+    std::wstring out = effort;
+    out[0] = static_cast<wchar_t>(towupper(out[0]));
+    return out;
+}
+
+// Number of selectable thinking steps for the current model. A model that
+// advertises its own levels gets an explicit Off in front of them, so a model
+// switch can always turn reasoning back off.
+int ChatThinkingSteps(const Settings& settings) {
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
+    return efforts.empty() ? 4 : static_cast<int>(efforts.size()) + 1;
+}
+
+// The level the user is on, clamped to what this model offers. The preference
+// survives a model switch even when the new model offers fewer levels, and it
+// can never index past the list.
 int ChatThinkingLevel(const Settings& settings) {
-    if (g_chatUi.thinkingOverride >= 0) return std::min(3, g_chatUi.thinkingOverride);
-    return std::max(0, std::min(3, settings.chatThinkingLevel));
+    const int steps = std::max(1, ChatThinkingSteps(settings));
+    const int raw = g_chatUi.thinkingOverride >= 0 ? g_chatUi.thinkingOverride
+                                                   : settings.chatThinkingLevel;
+    return std::max(0, std::min(steps - 1, raw));
+}
+
+// Chip text: the advertised effort's own name when the model reports one,
+// otherwise the generic ladder.
+std::wstring ChatThinkingLabel(const Settings& settings) {
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
+    const int level = ChatThinkingLevel(settings);
+    if (!efforts.empty()) {
+        if (level <= 0) return Loc(L"Off");
+        const size_t idx = static_cast<size_t>(level - 1);
+        return ChatEffortLabel(efforts[std::min(idx, efforts.size() - 1)]);
+    }
+    static const wchar_t* kThinkingLabels[4] = {L"Off", L"Fast", L"Think", L"Deep"};
+    return Loc(kThinkingLabels[std::min(3, level)]);
+}
+
+// The effort token to send for the current level: empty when the model
+// advertises nothing, or when the user chose Off.
+std::wstring ChatEffortFor(const Settings& settings) {
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
+    const int level = ChatThinkingLevel(settings);
+    if (efforts.empty() || level <= 0) return std::wstring();
+    const size_t idx = static_cast<size_t>(level - 1);
+    return idx < efforts.size() ? efforts[idx] : std::wstring();
+}
+
+// ── Model catalog fetch ─────────────────────────────────────────────────
+// GET {base}/models. OpenAI-compatible gateways answer {"data":[{"id":..}]};
+// Ollama answers {"models":[{"name":..}]}. Each entry may advertise its own
+// reasoning levels (a gateway's "efforts" field, OpenRouter's
+// supported_parameters), and those become the thinking menu; a model that
+// advertises nothing keeps the generic Off/Fast/Think/Deep ladder, which only
+// shapes temperature and max_tokens and never sends an unknown field.
+
+// Walks the named top-level array and builds one entry per object in it.
+// Braces inside strings are skipped, so a label such as "{beta}" cannot
+// throw the depth count off.
+std::vector<ChatModelEntry> ParseModelCatalog(const std::string& body,
+                                              const char* arrayKey,
+                                              const char* fieldKey) {
+    std::vector<ChatModelEntry> out;
+    const std::string key = std::string("\"") + arrayKey + "\"";
+    size_t arr = body.find(key);
+    if (arr == std::string::npos) return out;
+    arr = body.find('[', arr + key.size());
+    if (arr == std::string::npos) return out;
+    int depth = 0;
+    size_t objStart = std::string::npos;
+    for (size_t i = arr; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '"') {
+            ++i;
+            while (i < body.size()) {
+                if (body[i] == '\\') { i += 2; continue; }
+                if (body[i] == '"') break;
+                ++i;
+            }
+            continue;
+        }
+        if (c == '[') {
+            ++depth;
+        } else if (c == ']') {
+            --depth;
+            if (depth <= 0) break;
+        } else if (c == '{') {
+            ++depth;
+            if (depth == 2) objStart = i;
+        } else if (c == '}') {
+            if (depth == 2 && objStart != std::string::npos) {
+                const std::string obj = body.substr(objStart, i - objStart + 1);
+                std::string idRaw, nameRaw, effortsRaw;
+                if (ExtractJsonStringField(obj, fieldKey, &idRaw) && !idRaw.empty()) {
+                    ChatModelEntry e;
+                    e.id = JsonStringUnescape(idRaw);
+                    if (ExtractJsonStringField(obj, "name", &nameRaw) && !nameRaw.empty()) {
+                        e.label = JsonStringUnescape(nameRaw);
+                    }
+                    if (e.label.empty()) e.label = e.id;
+                    if (ExtractJsonStringField(obj, "efforts", &effortsRaw) &&
+                        !effortsRaw.empty()) {
+                        e.efforts = JsonStringUnescape(effortsRaw);
+                    } else if (obj.find("\"reasoning_effort\"") != std::string::npos ||
+                               obj.find("\"include_reasoning\"") != std::string::npos) {
+                        e.efforts = L"low,medium,high";
+                    }
+                    if (!e.id.empty()) out.push_back(std::move(e));
+                }
+                objStart = std::string::npos;
+            }
+            --depth;
+        }
+    }
+    // Long catalogs would make an unusable menu; the configured model is
+    // always first anyway and the list is sorted by the endpoint.
+    if (out.size() > 60) out.resize(60);
+    return out;
+}
+
+void ChatFetchModelsAsync();
+
+// The catalog belongs to one endpoint. Fetch when the user points the mod
+// somewhere else, when the list is old, or when the last attempt failed.
+bool ChatModelsNeedRefresh(const Settings& settings) {
+    if (settings.lookupBaseUrl.empty()) return false;
+    if (g_chatModelsState.load() == 1) return false;
+    {
+        std::lock_guard<std::mutex> lock(g_chatMutex);
+        if (!EqualsNoCase(g_chatModelsForUrl, settings.lookupBaseUrl)) return true;
+    }
+    const double at = g_chatModelsFetchedAt.load();
+    if (at <= 0.0) return true;
+    if (g_chatModelsState.load() == 3) return WallSeconds() - at > 30.0;
+    return WallSeconds() - at > 600.0;
+}
+
+// JSON headers for the catalog call. Same shape ChatWorkerLoop builds for
+// the stream, minus the SSE Accept: /models answers plain JSON.
+std::wstring ChatJsonHeaders(const Settings& settings) {
+    std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
+    bool hasAuth = false;
+    const std::wstring& custom = settings.lookupHeaders;
+    size_t start = 0;
+    while (start < custom.size()) {
+        size_t end = custom.find_first_of(L"\n;", start);
+        if (end == std::wstring::npos) end = custom.size();
+        std::wstring item = custom.substr(start, end - start);
+        start = end + 1;
+        const size_t first = item.find_first_not_of(L" \t\r");
+        if (first == std::wstring::npos) continue;
+        const size_t last = item.find_last_not_of(L" \t\r");
+        item = item.substr(first, last - first + 1);
+        if (item.empty()) continue;
+        if (_wcsnicmp(item.c_str(), L"Authorization:", 14) == 0) hasAuth = true;
+        headers += item;
+        headers += L"\r\n";
+    }
+    if (!settings.lookupApiKey.empty() && !hasAuth) {
+        headers += L"Authorization: Bearer ";
+        headers += settings.lookupApiKey;
+        headers += L"\r\n";
+    }
+    return headers;
+}
+
+void ChatFetchModelsAsync() {
+    const Settings settings = GetSettingsCopy();
+    if (settings.lookupBaseUrl.empty()) return;
+    if (g_chatModelsState.exchange(1) == 1) return;   // already in flight
+    const std::wstring url = settings.lookupBaseUrl;
+    const std::wstring headers = ChatJsonHeaders(settings);
+    g_layoutDirty = true;
+    std::thread([url, headers]() {
+        HttpEndpoint ep;
+        HttpResult res;
+        if (ParseHttpEndpoint(url, &ep)) {
+            std::wstring path = ep.path;
+            // The base URL may have been set to the full chat endpoint; the
+            // catalog lives beside it, not under it.
+            static constexpr wchar_t kChatSuffix[] = L"/chat/completions";
+            if (path.size() >= 17 && path.compare(path.size() - 17, 17, kChatSuffix) == 0) {
+                path.resize(path.size() - 17);
+            }
+            static constexpr wchar_t kSuffix[] = L"/models";
+            if (path.size() < 7 || path.compare(path.size() - 7, 7, kSuffix) != 0) {
+                path += kSuffix;
+            }
+            res = HttpPostJson(ep, path, std::string(), headers, L"GET");
+        }
+        const bool reachable = res.ok && res.status == 200;
+        std::vector<ChatModelEntry> catalog;
+        if (reachable) {
+            catalog = ParseModelCatalog(res.body, "data", "id");
+            if (catalog.empty()) {
+                catalog = ParseModelCatalog(res.body, "models", "name");
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_chatMutex);
+            if (reachable) {
+                // A 200 with no entries is still this endpoint's answer: keep
+                // the stamp so the menu does not refetch on every open.
+                g_chatModels = std::move(catalog);
+                g_chatModelsForUrl = url;
+            }
+        }
+        g_chatModelsFetchedAt.store(WallSeconds());
+        g_chatModelsState.store(reachable ? 2 : 3);
+        g_layoutDirty = true;
+    }).detach();
+}
+
+// ── Chip dropdowns ──────────────────────────────────────────────────────
+void ChatMenuClose() {
+    if (g_chatMenu == 0) return;
+    g_chatMenu = 0;
+    g_chatMenuHover = -1;
+    g_chatMenuPage = 0;
+    g_chatMenuFresh = true;
+    g_chatMenuItems.clear();
+    g_chatMenuActions.clear();
+    g_layoutDirty = true;
+}
+
+void ChatMenuOpen(int which) {
+    g_chatMenu = (g_chatMenu == which) ? 0 : which;
+    g_chatMenuHover = -1;
+    g_chatMenuPage = 0;
+    g_chatMenuFresh = true;
+    g_layoutDirty = true;
+    if (g_chatMenu == 1) {
+        const Settings settings = GetSettingsCopy();
+        if (ChatModelsNeedRefresh(settings)) ChatFetchModelsAsync();
+    }
+}
+
+// Cell action: >= 0 selects that index in the open menu's list, -1 is the
+// model menu's refresh row.
+void ChatMenuSelect(int action) {
+    const Settings settings = GetSettingsCopy();
+    if (g_chatMenu == 1) {
+        if (action == -2) {   // "More": next page, wrapping at the end
+            g_chatMenuPage += std::max(1, g_chatMenuPageSize);
+            g_chatMenuFresh = false;
+            g_chatMenuHover = -1;
+            g_layoutDirty = true;
+            return;
+        }
+        if (action < 0) {
+            ChatFetchModelsAsync();
+            return;
+        }
+        const std::vector<ChatModelEntry> models = ChatModelsSnapshot(settings);
+        if (action >= static_cast<int>(models.size())) return;
+        if (!EqualsNoCase(ChatModelName(settings), models[action].id)) {
+            // Empty id means "the configured model", which keeps the chip in
+            // step with Modules.LookupModel when the user edits it later.
+            g_chatUi.modelId = models[action].configured ? std::wstring()
+                                                         : models[action].id;
+            // The old level may not exist on the new model; hand control back
+            // to Modules.ChatThinking and let the chip clamp.
+            g_chatUi.thinkingOverride = -1;
+        }
+        ChatMenuClose();
+        return;
+    }
+    if (g_chatMenu == 2) {
+        const int steps = std::max(1, ChatThinkingSteps(settings));
+        if (action >= 0 && action < steps) {
+            g_chatUi.thinkingOverride = action;
+            g_chatUi.caretResetAt = NowSeconds();
+            ChatMenuClose();
+        }
+    }
 }
 
 // A model on this machine or the LAN: localhost, a private range, or *.local.
@@ -12336,13 +12788,6 @@ bool ChatEndpointIsLocal(const std::wstring& url) {
     return false;
 }
 
-void ChatCycleThinking() {
-    const Settings settings = GetSettingsCopy();
-    g_chatUi.thinkingOverride = (ChatThinkingLevel(settings) + 1) & 3;
-    g_chatUi.caretResetAt = NowSeconds();
-    g_layoutDirty = true;
-}
-
 // Prompts that describe what this chat actually does. The old set promised to read
 // the screen and the clipboard, which the composer does not do: a starter that
 // cannot work is worse than no starter at all.
@@ -12356,6 +12801,7 @@ const wchar_t* const kChatStarters[3] = {
 // model and thinking level survive, since those are preferences, not chat state.
 void ChatStartNewSession() {
     ChatUiState& ui = g_chatUi;
+    ChatMenuClose();
     if (ui.streaming) {
         g_chatStreamId.fetch_add(1);
         g_chatStreamDone.store(true);
@@ -12503,6 +12949,34 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     bool moved = false;
+
+    // An open menu owns Esc, the arrow keys and Enter, so a stray keystroke
+    // cannot send a half-typed message from behind it.
+    if (g_chatMenu != 0) {
+        const int cells = static_cast<int>(g_chatMenuActions.size());
+        if (vk == VK_ESCAPE) {
+            ChatMenuClose();
+            return true;
+        }
+        if (vk == VK_DOWN || vk == VK_UP) {
+            if (cells > 0) {
+                const int step = (vk == VK_DOWN) ? 1 : -1;
+                g_chatMenuHover = (g_chatMenuHover < 0)
+                                      ? (step > 0 ? 0 : cells - 1)
+                                      : ((g_chatMenuHover + step) % cells + cells) % cells;
+                g_layoutDirty = true;
+            }
+            return true;
+        }
+        if (vk == VK_RETURN) {
+            if (g_chatMenuHover >= 0 && g_chatMenuHover < cells) {
+                ChatMenuSelect(g_chatMenuActions[static_cast<size_t>(g_chatMenuHover)]);
+            } else {
+                ChatMenuClose();
+            }
+            return true;
+        }
+    }
 
     switch (vk) {
         case VK_TAB:
@@ -12733,6 +13207,25 @@ bool HandleChatClick(int x, int y) {
                py >= r.top - pad && py <= r.bottom + pad;
     };
 
+    // A menu is modal inside the card: the click that picks a row, and the
+    // click that dismisses it, both stop here. Nothing behind it reacts.
+    if (!mini && g_chatMenu != 0) {
+        for (size_t i = 0; i < g_chatMenuItems.size() && i < g_chatMenuActions.size();
+             ++i) {
+            if (hitRect(g_chatMenuItems[i], pt.x, pt.y, 1.0f)) {
+                ChatMenuSelect(g_chatMenuActions[i]);
+                return true;
+            }
+        }
+        if ((g_chatMenu == 1 && hitRect(g_chatChipModelRect, pt.x, pt.y, 4.0f)) ||
+            (g_chatMenu == 2 && hitRect(g_chatChipThinkRect, pt.x, pt.y, 4.0f))) {
+            ChatMenuClose();
+            return true;
+        }
+        ChatMenuClose();
+        return true;
+    }
+
     // History view: it is a page of the tab, so while it is open nothing behind it
     // is live. The back arrow returns to the chat, a row reopens that conversation,
     // and any other click is swallowed rather than reaching a control the user
@@ -12822,12 +13315,11 @@ bool HandleChatClick(int x, int y) {
         return true;
     }
     if (!mini && hitRect(g_chatChipModelRect, pt.x, pt.y, 4.0f)) {
-        ui.modelIndex = (ui.modelIndex + 1) % kChatModelChoices;
-        g_layoutDirty = true;
+        ChatMenuOpen(1);
         return true;
     }
     if (!mini && hitRect(g_chatChipThinkRect, pt.x, pt.y, 4.0f)) {
-        ChatCycleThinking();
+        ChatMenuOpen(2);
         return true;
     }
 
@@ -12909,8 +13401,8 @@ bool HandleChatClick(int x, int y) {
                 else ChatSubmit(g_hwnd);
                 return true;
             case 4: ui.scroll = 0.0f; g_layoutDirty = true; return true;
-            case 5: ui.modelIndex = (ui.modelIndex + 1) % kChatModelChoices; g_layoutDirty = true; return true;
-            case 6: ChatCycleThinking(); return true;
+            case 5: ChatMenuOpen(1); return true;
+            case 6: ChatMenuOpen(2); return true;
             default: break;
         }
     }
@@ -12962,6 +13454,7 @@ struct ChatJob {
     std::wstring system;
     std::vector<std::pair<bool, std::wstring>> messages;   // first = true when user
     int thinking = 1;
+    std::wstring effort;   // reasoning_effort token, when the model advertises one
 };
 
 std::mutex g_chatJobMutex;
@@ -13066,12 +13559,21 @@ std::string ChatBodyFor(const ChatJob& job) {
         body += QuickLookup::JsonEscapeUtf8(m.second);
         body += "\"}";
     }
-    body += "],\"temperature\":";
-    sprintf_s(num, ARRAYSIZE(num), "%.2f", temp);
-    body += num;
-    body += ",\"max_tokens\":";
+    body += "],\"max_tokens\":";
     sprintf_s(num, ARRAYSIZE(num), "%d", maxTokens);
     body += num;
+    if (!job.effort.empty()) {
+        // The catalog said this model takes an effort token, so send the one
+        // the user picked. Temperature is left out on purpose: reasoning
+        // models commonly reject anything but the default.
+        body += ",\"reasoning_effort\":\"";
+        body += QuickLookup::JsonEscapeUtf8(job.effort);
+        body += "\"";
+    } else {
+        body += ",\"temperature\":";
+        sprintf_s(num, ARRAYSIZE(num), "%.2f", temp);
+        body += num;
+    }
     body += ",\"stream\":true}";
     return body;
 }
@@ -13413,6 +13915,30 @@ std::wstring ChatStateDigest() {
 
 void ChatPump() {
     ChatUiState& ui = g_chatUi;
+    // Five minutes away ends the conversation. Entering the Ask tab (or the
+    // hotkey card) after that long starts a fresh session; ChatStartNewSession
+    // archives the old one, so History still has it. The clock is refreshed on
+    // every frame the surface is up, so "inactivity" is measured from the last
+    // time it was actually on screen.
+    {
+        static bool chatWasOpen = false;
+        const bool chatNowOpen = ChatTabIsOpen();
+        const double nowWall = WallSeconds();
+        if (chatNowOpen && !chatWasOpen) {
+            if (g_chatLastActiveWall > 0.0 &&
+                nowWall - g_chatLastActiveWall > kChatSessionIdleSec) {
+                ChatStartNewSession();
+            }
+            g_chatLastActiveWall = nowWall;
+            // Warm the catalog in the background so the model menu opens
+            // with real choices instead of only the configured model.
+            const Settings settings = GetSettingsCopy();
+            if (ChatModelsNeedRefresh(settings)) ChatFetchModelsAsync();
+        } else if (chatNowOpen) {
+            g_chatLastActiveWall = nowWall;
+        }
+        chatWasOpen = chatNowOpen;
+    }
     ChatSyncKeyboard();
     // Self-healing hotkey: if another app owned the combination when the window was
     // created, RegisterHotKey failed once and was never retried, leaving the chat
@@ -13446,6 +13972,7 @@ void ChatPump() {
             job.system += ChatActionBrief();
             job.system += ChatStateDigest();
             job.thinking = ChatThinkingLevel(settings);
+            job.effort = ChatEffortFor(settings);
             g_chatFallback.store(false, std::memory_order_relaxed);
 
             // Recent turns only, oldest first, newest user turn last.
@@ -13625,17 +14152,14 @@ void SeekMediaToTicks(int64_t targetTicks);
 
 void HandleStatusClickAtPoint(HWND, LPARAM) {}
 
-void StartFocusTimer(int minutes, bool isBreak, int extraSeconds = 0) {
-    // extraSeconds carries the seconds a user typed straight into the Timer tab's
-    // hero number (MM:SS); every other caller leaves it at 0.
-    const int total = std::max(1, minutes * 60 + extraSeconds);
+void StartFocusTimer(int minutes, bool isBreak) {
     {
         std::lock_guard lock(g_stateMutex);
         g_state.timer.active = true;
         g_state.timer.running = true;
         g_state.timer.isBreak = isBreak;
-        g_state.timer.totalSeconds = total;
-        g_state.timer.endsAt = NowSeconds() + total;
+        g_state.timer.totalSeconds = minutes * 60;
+        g_state.timer.endsAt = NowSeconds() + minutes * 60;
         g_state.timer.remainingAtPause = 0.0;
         g_state.timer.justFinished = false;
     }
@@ -13676,153 +14200,13 @@ void StopFocusTimer() {
 // session exists. Pending choices live here so they survive across frames; a
 // running session always wins for what the countdown shows.
 int g_timerTabMinutes = 25;
-int g_timerTabSeconds = 0;   // only non-zero when typed straight into the hero
 bool g_timerTabBreak = false;
-// Set when a session is started from the Timer tab: that tab keeps the surface
-// (Start morphs into Pause/Stop in place) instead of the island swapping itself
-// for the collapsed ring pill. Cleared when the island collapses, the timer ends,
-// or the user moves to another tab -- from then on the live pill behaves as usual.
-bool g_timerTabOwnsSurface = false;
 
-// Inline editor for the hero number. Tapping the minutes half or the seconds
-// half of the big time picks which one the digits go to -- there is no separator
-// to type, and a MIN / SEC label under the number says what is live. Everything
-// else (ruler, presets, -/+) keeps using whole minutes.
-struct TimerEditState {
-    bool active = false;
-    int part = 0;            // 0 = minutes, 1 = seconds
-    std::wstring buffer;     // digits typed for that half (empty = unchanged)
-    double caretResetAt = 0.0;
-    double lastInputAt = 0.0;
-    HWND prevForeground = nullptr;
-};
-TimerEditState g_timerEdit;
-
-void BeginTimerEdit(HWND hwnd, int part) {
-    const bool wasActive = g_timerEdit.active;
-    g_timerEdit.active = true;
-    g_timerEdit.part = part == 1 ? 1 : 0;
-    g_timerEdit.buffer.clear();
-    g_timerEdit.caretResetAt = NowSeconds();
-    g_timerEdit.lastInputAt = g_timerEdit.caretResetAt;
-    if (!wasActive) {
-        HWND fg = GetForegroundWindow();
-        g_timerEdit.prevForeground = (fg && fg != hwnd) ? fg : nullptr;
-        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if (ex & WS_EX_NOACTIVATE) {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
-        }
-        ForceForeground(hwnd);
-    }
-    g_layoutDirty = true;
-}
-
-void EndTimerEdit(HWND hwnd, bool restoreFocus) {
-    HWND previous = g_timerEdit.prevForeground;
-    const bool hadFocus = GetForegroundWindow() == hwnd;
-    g_timerEdit = TimerEditState{};
-    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
-    if (restoreFocus && hadFocus && previous && IsWindow(previous) && IsWindowVisible(previous)) {
-        SetForegroundWindow(previous);
-    }
-    g_layoutDirty = true;
-}
-
-// Writes the typed digits into the half being edited. An empty buffer leaves the
-// pick alone, so a tap-and-do-nothing never changes the timer.
-void ApplyTimerBuffer() {
-    if (g_timerEdit.buffer.empty()) return;
-    int v = 0;
-    for (wchar_t c : g_timerEdit.buffer) v = v * 10 + static_cast<int>(c - L'0');
-    if (g_timerEdit.part == 1) {
-        g_timerTabSeconds = std::min(59, v);
-    } else {
-        g_timerTabMinutes = std::min(TimerTabLayout::kMaxMinutes, v);
-    }
-    // 0:00 is not a timer; the shortest pick is one second.
-    if (g_timerTabMinutes * 60 + g_timerTabSeconds < 1) g_timerTabSeconds = 1;
-    g_timerEdit.buffer.clear();
-}
-
-void CommitTimerEdit(HWND hwnd, bool restoreFocus) {
-    if (!g_timerEdit.active) return;
-    ApplyTimerBuffer();
-    EndTimerEdit(hwnd, restoreFocus);
-}
-
-bool HandleTimerEditChar(wchar_t ch) {
-    if (!g_timerEdit.active) return false;
-    // Digits only: which half they land in was decided by the tap.
-    if (ch < L'0' || ch > L'9') return true;
-    TimerEditState& e = g_timerEdit;
-    if (e.buffer.size() >= 2) e.buffer.erase(0, 1);   // a numeric field keeps the last two
-    e.buffer.push_back(ch);
-    e.caretResetAt = NowSeconds();
-    e.lastInputAt = e.caretResetAt;
-    g_layoutDirty = true;
-    return true;
-}
-
-bool HandleTimerEditKeyDown(HWND hwnd, WPARAM vk) {
-    if (!g_timerEdit.active) return false;
-    TimerEditState& e = g_timerEdit;
-    const auto touched = [&]() {
-        e.caretResetAt = NowSeconds();
-        e.lastInputAt = e.caretResetAt;
-        g_layoutDirty = true;
-    };
-    const auto switchPart = [&](int part) {
-        ApplyTimerBuffer();   // keep what was typed in the half being left
-        e.part = part;
-        touched();
-    };
-    switch (vk) {
-        case VK_RETURN:
-            CommitTimerEdit(hwnd, true);
-            return true;
-        case VK_ESCAPE:
-            EndTimerEdit(hwnd, true);   // cancel: the previous pick stands
-            return true;
-        case VK_BACK:
-            if (!e.buffer.empty()) e.buffer.pop_back();
-            touched();
-            return true;
-        case VK_DELETE:
-            e.buffer.clear();
-            touched();
-            return true;
-        case VK_LEFT:
-        case VK_UP:
-        case VK_HOME:
-            switchPart(0);
-            return true;
-        case VK_RIGHT:
-        case VK_DOWN:
-        case VK_END:
-            switchPart(1);
-            return true;
-        default:
-            // The island owns the keyboard while the number is being typed.
-            return true;
-    }
-}
-
-// Called before every left click: an edit ends when the click is not on the hero.
-void TimerEditCommitIfOutside(int clientX, int clientY) {
-    if (!g_timerEdit.active) return;
-    const MediaContentPoint pt = PanelContentFromClient(clientX, clientY, 7);
-    const bool onHero = pt.valid && pt.y >= TimerTabLayout::kTimeY &&
-                        pt.y <= TimerTabLayout::kTimeY + TimerTabLayout::kTimeH;
-    if (!onHero) CommitTimerEdit(g_hwnd, false);
-}
-
-struct TimerHit { int action = 0; int minutes = 0; int part = 0; };
+struct TimerHit { int action = 0; int minutes = 0; };
 
 // Hit test for the Timer tab, in the coordinates PanelContentFromClient hands
 // out (relative to the published card rect). action: 0 none, 1..3 preset,
-// 7 minus, 8 plus, 10 primary action, 11 stop/clear, 13 ruler, 14 mode pill,
-// 15 hero number (start typing an exact MM:SS).
+// 7 minus, 8 plus, 10 primary action, 11 stop/clear, 13 ruler, 14 mode pill.
 TimerHit TimerTabHitTest(int clientX, int clientY) {
     TimerHit hit;
     const MediaContentPoint pt = PanelContentFromClient(clientX, clientY, 7);
@@ -13870,14 +14254,6 @@ TimerHit TimerTabHitTest(int clientX, int clientY) {
 
     if (locked) return hit;  // the picker is read-only during a session
 
-    // The hero number: the left half types minutes, the right half types seconds.
-    // No separator to remember, and the label says which half is live.
-    if (inBox(0.0f, kTimeY, W, kTimeH)) {
-        hit.action = 15;
-        hit.part = px >= W * 0.5f ? 1 : 0;
-        return hit;
-    }
-
     // Round - / + buttons and the ruler between them.
     if (inBox(kPadX, kRulerY, kRulerBtn, kRulerBtn)) { hit.action = 7; return hit; }
     if (inBox(W - kPadX - kRulerBtn, kRulerY, kRulerBtn, kRulerBtn)) {
@@ -13917,27 +14293,20 @@ bool HandleTimerClick(int clientX, int clientY) {
     switch (hit.action) {
         case 1: case 2: case 3:
             g_timerTabMinutes = kPresets[hit.action - 1];
-            g_timerTabSeconds = 0;
             break;
         case 7:
             g_timerTabMinutes =
                 std::max(TimerTabLayout::kMinMinutes, g_timerTabMinutes - 1);
-            g_timerTabSeconds = 0;
             break;
         case 8:
             g_timerTabMinutes =
                 std::min(TimerTabLayout::kMaxMinutes, g_timerTabMinutes + 1);
-            g_timerTabSeconds = 0;
             break;
         case 13:
             g_timerTabMinutes =
                 std::max(TimerTabLayout::kMinMinutes,
                          std::min(TimerTabLayout::kMaxMinutes, hit.minutes));
-            g_timerTabSeconds = 0;
             break;
-        case 15:
-            BeginTimerEdit(g_hwnd, hit.part);
-            return true;
         case 14:
             g_timerTabBreak = !g_timerTabBreak;
             break;
@@ -13952,10 +14321,7 @@ bool HandleTimerClick(int clientX, int clientY) {
             } else if (timer.justFinished) {
                 StopFocusTimer();
             } else if (!timer.active) {
-                StartFocusTimer(g_timerTabMinutes, g_timerTabBreak, g_timerTabSeconds);
-                // Started from this tab: keep this tab (button morphs to Pause/Stop,
-                // hero counts down) instead of handing the island to the ring pill.
-                g_timerTabOwnsSurface = true;
+                StartFocusTimer(g_timerTabMinutes, g_timerTabBreak);
             } else {
                 ToggleTimerPause();
             }
@@ -15218,8 +15584,12 @@ class Renderer {
         // True while the island is collapsing to nothing (auto-hide / fullscreen).
         islandHiding_ = primary.width < 1.0f && primary.height < 1.0f && !secondary;
 
-        const float hoverScale = (settings.expandOnHover && (hover || pinned)) ? 1.025f : 1.0f;
-        const float scale = hoverScale;
+        // No hover zoom (user request). The pill used to scale up 2.5% whenever the
+        // pointer was over it or it was pinned, which on the Ask card moved every
+        // word under the cursor and read as the island twitching bigger. Hover can
+        // still expand the island when ExpandOnHover is set; it no longer resizes
+        // a surface that is already drawn. Widget hover states are unaffected.
+        const float scale = 1.0f;
         hoverScale_ = scale;
 
 
@@ -16276,12 +16646,12 @@ class Renderer {
         target_->GetTransform(&contentBase);
         float morphP = 1.0f;
         if (morphActive_) {
-            morphP = Clamp(static_cast<float>(now - morphStart_) / 0.28, 0.0f, 1.0f);
+            morphP = Clamp(static_cast<float>(now - morphStart_) / kUiMorphSec, 0.0f, 1.0f);
             if (morphP >= 1.0f) morphActive_ = false;
         }
         bool morphPushed = false;
         if (morphP < 1.0f) {
-            const float eased = SmoothStep01(morphP);
+            const float eased = EaseInOutCubic01(morphP);
             if (!morphLayer_ && FAILED(target_->CreateLayer(&morphLayer_))) morphLayer_.Reset();
             if (morphLayer_) {
                 target_->PushLayer(D2D1::LayerParameters(unscaledRect, nullptr,
@@ -19132,29 +19502,53 @@ class Renderer {
         const double nowSec = NowSeconds();
         const bool timerOn = timer.active || timer.justFinished;
 
-        // Width eases over 220ms: the pill grows into the timer chip instead of
-        // snapping by 60px the moment a session starts.
-        float mixDt = dockTimerMixAt_ > 0.0
-                          ? Clamp(static_cast<float>(nowSec - dockTimerMixAt_), 0.0f, 0.1f)
-                          : 0.016f;
-        dockTimerMixAt_ = nowSec;
-        {
-            const float target = timerOn ? 1.0f : 0.0f;
-            dockTimerMix_ += (target - dockTimerMix_) * Clamp(mixDt / 0.22f, 0.0f, 1.0f);
-            if (std::fabs(dockTimerMix_ - target) < 0.01f) {
-                dockTimerMix_ = target;
-            } else {
-                paintAnimUntil_ = nowSec + 0.05;   // keep frames coming until it settles
-            }
+        // The chip is introduced on the SAME spring the collapsed pill's width
+        // rides (render loop: 380/26 growing, 200/28 shrinking, with the style
+        // and speed multipliers), so the dock chip and the mini timer grow at
+        // one speed instead of two. The pill width here and the chip inside it
+        // are both driven by this one value.
+        // A gap in our own call history (the card was collapsed, or Chat mini
+        // was up) means the chip's presence is not on screen to be animated:
+        // snap it to the settled state instead of replaying the grow on expand.
+        const bool dockFresh = dockTimerSpringAt_ <= 0.0 ||
+                               (nowSec - dockTimerSpringAt_) > 0.25;
+        const float dockDt = dockFresh
+                                 ? 0.016f
+                                 : Clamp(static_cast<float>(nowSec - dockTimerSpringAt_),
+                                         0.001f, 0.05f);
+        dockTimerSpringAt_ = nowSec;
+        if (dockFresh) dockTimerSpring_.Reset(timerOn ? 1.0f : 0.0f);
+        float dockStyleStiff = 1.0f;
+        float dockStyleDamp = 1.0f;
+        if (settings.animationStyle == AnimationStyle::Smooth) {
+            dockStyleDamp = 1.35f;
+        } else if (settings.animationStyle == AnimationStyle::Bouncy) {
+            dockStyleStiff = 1.1f;
+            dockStyleDamp = 0.70f;
+        } else if (settings.animationStyle == AnimationStyle::Snappy) {
+            dockStyleStiff = 1.5f;
+            dockStyleDamp = 1.25f;
         }
-        const float timerMix = dockTimerMix_;
+        dockTimerSpring_.target = timerOn ? 1.0f : 0.0f;
+        const bool dockGrowing = dockTimerSpring_.target > dockTimerSpring_.value;
+        dockTimerSpring_.Step(dockDt * settings.animationSpeed,
+                              (dockGrowing ? 380.0f : 200.0f) * dockStyleStiff,
+                              (dockGrowing ? 26.0f : 28.0f) * dockStyleDamp);
+        const float timerMix = Clamp(dockTimerSpring_.value, 0.0f, 1.0f);
+        if (std::fabs(dockTimerSpring_.value - dockTimerSpring_.target) > 0.001f ||
+            std::fabs(dockTimerSpring_.velocity) > 0.001f) {
+            paintAnimUntil_ = nowSec + 0.05;   // keep frames coming until it settles
+        }
         g_dockHitTimer.store(static_cast<int>(timerMix * 1000.0f), std::memory_order_relaxed);
-        PublishDockGeometry(rect);
-        if (n <= 0) return;
-
         const float contentH = rect.bottom - rect.top;
         float t = Clamp((contentH - 56.0f) / 64.0f, 0.0f, 1.0f);
         const float dockAlpha = t * t * (3.0f - 2.0f * t);
+        // The hit geometry is live only on frames that actually paint the pill.
+        // Below it the published rect is still correct (that is what the geometry
+        // is for), but there is nothing there to click.
+        g_dockHitLive.store(n > 0 && dockAlpha > 0.01f ? 1 : 0, std::memory_order_relaxed);
+        PublishDockGeometry(rect);
+        if (n <= 0) return;
         if (dockAlpha <= 0.01f) return;   // collapsed: no pill yet
 
         const float rowW = DockLayout::RowWidth(n);
@@ -19205,12 +19599,21 @@ class Renderer {
                            float mix) {
         const float gap = DockLayout::kTimerGap;
         const float divX = rowRight + gap;
-        const float chipX = divX + DockLayout::kTimerDividerW + gap;
         const float chipW = DockLayout::kTimerChipW;
-        (void)pill;
         const float chipH = DockLayout::kTimerChipH;
-        const D2D1_RECT_F chip = D2D1::RectF(chipX, btnCy - chipH * 0.5f, chipX + chipW,
-                                             btnCy + chipH * 0.5f);
+        // Unroll the chip from the pill's inner right edge on the SAME value
+        // that grows the pill: the pill makes room and the chip appears inside
+        // it. Growing it rightwards from a fixed offset pushed its box past
+        // the pill's rounded end while it was still narrow.
+        const float pillInnerRight = pill.right - DockLayout::kPillPadX;
+        const float drawnW = chipW * mix;
+        const D2D1_RECT_F chip = D2D1::RectF(pillInnerRight - drawnW, btnCy - chipH * 0.5f,
+                                             pillInnerRight, btnCy + chipH * 0.5f);
+        // Contents exist only once the box can hold them: drawing the number
+        // into a narrow rect with CLIP chopped it mid-glyph while it grew. They
+        // fade in over the last of the grow, already in their final place.
+        const float widthP = Clamp(drawnW / chipW, 0.0f, 1.0f);
+        const float contentA = SmoothStep01(Clamp((widthP - 0.92f) / 0.08f, 0.0f, 1.0f));
 
         // Divider: the pill's own hairline, so the chip reads as a separate block
         // without a second border or a second background.
@@ -19241,51 +19644,63 @@ class Renderer {
                 cb);
         }
 
-        // Progress rule along the bottom inset of the chip.
-        const float trackL = chip.left + 8.0f;
-        const float trackR = chip.right - 8.0f;
-        const float trackY = chip.bottom - 4.0f;
-        if (ID2D1SolidColorBrush* track = AcquireBrush(
-                WithAlpha(material_.textTertiary, 0.16f * settingsOpacity_ * dockAlpha))) {
-            target_->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(trackL, trackY - 1.0f, trackR, trackY + 1.0f), 1.0f, 1.0f),
-                track);
-        }
-        const float fillTo = trackL + (trackR - trackL) * (finished ? 1.0f : frac);
-        if (fillTo > trackL + 0.5f) {
-            if (ID2D1SolidColorBrush* fill = AcquireBrush(
-                    WithAlpha(currentAccent_, (finished ? 1.0f : 0.85f) * settingsOpacity_ * dockAlpha))) {
+        // Progress rule along the bottom inset of the chip (with the contents,
+        // so it never paints into a box narrower than its own insets).
+        if (contentA > 0.01f) {
+            const float trackL = chip.left + 8.0f;
+            const float trackR = chip.right - 8.0f;
+            const float trackY = chip.bottom - 4.0f;
+            if (ID2D1SolidColorBrush* track = AcquireBrush(
+                    WithAlpha(material_.textTertiary,
+                              0.16f * contentA * settingsOpacity_ * dockAlpha))) {
                 target_->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(trackL, trackY - 1.0f, fillTo, trackY + 1.0f), 1.0f, 1.0f),
-                    fill);
+                    D2D1::RoundedRect(D2D1::RectF(trackL, trackY - 1.0f, trackR, trackY + 1.0f), 1.0f, 1.0f),
+                    track);
+            }
+            const float fillTo = trackL + (trackR - trackL) * (finished ? 1.0f : frac);
+            if (fillTo > trackL + 0.5f) {
+                if (ID2D1SolidColorBrush* fill = AcquireBrush(
+                        WithAlpha(currentAccent_,
+                                  (finished ? 1.0f : 0.85f) * contentA *
+                                      settingsOpacity_ * dockAlpha))) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(trackL, trackY - 1.0f, fillTo, trackY + 1.0f), 1.0f, 1.0f),
+                        fill);
+                }
             }
         }
 
         // Glyph: the same clock geometry the timer badge uses, at chip scale.
-        const float glyphA = (finished ? 0.95f : (running ? 0.9f : 0.6f)) * dockAlpha;
-        if (ID2D1SolidColorBrush* gb = AcquireBrush(
-                WithAlpha(finished ? currentAccent_ : material_.textPrimary,
-                          glyphA * settingsOpacity_))) {
-            DrawDockIcon(D2D1::Point2F(chip.left + 12.0f, chip.top + chipH * 0.5f - 1.0f), 12.0f, 7, gb);
+        if (contentA > 0.01f) {
+            const float glyphA =
+                (finished ? 0.95f : (running ? 0.9f : 0.6f)) * contentA * dockAlpha;
+            if (ID2D1SolidColorBrush* gb = AcquireBrush(
+                    WithAlpha(finished ? currentAccent_ : material_.textPrimary,
+                              glyphA * settingsOpacity_))) {
+                DrawDockIcon(D2D1::Point2F(chip.left + 12.0f, chip.top + chipH * 0.5f - 1.0f), 12.0f, 7, gb);
+            }
         }
 
         wchar_t value[32] = {};
         if (finished) {
-            wcscpy_s(value, Loc(timer.isBreak ? L"Break done" : L"Focus done"));
+            wcscpy_s(value, Loc(L"Done"));   // "Focus done" cannot fit a 60px chip
         } else {
             const int rem = static_cast<int>(std::ceil(remaining));
             swprintf_s(value, L"%d:%02d", rem / 60, rem % 60);
         }
-        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            const D2D1_COLOR_F ink = finished ? currentAccent_
-                                              : (running ? material_.textPrimary : material_.textSecondary);
-            const float textA = (finished ? 1.0f : (running ? 0.95f : 0.7f)) * settingsOpacity_ * dockAlpha;
-            target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), tf,
-                               D2D1::RectF(chip.left + 22.0f, chip.top, chip.right - 4.0f, chip.bottom - 2.0f),
-                               AcquireBrush(WithAlpha(ink, textA)), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        if (contentA > 0.01f) {
+            if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                const D2D1_COLOR_F ink = finished ? currentAccent_
+                                                  : (running ? material_.textPrimary : material_.textSecondary);
+                const float textA = (finished ? 1.0f : (running ? 0.95f : 0.7f)) *
+                                     contentA * settingsOpacity_ * dockAlpha;
+                target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), tf,
+                                   D2D1::RectF(chip.left + 22.0f, chip.top, chip.right - 4.0f, chip.bottom - 2.0f),
+                                   AcquireBrush(WithAlpha(ink, textA)), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
         }
 
         // The countdown is a live clock, but it ticks once a second: the render
@@ -19361,121 +19776,25 @@ class Renderer {
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
-        // Five seconds without a keystroke commits the typed number and leaves
-        // edit mode. Editing keeps frames coming, so this is checked here rather
-        // than from a timer.
-        if (g_timerEdit.active &&
-            (locked || nowSec - g_timerEdit.lastInputAt > 5.0)) {
-            CommitTimerEdit(g_hwnd, true);
+        // Hero number: session remaining, or the pending pick while idle.
+        wchar_t big[32] = {};
+        if (finished) {
+            wcscpy_s(big, L"0:00");
+        } else if (active) {
+            const int rem = static_cast<int>(std::ceil(remaining));
+            swprintf_s(big, L"%d:%02d", rem / 60, rem % 60);
+        } else {
+            swprintf_s(big, L"%d:00", g_timerTabMinutes);
         }
-        const bool editing = g_timerEdit.active && !locked;
-
-        // The pending pick, split into the two halves the editor understands.
-        wchar_t mmBuf[8] = {}, ssBuf[8] = {};
-        swprintf_s(mmBuf, L"%d", g_timerTabMinutes);
-        swprintf_s(ssBuf, L"%02d", g_timerTabSeconds);
-        std::wstring mmText = mmBuf;
-        std::wstring ssText = ssBuf;
-        bool mmDim = false, ssDim = false;   // empty buffer -> dim placeholder
-        if (editing) {
-            if (g_timerEdit.part == 0) {
-                if (g_timerEdit.buffer.empty()) mmDim = true;
-                else mmText = g_timerEdit.buffer;
-            } else {
-                if (g_timerEdit.buffer.empty()) ssDim = true;
-                else ssText = g_timerEdit.buffer;
-            }
-        }
-
-        const D2D1_RECT_F heroBox = D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH);
         if (IDWriteTextFormat* tf = hugeTextFormat_.Get()) {
-            // The shared DWrite formats keep the alignment of whichever tab
-            // painted last, so the hero pins its own.
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            if (!editing) {
-                // Session remaining, or the pending pick while idle.
-                std::wstring hero;
-                if (finished) {
-                    hero = L"0:00";
-                } else if (active) {
-                    const int rem = static_cast<int>(std::ceil(remaining));
-                    wchar_t buf[32] = {};
-                    swprintf_s(buf, L"%d:%02d", rem / 60, rem % 60);
-                    hero = buf;
-                } else {
-                    hero = mmText + L":" + ssText;
-                }
-                const float heroAlpha =
-                    finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
-                target_->DrawTextW(hero.c_str(), static_cast<UINT32>(hero.size()), tf, heroBox,
-                                   AcquireBrush(WithAlpha(finished ? currentAccent_
-                                                                   : material_.textPrimary,
-                                                          heroAlpha * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            } else {
-                // Draw MM / : / SS as three measured pieces so the half being
-                // typed can be accent while the other stays readable.
-                const float mmW = MeasureAdvance(mmText, tf);
-                const float colW = MeasureAdvance(L":", tf);
-                const float ssW = MeasureAdvance(ssText, tf);
-                const float totalW = mmW + colW + ssW;
-                const float left = (L + R) * 0.5f - totalW * 0.5f;
-                const float opacity = settingsOpacity_;
-                const auto piece = [&](const std::wstring& s, float x, float w,
-                                       ID2D1SolidColorBrush* brush) {
-                    target_->DrawTextW(
-                        s.c_str(), static_cast<UINT32>(s.size()), tf,
-                        D2D1::RectF(x, T + kTimeY, x + w + 2.0f, T + kTimeY + kTimeH), brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                };
-                const bool editMin = g_timerEdit.part == 0;
-                piece(mmText, left, mmW,
-                      AcquireBrush(WithAlpha(editMin ? currentAccent_ : material_.textPrimary,
-                                             (mmDim ? 0.30f : (editMin ? 1.0f : 0.55f)) * opacity)));
-                piece(L":", left + mmW, colW,
-                      AcquireBrush(WithAlpha(material_.textPrimary, 0.45f * opacity)));
-                piece(ssText, left + mmW + colW, ssW,
-                      AcquireBrush(WithAlpha(editMin ? material_.textPrimary : currentAccent_,
-                                             (ssDim ? 0.30f : (editMin ? 0.55f : 1.0f)) * opacity)));
-
-                const float segLeft = editMin ? left : left + mmW + colW;
-                const float segW = editMin ? mmW : ssW;
-                // Underline marks the live half even when the caret is blinking off.
-                target_->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(segLeft, T + kTimeY + kTimeH - 6.0f,
-                                                  segLeft + segW, T + kTimeY + kTimeH - 3.0f),
-                                      1.5f, 1.5f),
-                    AcquireBrush(WithAlpha(currentAccent_, 0.55f * opacity)));
-                const bool caretOn =
-                    std::fmod(std::max(0.0, nowSec - g_timerEdit.caretResetAt), 1.0) < 0.55;
-                if (caretOn) {
-                    const float caretX = segLeft + segW + 1.0f;
-                    target_->DrawLine(
-                        D2D1::Point2F(caretX, T + kTimeY + kTimeH * 0.18f),
-                        D2D1::Point2F(caretX, T + kTimeY + kTimeH * 0.82f),
-                        AcquireBrush(WithAlpha(currentAccent_, 0.95f * opacity)), 2.0f);
-                }
-                // MIN / SEC under each half: the answer to "what am I typing".
-                if (IDWriteTextFormat* lf = smallTextFormat_.Get()) {
-                    lf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    const float labY = T + kTimeY + kTimeH;
-                    const wchar_t* minLabel = L"MIN";
-                    const wchar_t* secLabel = L"SEC";
-                    target_->DrawTextW(minLabel, 3, lf,
-                                       D2D1::RectF(left - 8.0f, labY, left + mmW + 8.0f,
-                                                   labY + 11.0f),
-                                       AcquireBrush(WithAlpha(
-                                           editMin ? currentAccent_ : material_.textTertiary,
-                                           (editMin ? 0.95f : 0.45f) * opacity)));
-                    target_->DrawTextW(secLabel, 3, lf,
-                                       D2D1::RectF(left + mmW + colW - 8.0f, labY,
-                                                   left + totalW + 8.0f, labY + 11.0f),
-                                       AcquireBrush(WithAlpha(
-                                           editMin ? material_.textTertiary : currentAccent_,
-                                           (editMin ? 0.45f : 0.95f) * opacity)));
-                }
-                paintAnimUntil_ = nowSec + 0.05;   // keep the blink ticking
-            }
+            const float heroAlpha =
+                finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
+            target_->DrawTextW(big, static_cast<UINT32>(wcslen(big)), tf,
+                               D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH),
+                               AcquireBrush(WithAlpha(finished ? currentAccent_
+                                                               : material_.textPrimary,
+                                                      heroAlpha * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
         // Minute ruler. Idle it is the picker (knob = pending minutes); with a
@@ -19484,16 +19803,16 @@ class Renderer {
         const float midY = T + kRulerY + kRulerBtn * 0.5f;
         const float trackL = L + TrackLeft();
         const float trackR = L + TrackRight(W);
-        // The strip is the PICKER, never a progress bar: it keeps showing the
-        // chosen duration while a session runs. Progress lives in the hero number
-        // counting down and in the collapsed pill's ring -- reusing the ruler for
-        // elapsed time made one control mean two different things.
-        const float pickMinutes = static_cast<float>(g_timerTabMinutes) +
-                                  static_cast<float>(g_timerTabSeconds) / 60.0f;
-        const float passedFrac = Clamp(
-            (pickMinutes - static_cast<float>(kMinMinutes)) /
-                static_cast<float>(kMaxMinutes - kMinMinutes),
-            0.0f, 1.0f);
+        const float knobFrac =
+            finished
+                ? 1.0f
+                : (active && timer.totalSeconds > 0
+                       ? Clamp(static_cast<float>(
+                                   1.0 - remaining /
+                                             static_cast<double>(timer.totalSeconds)),
+                               0.0f, 1.0f)
+                       : Clamp(KnobFraction(g_timerTabMinutes), 0.0f, 1.0f));
+        const float passedFrac = knobFrac;
 
         // Round - / + buttons flanking the ruler.
         for (int side = 0; side < 2; ++side) {
@@ -19552,8 +19871,7 @@ class Renderer {
             const float x = presetX + i * (kPresetW + kPresetGap);
             const D2D1_RECT_F chip =
                 D2D1::RectF(x, T + kPresetY, x + kPresetW, T + kPresetY + kPresetH);
-            const bool sel = !locked && g_timerTabMinutes == kPresets[i] &&
-                             g_timerTabSeconds == 0;
+            const bool sel = !locked && g_timerTabMinutes == kPresets[i];
             if (sel) {
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(chip, kPresetH * 0.5f, kPresetH * 0.5f),
@@ -19572,15 +19890,17 @@ class Renderer {
         }
 
         // Action row: Start at rest; Pause/Resume + Stop during a session; one
-        // Clear pill once it has finished. The row eases between the single pill
-        // and the split pair over 220 ms -- same pattern as the dock timer chip --
-        // so Start visibly becomes Pause + Stop instead of snapping. Stop stays
-        // neutral, never red.
+        // Clear pill once it has finished. The single pill and the split pair
+        // share one 220 ms cubic ease (zero velocity at both ends, symmetric in
+        // both directions) -- no linear ramp. Labels are anchored to the boxes
+        // they occupy once settled, so only the pills move; the live label is
+        // remembered so it keeps fading out after Stop. Stop stays neutral.
         const float btnX = L + kPadX;
         const float btnW = W - kPadX * 2.0f;
+        const float half = (btnW - kBtnGap) * 0.5f;
+        const D2D1_COLOR_F btnWhite = D2D1::ColorF(1.0f, 1.0f, 1.0f);
         if (finished) {
-            timerActionMix_ = 0.0f;   // Clear is always the full-width shape
-            timerActionMixAt_ = nowSec;
+            timerActionMorph_.Snap(0.0f);   // Clear is always the full-width shape
             const D2D1_RECT_F clearBox =
                 D2D1::RectF(btnX, T + kBtnY, btnX + btnW, T + kBtnY + kBtnH);
             target_->FillRoundedRectangle(
@@ -19589,73 +19909,70 @@ class Renderer {
             if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                 const wchar_t* clear = Loc(L"Clear");
                 target_->DrawTextW(clear, static_cast<UINT32>(wcslen(clear)), tf, clearBox,
-                                   AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                   AcquireBrush(WithAlpha(btnWhite,
                                                           0.98f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         } else {
-            float mixDt = timerActionMixAt_ > 0.0
-                              ? Clamp(static_cast<float>(nowSec - timerActionMixAt_),
-                                      0.0f, 0.1f)
-                              : 0.016f;
-            timerActionMixAt_ = nowSec;
-            const float actionTarget = active ? 1.0f : 0.0f;
-            timerActionMix_ +=
-                (actionTarget - timerActionMix_) * Clamp(mixDt / 0.22f, 0.0f, 1.0f);
-            if (std::fabs(timerActionMix_ - actionTarget) < 0.01f) {
-                timerActionMix_ = actionTarget;
-            } else {
+            timerActionMorph_.Begin(active ? 1.0f : 0.0f, nowSec, 0.22);
+            if (timerActionMorph_.Step(nowSec)) {
                 paintAnimUntil_ = nowSec + 0.05;   // keep frames coming until it settles
             }
-            const float mix = timerActionMix_;
+            const float eased = timerActionMorph_.value;   // already cubic-eased
 
-            // The accent pill narrows from the full row to the left half; the
-            // Stop pill grows out of the remaining space.
-            const float half = (btnW - kBtnGap) * 0.5f;
-            const float accentRight = btnX + btnW - (btnW - half) * mix;
+            // Pills move, labels don't: the accent pill narrows from the full
+            // row to the left half and the Stop pill grows out of the rest.
+            const float accentRight = btnX + btnW - (btnW - half) * eased;
             const D2D1_RECT_F accentBox =
                 D2D1::RectF(btnX, T + kBtnY, accentRight, T + kBtnY + kBtnH);
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(accentBox, kBtnH * 0.5f, kBtnH * 0.5f),
                 AcquireBrush(WithAlpha(currentAccent_, 0.95f * settingsOpacity_)));
 
-            // Crossfade Start -> Pause/Resume; each owns half the morph so the
-            // two labels never sit on top of each other at low contrast.
+            if (active) {
+                timerLiveLabel_ = running ? Loc(L"Pause") : Loc(L"Resume");
+            }
+            const D2D1_RECT_F startBox =
+                D2D1::RectF(btnX, T + kBtnY, btnX + btnW, T + kBtnY + kBtnH);
+            const D2D1_RECT_F liveBox =
+                D2D1::RectF(btnX, T + kBtnY, btnX + half, T + kBtnY + kBtnH);
+            const D2D1_RECT_F stopFinalBox =
+                D2D1::RectF(btnX + half + kBtnGap, T + kBtnY, btnX + btnW,
+                            T + kBtnY + kBtnH);
             if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-                const D2D1_COLOR_F white = D2D1::ColorF(1.0f, 1.0f, 1.0f);
-                const float idleA = Clamp(1.0f - mix * 2.0f, 0.0f, 1.0f);
-                const float liveA = Clamp((mix - 0.5f) * 2.0f, 0.0f, 1.0f);
+                const float idleA = 1.0f - eased;
                 if (idleA > 0.01f) {
                     const wchar_t* start = Loc(L"Start");
                     target_->DrawTextW(
-                        start, static_cast<UINT32>(wcslen(start)), tf, accentBox,
-                        AcquireBrush(WithAlpha(white, 0.98f * idleA * settingsOpacity_)),
+                        start, static_cast<UINT32>(wcslen(start)), tf, startBox,
+                        AcquireBrush(WithAlpha(btnWhite, 0.98f * idleA * settingsOpacity_)),
                         D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
-                if (active && liveA > 0.01f) {
-                    const wchar_t* live = running ? Loc(L"Pause") : Loc(L"Resume");
+                if (eased > 0.01f && !timerLiveLabel_.empty()) {
                     target_->DrawTextW(
-                        live, static_cast<UINT32>(wcslen(live)), tf, accentBox,
-                        AcquireBrush(WithAlpha(white, 0.98f * liveA * settingsOpacity_)),
+                        timerLiveLabel_.c_str(),
+                        static_cast<UINT32>(timerLiveLabel_.size()), tf, liveBox,
+                        AcquireBrush(WithAlpha(btnWhite, 0.98f * eased * settingsOpacity_)),
                         D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
             }
 
-            if (mix > 0.01f) {
-                const float stopLeft = accentRight + kBtnGap * mix;
+            if (eased > 0.004f) {
+                const float stopLeft = accentRight + kBtnGap * eased;
                 const D2D1_RECT_F stopBox =
                     D2D1::RectF(stopLeft, T + kBtnY, btnX + btnW, T + kBtnY + kBtnH);
                 if (stopBox.right - stopBox.left > 1.0f) {
                     target_->FillRoundedRectangle(
                         D2D1::RoundedRect(stopBox, kBtnH * 0.5f, kBtnH * 0.5f),
                         AcquireBrush(WithAlpha(material_.textTertiary,
-                                               0.11f * mix * settingsOpacity_)));
+                                               0.11f * eased * settingsOpacity_)));
                     if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                         const wchar_t* stop = Loc(L"Stop");
                         target_->DrawTextW(
-                            stop, static_cast<UINT32>(wcslen(stop)), tf, stopBox,
+                            stop, static_cast<UINT32>(wcslen(stop)), tf,
+                            stopFinalBox,
                             AcquireBrush(WithAlpha(material_.textSecondary,
-                                                   0.90f * mix * settingsOpacity_)),
+                                                   0.90f * eased * settingsOpacity_)),
                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
                 }
@@ -19896,6 +20213,34 @@ class Renderer {
         }
     }
 
+    // A small solid chip: the model picker and the thinking picker under the
+    // composer. The island's own raised card for the fill (not a translucent wash)
+    // and an 11 px label, so it reads as a control without becoming a second row
+    // of buttons. Each chip is still the anchor its dropdown hangs from.
+    void DrawChatChip(D2D1_RECT_F pill, const std::wstring& label, bool open) {
+        const float r = (pill.bottom - pill.top) * 0.5f;
+        DrawCard(pill, r, true);
+        if (open) {
+            // The open chip is outlined in the accent so the panel below it has a
+            // visible owner.
+            target_->DrawRoundedRectangle(
+                D2D1::RoundedRect(pill, r, r),
+                AcquireBrush(WithAlpha(currentAccent_, 0.85f * settingsOpacity_)), 1.0f);
+        }
+        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf,
+                               D2D1::RectF(pill.left + 6.0f, pill.top, pill.right - 6.0f,
+                                           pill.bottom),
+                               AcquireBrush(WithAlpha(material_.textSecondary,
+                                                      0.95f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+    }
+
     // A quiet, secondary pill: the starter prompts on the empty transcript. Fainter
     // than the header pills so the accent stays on the composer's send button.
     void DrawChatGhostPill(D2D1_RECT_F pill, const std::wstring& label) {
@@ -19914,6 +20259,181 @@ class Renderer {
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+    }
+
+    // Chip dropdown. One panel above the chips, one cell per choice; a long
+    // catalog splits into two columns instead of running off the card. The
+    // chosen cell carries an accent dot. Cells publish their card-relative
+    // rects and actions for the hit test.
+    void DrawChatMenu(D2D1_RECT_F card, float anchorRight, float anchorTop,
+                      const Settings& settings) {
+        struct Row {
+            std::wstring label;
+            int action;
+            bool selected;
+        };
+        std::vector<Row> entries;
+        Row footer;
+        bool hasFooter = false;
+        if (g_chatMenu == 1) {
+            const std::vector<ChatModelEntry> models = ChatModelsSnapshot(settings);
+            const std::wstring current = ChatModelName(settings);
+            for (size_t i = 0; i < models.size(); ++i) {
+                entries.push_back({models[i].label, static_cast<int>(i),
+                                   EqualsNoCase(models[i].id, current)});
+            }
+            const int state = g_chatModelsState.load();
+            std::wstring refresh = Loc(L"Refresh list");
+            if (state == 1) {
+                refresh = Loc(L"Loading models\u2026");
+            } else if (state == 3) {
+                refresh = Loc(L"Couldn't load \u00b7 Retry");
+            }
+            footer = {refresh, -1, false};
+            hasFooter = true;
+        } else if (g_chatMenu == 2) {
+            const std::vector<std::wstring> efforts =
+                ChatSplitEfforts(ChatReasoningEfforts(settings));
+            static const wchar_t* kLadder[4] = {L"Off", L"Fast", L"Think", L"Deep"};
+            const int steps = std::max(1, ChatThinkingSteps(settings));
+            const int level = ChatThinkingLevel(settings);
+            for (int i = 0; i < steps; ++i) {
+                std::wstring label;
+                if (efforts.empty()) {
+                    label = Loc(kLadder[i]);
+                } else if (i == 0) {
+                    label = Loc(L"Off");   // advertised lists start at "low"
+                } else {
+                    label = ChatEffortLabel(efforts[static_cast<size_t>(i - 1)]);
+                }
+                entries.push_back({label, i, i == level});
+            }
+        }
+        g_chatMenuItems.clear();
+        g_chatMenuActions.clear();
+        if (entries.empty()) return;
+        IDWriteTextFormat* tf = smallTextFormat_.Get();
+        if (!tf) return;
+
+        const float rowH = 25.0f, gapY = 2.0f, gapX = 2.0f, pad = 7.0f;
+        const bool twoCols = entries.size() > 6;
+        const int cols = twoCols ? 2 : 1;
+
+        // How many cells fit between the card's top and the chip the menu hangs
+        // from. A short list uses what it needs; a long one pages instead of
+        // running off the card, and the refresh cell stays reachable.
+        const float spaceTop = card.top + 6.0f;
+        const float spaceBottom = anchorTop - 6.0f;
+        const float availH = std::max(rowH + pad * 2.0f, spaceBottom - spaceTop);
+        const int rowsPerCol =
+            std::max(1, static_cast<int>((availH - pad * 2.0f + gapY) / (rowH + gapY)));
+        const int capacity = rowsPerCol * cols;
+        const int reserved = hasFooter ? 1 : 0;
+        const bool paged = static_cast<int>(entries.size()) > capacity - reserved;
+        const int visible = std::max(1, paged ? capacity - reserved - 1 : capacity - reserved);
+        g_chatMenuPageSize = visible;
+
+        if (g_chatMenuPage > static_cast<int>(entries.size()) - visible) {
+            g_chatMenuPage = std::max(0, static_cast<int>(entries.size()) - visible);
+        }
+        if (g_chatMenuFresh) {
+            // Open on the page holding the current choice, not on page one.
+            g_chatMenuPage = 0;
+            for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+                if (entries[static_cast<size_t>(i)].selected && i >= visible) {
+                    g_chatMenuPage = i - visible + 1;
+                    break;
+                }
+            }
+            g_chatMenuFresh = false;
+        }
+
+        std::vector<Row> shown;
+        for (int i = 0; i < visible && g_chatMenuPage + i < static_cast<int>(entries.size());
+             ++i) {
+            shown.push_back(entries[static_cast<size_t>(g_chatMenuPage + i)]);
+        }
+        if (paged) {
+            const int last =
+                std::min(static_cast<int>(entries.size()), g_chatMenuPage + visible);
+            wchar_t count[48] = {};
+            swprintf_s(count, L" \u00b7 %d-%d of %d", g_chatMenuPage + 1, last,
+                       static_cast<int>(entries.size()));
+            std::wstring more = Loc(L"More");
+            more += count;
+            shown.push_back({more, -2, false});
+        }
+        if (hasFooter) shown.push_back(footer);
+
+        float widest = 0.0f;
+        for (const Row& r : shown) widest = std::max(widest, MeasureAdvance(r.label, tf));
+        // Never let a long model id push the panel outside the card; two
+        // columns share the width.
+        const float inner =
+            (card.right - card.left) - 12.0f - pad * 2.0f - gapX * (cols - 1);
+        const float colW = std::max(90.0f, std::min(inner / cols, widest + 34.0f));
+        const float panelW = colW * cols + pad * 2.0f + gapX * (cols - 1);
+        const int perCol = (static_cast<int>(shown.size()) + cols - 1) / cols;
+        const float panelH = pad * 2.0f + perCol * rowH + (perCol - 1) * gapY;
+
+        const float panelRight = std::min(card.right - 6.0f, anchorRight);
+        const float panelLeft = std::max(card.left + 6.0f, panelRight - panelW);
+        const float panelBottom = anchorTop - 6.0f;
+        const float panelTop = std::max(card.top + 6.0f, panelBottom - panelH);
+        const D2D1_RECT_F panel = D2D1::RectF(panelLeft, panelTop, panelRight, panelBottom);
+
+        // A soft drop shadow, then the raised card: the menu has to read as
+        // floating above the transcript, not as part of it.
+        if (ID2D1SolidColorBrush* shadow = AcquireBrush(
+                WithAlpha(D2D1::ColorF(0.0f, 0.0f, 0.0f), 0.28f * settingsOpacity_))) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(panel.left, panel.top + 3.0f,
+                                              panel.right, panel.bottom + 3.0f),
+                                  10.0f, 10.0f),
+                shadow);
+        }
+        DrawCard(panel, 10.0f, true);
+
+        for (size_t i = 0; i < shown.size(); ++i) {
+            const int col = static_cast<int>(i) / perCol;
+            const int row = static_cast<int>(i) % perCol;
+            const float x = panelLeft + pad + col * (colW + gapX);
+            const float y = panelTop + pad + row * (rowH + gapY);
+            const D2D1_RECT_F cell = D2D1::RectF(x, y, x + colW, y + rowH);
+            if (cell.bottom > panelBottom - pad + 0.5f) continue;
+            if (static_cast<int>(i) == g_chatMenuHover) {
+                if (ID2D1SolidColorBrush* hover = AcquireBrush(
+                        WithAlpha(material_.textTertiary, 0.18f * settingsOpacity_))) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(cell, 6.0f, 6.0f), hover);
+                }
+            }
+            float textLeft = cell.left + 10.0f;
+            if (shown[i].selected) {
+                if (ID2D1SolidColorBrush* dot = AcquireBrush(
+                        WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                    target_->FillEllipse(
+                        D2D1::Ellipse(
+                            D2D1::Point2F(cell.left + 6.0f, (cell.top + cell.bottom) * 0.5f),
+                            2.4f, 2.4f),
+                        dot);
+                }
+                textLeft = cell.left + 13.0f;
+            }
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(
+                shown[i].label.c_str(), static_cast<UINT32>(shown[i].label.size()), tf,
+                D2D1::RectF(textLeft, cell.top, cell.right - 6.0f, cell.bottom),
+                AcquireBrush(WithAlpha(shown[i].selected ? currentAccent_
+                                                         : material_.textPrimary,
+                                       (shown[i].selected ? 0.95f : 0.82f) *
+                                           settingsOpacity_)),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            g_chatMenuItems.push_back(ChatHitRect(cell, card));
+            g_chatMenuActions.push_back(shown[i].action);
         }
     }
 
@@ -20671,19 +21191,27 @@ class Renderer {
             const float hintTop = T + f.hintTop;
             const std::wstring model = ChatModelName(settings);
             const bool local = ChatEndpointIsLocal(settings.lookupBaseUrl);
-            static const wchar_t* kThinkingLabels[4] = {L"Off", L"Fast", L"Think", L"Deep"};
-            const std::wstring thinking = Loc(kThinkingLabels[ChatThinkingLevel(settings)]);
-            const std::wstring modelLabel = model + L"  " + (local ? L"Local" : L"Cloud");
-            const float thinkW = MeasureAdvance(thinking, tf);
-            const float modelW = MeasureAdvance(modelLabel, tf);
+            const std::wstring thinking = ChatThinkingLabel(settings);
+            // Chips, not bare text: a fixed 20 px band centred on the hint row, each
+            // label measured then padded by 20 px (10 per end) so short labels stay
+            // pills instead of slivers. The model id is ellipsized before it is
+            // measured, so a long id can never push the pair off the card.
+            constexpr float kChipH = 20.0f;
+            constexpr float kChipPad = 20.0f;
+            constexpr float kChipGap = 6.0f;
+            const float chipTop = hintTop + f.hintH * 0.5f - kChipH * 0.5f;
+            const std::wstring modelLabel =
+                FitText(model + L"  " + (local ? L"Local" : L"Cloud"), tf, 150.0f);
+            const float thinkW = MeasureAdvance(thinking, tf) + kChipPad;
+            const float modelW = MeasureAdvance(modelLabel, tf) + kChipPad;
             const float thinkRight = field.right;
-            const float thinkLeft = thinkRight - thinkW;
-            const float modelRight = thinkLeft - 12.0f;
-            const float modelLeft = modelRight - modelW;
+            const float thinkLeft = std::max(field.left + 60.0f, thinkRight - thinkW);
+            const float modelRight = thinkLeft - kChipGap;
+            const float modelLeft = std::max(field.left + 60.0f, modelRight - modelW);
             const D2D1_RECT_F thinkRect =
-                D2D1::RectF(thinkLeft, hintTop, thinkRight, hintTop + f.hintH);
+                D2D1::RectF(thinkLeft, chipTop, thinkRight, chipTop + kChipH);
             const D2D1_RECT_F modelRect =
-                D2D1::RectF(modelLeft, hintTop, modelRight, hintTop + f.hintH);
+                D2D1::RectF(modelLeft, chipTop, modelRight, chipTop + kChipH);
 
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -20694,23 +21222,22 @@ class Renderer {
                                AcquireBrush(WithAlpha(material_.textSecondary,
                                                       0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-            target_->DrawTextW(modelLabel.c_str(), static_cast<UINT32>(modelLabel.size()),
-                               tf, modelRect,
-                               AcquireBrush(WithAlpha(material_.textSecondary,
-                                                      0.95f * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            target_->DrawTextW(thinking.c_str(), static_cast<UINT32>(thinking.size()),
-                               tf, thinkRect,
-                               AcquireBrush(WithAlpha(material_.textSecondary,
-                                                      0.95f * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            DrawChatChip(modelRect, modelLabel, g_chatMenu == 1);
+            DrawChatChip(thinkRect, thinking, g_chatMenu == 2);
 
             // Same card-relative rule as the header buttons above.
             g_chatChipModelRect = ChatHitRect(modelRect, rect);
             g_chatChipThinkRect = ChatHitRect(thinkRect, rect);
+
+            // The dropdown paints last so it sits over everything else, and
+            // right-aligned to the chip that opened it.
+            if (g_chatMenu == 1) {
+                DrawChatMenu(rect, modelRect.right, modelRect.top, settings);
+            } else if (g_chatMenu == 2) {
+                DrawChatMenu(rect, thinkRect.right, thinkRect.top, settings);
+            }
         }
 
         target_->PopAxisAlignedClip();
@@ -25563,10 +26090,8 @@ class Renderer {
         std::wstring cachedText;   // the text this layout was built from
         float cachedWrapW = 0.0f;  // 0 = never built
     };
-    float dockTimerMix_ = 0.0f;    // 0..1, eased presence of the dock's timer chip
-    double dockTimerMixAt_ = 0.0;
-    float timerActionMix_ = 0.0f;  // 0 = one Start pill, 1 = Pause + Stop split
-    double timerActionMixAt_ = 0.0;
+    SpringValue dockTimerSpring_;        // 0..1 presence of the dock's timer chip
+    double      dockTimerSpringAt_ = 0.0;
     // Paint-time animations (bubble springs, typing matrix, dock chip easing)
     // ask the render loop for frames through this short horizon instead of
     // through g_layoutDirty, which also re-armed window-upkeep churn every
@@ -25798,6 +26323,12 @@ class Renderer {
     float        morphDir_ = 1.0f;      // +1 = incoming slides from the right, -1 = left
     ComPtr<ID2D1Layer> morphLayer_;
 
+    // Timer tab action row: cubic-eased 0..1 mix between the single Start pill
+    // and the Pause/Resume + Stop pair. Paint-time only; the labels are
+    // anchored to their final boxes so only the pills move.
+    TimedMorph   timerActionMorph_;
+    std::wstring timerLiveLabel_;       // last live label, fades out on Stop
+
     // Material Design dock icons, parsed once from SVG path data into cached
     // geometries (0..24 viewBox space), filled with nonzero winding.
     ComPtr<ID2D1PathGeometry> dockIconGeom_[8];
@@ -25931,15 +26462,7 @@ std::vector<IslandKind> ChooseActivities(const SharedState& state, const Setting
     if (settings.progress && state.progress.active) {
         activities.push_back(IslandKind::Progress);
     }
-    // A timer started from the Timer tab keeps that tab on screen until the
-    // island is collapsed or the user leaves the tab, so the live activity never
-    // yanks the whole island into the ring pill mid-interaction.
-    if (g_timerTabOwnsSurface &&
-        (!state.timer.active ||
-         ExpandedTabIdAt(settings, NormalizedTabIndex(settings)) != 7)) {
-        g_timerTabOwnsSurface = false;
-    }
-    if (settings.timerEnabled && !g_timerTabOwnsSurface &&
+    if (settings.timerEnabled &&
         ((state.timer.justFinished && now < state.timer.finishedExpiresAt) ||
          state.timer.active)) {
         activities.push_back(IslandKind::Timer);
@@ -26738,14 +27261,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
 
         case WM_KEYDOWN:
-            if (HandleTimerEditKeyDown(hwnd, wParam)) return 0;
             if (HandleLookupKeyDown(hwnd, wParam)) return 0;
             if (HandleChatKeyDown(hwnd, wParam)) return 0;
             if (HandleTodoKeyDown(hwnd, wParam)) return 0;
             break;
 
         case WM_CHAR:
-            if (HandleTimerEditChar(static_cast<wchar_t>(wParam))) return 0;
             if (HandleLookupChar(static_cast<wchar_t>(wParam))) return 0;
             if (HandleChatChar(static_cast<wchar_t>(wParam))) return 0;
             if (HandleTodoChar(static_cast<wchar_t>(wParam))) return 0;
@@ -26758,9 +27279,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (g_todoInput.active) {
                 CommitTodoEdit(hwnd);
-            }
-            if (g_timerEdit.active) {
-                CommitTimerEdit(hwnd, false);   // focus is already gone
             }
             return 0;
 
@@ -26827,6 +27345,23 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                 return TRUE;
                             }
                             const bool mini = ChatMiniMode();
+                            if (!mini && g_chatMenu != 0) {
+                                int hit = -1;
+                                for (size_t i = 0; i < g_chatMenuItems.size(); ++i) {
+                                    if (over(g_chatMenuItems[i], cpt.x, cpt.y, 1.0f)) {
+                                        hit = static_cast<int>(i);
+                                        break;
+                                    }
+                                }
+                                if (hit != g_chatMenuHover) {
+                                    g_chatMenuHover = hit;
+                                    g_layoutDirty = true;
+                                }
+                                if (hit >= 0) {
+                                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                                    return TRUE;
+                                }
+                            }
                             if (!mini && (over(g_chatChipModelRect, cpt.x, cpt.y, 3.0f) ||
                                           over(g_chatChipThinkRect, cpt.x, cpt.y, 3.0f) ||
                                           over(g_chatClearRect, cpt.x, cpt.y, 3.0f) ||
@@ -26878,11 +27413,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             {
                 int xPos = GET_X_LPARAM(lParam);
                 int yPos = GET_Y_LPARAM(lParam);
-
-                // A click anywhere but the hero ends a number being typed. This
-                // runs before the dock/tab handling so switching tabs mid-edit
-                // commits instead of leaving the window holding the keyboard.
-                TimerEditCommitIfOutside(xPos, yPos);
 
                 s_touchStart.x = xPos;
                 s_touchStart.y = yPos;
@@ -27935,17 +28465,6 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         const bool pinned = g_pinnedExpanded.load();
 
-        if (primary.kind != previousPrimary) {
-            if (primary.kind != IslandKind::Idle) {
-                nudgeSpring.value = -6.0f;
-                nudgeSpring.velocity = 0.0f;
-                nudgeSpring.target = 0.0f;
-            }
-            renderer.BeginKindTransition(previousPrimary, primary.kind, now);
-            lastInteractionTime = now;
-        }
-        previousPrimary = primary.kind;
-
         POINT cursor = {};
         GetCursorPos(&cursor);
 
@@ -27971,6 +28490,48 @@ DWORD WINAPI RenderThreadProc(void*) {
             hover = PtInRect(&dockRect, cursor) != FALSE;
         }
 
+        // Hover, sticky across geometry changes the user did not cause.
+        //
+        // Switching from a large tab to a small one (Calendar 520x220 -> Home)
+        // shrinks the card and lifts the bottom-anchored dock away from the
+        // pointer that just clicked it. `hover` is tested against the animating
+        // pill rect, so it flipped false and the island collapsed mid-switch
+        // while the pointer had not moved at all. Two rules:
+        //   * pointer stationary -> keep the hover it had, for as long as it
+        //     stays stationary (the card moved, not the user);
+        //   * pointer moving -> let go only after it has been outside for a
+        //     moment, so a twitch across the resized card does not close it.
+        // `hover` itself stays raw: unhide-on-hover and the chat's own
+        // auto-close must keep seeing the true pointer position. Only the
+        // expansion decision uses `hoverHeld`.
+        static POINT hoverCursor = {};
+        static bool haveHoverCursor = false;
+        static bool hoverLatched = false;
+        static double hoverLostAt = 0.0;
+        const bool cursorMoved = !haveHoverCursor || cursor.x != hoverCursor.x ||
+                                 cursor.y != hoverCursor.y;
+        hoverCursor = cursor;
+        haveHoverCursor = true;
+        if (hover) {
+            hoverLatched = true;
+            hoverLostAt = 0.0;
+        } else if (cursorMoved && hoverLostAt <= 0.0) {
+            hoverLostAt = now;   // moved off it: start the leave debounce
+        }
+        // Never let go while the card is still changing size. A collapse in the
+        // middle of a resize is exactly the "it closed while I was clicking"
+        // feeling; hover is re-tested the moment the springs settle.
+        const bool resizeStillRunning =
+            std::fabs(widthSpring.value - widthSpring.target) > 0.5f ||
+            std::fabs(heightSpring.value - heightSpring.target) > 0.5f ||
+            std::fabs(widthSpring.velocity) > 0.5f ||
+            std::fabs(heightSpring.velocity) > 0.5f;
+        if (hoverLatched && !hover && hoverLostAt > 0.0 && now - hoverLostAt > 0.25 &&
+            !resizeStillRunning) {
+            hoverLatched = false;
+        }
+        const bool hoverHeld = hover || hoverLatched;
+
         bool needsRender = false;
 
         // A hotkey press only leaves a request behind; the switch happens here, on
@@ -27979,6 +28540,10 @@ DWORD WINAPI RenderThreadProc(void*) {
         // grew into the chat, which read as "the island expands first, then the chat
         // appears".
         if (const int chatReq = g_chatOpenRequest.exchange(0); chatReq != 0) {
+            // A leftover search panel keeps the keyboard (and ChatTabIsOpen() false),
+            // so a hotkey pressed straight out of the lookup card used to open
+            // nothing at all. The press is for the chat: put the panel away first.
+            if (g_lookupUi.open) CloseLookupPanel(hwnd);
             SwitchToTabId(6);
             ChatEnterMini(chatReq == 1);
             g_chatSurfaceOpenedAt = now;
@@ -27992,10 +28557,21 @@ DWORD WINAPI RenderThreadProc(void*) {
             needsRender = true;
         }
 
+        // While the compact card is up, the latch decides which surface shows. If
+        // the tab list shifted underneath it (a module toggled, lyrics appeared),
+        // the selected index no longer maps to Ask and the card would be drawn
+        // nowhere. Re-select it instead of silently dropping the open card.
+        if (g_chatMini.load() && g_chatOpen.load() &&
+            ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings)) != 6) {
+            SwitchToTabId(6);
+            g_layoutDirty = true;
+            needsRender = true;
+        }
+
         // An open chat stays open until Esc / the hotkey / a tab change. It used to
         // collapse on the next frame wherever the cursor happened to be, which made
         // a hotkey-opened chat impossible to type into.
-        if (!hover && g_clickExpanded.load() && !ChatTabIsOpen()) {
+        if (!hoverHeld && g_clickExpanded.load() && !ChatTabIsOpen()) {
             g_clickExpanded = false;
             needsRender = true;
         }
@@ -28048,7 +28624,8 @@ DWORD WINAPI RenderThreadProc(void*) {
         // alone when ExpandOnHover was set, which meant the hotkey opened a card
         // that was never given room to draw itself.
         bool isHoverExpanded = chatOpen ||
-                               (g_settings.expandOnHover ? hover : (hover && g_clickExpanded.load()));
+                               (g_settings.expandOnHover ? hoverHeld
+                                                         : (hoverHeld && g_clickExpanded.load()));
 
         if (currentlyHidden && !g_settings.unhideOnHover) {
             isHoverExpanded = false;
@@ -28057,11 +28634,35 @@ DWORD WINAPI RenderThreadProc(void*) {
             lastInteractionTime = now;
         }
 
-        // The Timer tab only owns the surface while the island is actually open.
-        // Once it collapses, the live timer pill takes over as it always did.
-        if (g_timerTabOwnsSurface && !pinned && !isHoverExpanded) {
-            g_timerTabOwnsSurface = false;
+        // DrawDock only runs on frames that paint the expanded card, so clear
+        // its liveness here for the frames where it never runs at all (the island
+        // collapsed). Otherwise a click near the bottom of a collapsing card could
+        // resolve against the dock that used to be there.
+        if (!(pinned || isHoverExpanded)) {
+            g_dockHitLive.store(0, std::memory_order_relaxed);
         }
+
+        // The collapsed-pill widget-swap morph must NOT run while the expanded
+        // card is on screen: the expanded tab is drawn inside that transform,
+        // so a primary-kind change (timer Start/Stop, media appearing) slid the
+        // whole card sideways exactly like a tab switch. Transient alerts
+        // (volume/brightness/copied/...) stay exempt -- they replace the visible
+        // content and keep their designed slide-in.
+        if (primary.kind != previousPrimary) {
+            if (primary.kind != IslandKind::Idle) {
+                nudgeSpring.value = -6.0f;
+                nudgeSpring.velocity = 0.0f;
+                nudgeSpring.target = 0.0f;
+            }
+            const bool cardKind = primary.kind == IslandKind::Idle ||
+                                  primary.kind == IslandKind::Media ||
+                                  primary.kind == IslandKind::Timer;
+            if (!cardKind || !(pinned || isHoverExpanded)) {
+                renderer.BeginKindTransition(previousPrimary, primary.kind, now);
+            }
+            lastInteractionTime = now;
+        }
+        previousPrimary = primary.kind;
 
         bool isHidden = false;
         if (!unhideGraceActive) {
