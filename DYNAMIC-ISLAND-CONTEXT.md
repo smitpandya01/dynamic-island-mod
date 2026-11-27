@@ -577,6 +577,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Dock pill colour | unverified | (19653) composites in the card's own order -- tint scrim first, then `pillBgColor_` over it -- then `dockAlpha` |
 | Notch flare (curved shoulders) | unverified | `Appearance.NotchFlare`, notch shape only: surface drawn `notchFlare_` wider, `CreateNotchGeometry(rect, radius, flare)` scoops the extra width into both top corners |
 | Dock album-art backdrop | unverified | `DrawDock` re-draws the card's cover bitmap (`artBackdropDst_`/`artBackdropAlpha_`) masked to the stadium, before the hairline |
+| Dock interaction states | unverified | hover spring + press flash + sliding accent pill + row glide; hit test follows via `g_dockRowShiftMilli` |
 | Clipboard colour cards | unverified | the card already fills with the copied colour; `0xRRGGBB` / `0xAARRGGBB` (3010) added to the parser |
 | Hotkey open path (compact card) | unverified | tab-drift self-heal while mini is up + a leftover lookup panel is closed before the request is applied |
 | Island hover zoom | removed | user request: the pill no longer scales 1.025x on hover/pin; widget hover states kept |
@@ -648,6 +649,73 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Dock colour match, take 3: the cover's average, not the cover's picture (compile 0/0, pending PASS)
+- **The bitmap in the dock was wrong.** `artBackdropDst_` is framed (cover-scaled, centred) to
+  the *card*, so drawing it into the dock stadium showed a different slice of the artwork than
+  the card's bottom edge -- a blurred patch that looked pasted over the pill. `DrawDock` no
+  longer draws a bitmap at all; `artBackdropDst_` is gone.
+- **What it does now:** `DrawArtBackdrop` publishes `artBackdropAlpha_` only, and the dock
+  blends `artAvgColor_` (the mean of the *blurred* cover, which `EnsureArtBackdrop` already
+  computed) into its own tint+background fill at that same strength. The card is exactly
+  "fill + cover at that alpha", so the dock now lands on the card's average tone with no
+  picture to misalign and nothing blurred on top of the icons. Settings off or any non-media
+  tab: the dock stays the flat tint+background colour, as before.
+
+### Interaction states round 2: calendar nav, clipboard cards, chat chips, dock timer chip (compile 0/0, pending PASS)
+- **One primitive for every small control:** `StateMix` (1920-ish, just above `g_settings`). Eased
+  0..1 value, time-based (tau 90 ms in / 160 ms out by default, so it is smooth at any frame
+  rate), `Step()` returns *true while still moving* and that is what extends `paintAnimUntil_`.
+  Deliberately not a spring: a highlight is not layout and must never overshoot. The renderer
+  owns one clock for all of them (`uiStateDt_` / `uiStateNow_`, clamped 1..50 ms, set once in
+  `Render` right after `settingsOpacity_`).
+- **Calendar nav (prev / next / add):** was a hard 75% -> 100% white switch on hover. Now
+  `calNavMix_[1..3]` eases 68% -> 100%, so sliding along the arrows is one travelling light.
+- **Clipboard cards:** was `DrawCard(card, r, hoveredCard)` -- a binary fill swap. The mix is
+  keyed by **entry id** (`clipMix_[12]`, evicting settled entries), because pinning/capturing
+  re-sorts the list and a slot index would fade the wrong card. Base card is drawn flat and the
+  `raisedStrong` overlay scales with the mix, so it lifts in and out. The delete `×` alpha stays
+  binary -- it is a hit-target affordance, not a decorative state.
+- **Chat chips (model / thinking):** had only an open/closed outline. New `g_chatHoverChip`
+  (0 none / 1 model / 2 thinking) published in the WM_SETCURSOR chat branch next to the existing
+  chip hit-test, `DrawChatChip(pill, label, open, slot)` grows a 7.5% wash and lifts the label
+  from 86% to 100%.
+- **Dock timer chip:** `g_hoveredDockTab == -2` (kDockTimerHit) drives `dockChipMix_`, and a chip
+  click stamps `g_pressedDockTab = kDockTimerHit`, so the chip gets the same hover wash and
+  140 ms press flash as the tab buttons. `DrawDockTimerChip` takes `hover` / `press`.
+- **Already smooth, confirmed while auditing:** media transport buttons and the media source
+  dock both already ease hover (90 ms) and press (25/75 ms) with their own mix arrays -- the
+  earlier audit row for source slots was wrong.
+- Still missing: the lookup panel has no hover/press states at all, and the chat chips have no
+  press flash (hover only).
+
+### Dock interaction states: hover, press, sliding active pill, row glide (compile 0/0, pending PASS)
+- **The dock had no states at all.** A button was 70% white, the active one 90%, and that was
+  it: no hover, no press, no motion between tabs. It now has the full set.
+- **Hover** (`g_hoveredDockTab`, published by WM_MOUSEMOVE through the existing `DockHitTest`,
+  cleared on WM_MOUSELEAVE and on capture change): one `SpringValue` per button (stiffness 420,
+  damping 34, so ~90 ms), icon 64% -> 90% white plus a 3.5% lift and an 8% white wash behind
+  it. Only a hover *change* sets `g_layoutDirty`, same as the transport buttons.
+- **Press** (`g_pressedDockTab` + `g_dockPressedAtMs`, stamped in the WM_LBUTTONDOWN dock
+  branch): a 140 ms wall-clock flash, ease-in/out, icon dips 10% and brightens. It is a
+  timestamp, not a down/up pair, because a dock click acts on the press and never waits for
+  the release -- so a missing WM_LBUTTONUP (lost capture, click-outside) cannot stick it on.
+- **Active state is one pill that slides**, not a per-button highlight: `dockHlX_` / `dockHlW_`
+  spring (stiffness 320, damping 33) to the active button's slot, so a tab switch reads as a
+  single object travelling along the row. Accent at 17% under the icons.
+- **Layout logic:** the row itself is a spring (`dockRowX_`, stiffness 260, damping 30) chasing
+  its centred `startX`, so when a neighbour appears or disappears -- a module toggled, the
+  timer chip growing in -- the icons *glide* instead of teleporting under a resting finger.
+  The displacement is published as `g_dockRowShiftMilli`, and `DockHitTest` adds it, so the
+  clickable area follows the pixels while the row moves.
+- **Frame pacing:** `paintAnimUntil_ = nowSec + 0.05` while any dock spring or press flash is
+  live, so the render loop keeps producing frames for exactly as long as the motion lasts. A
+  gap in the dock's own call history (>250 ms) snaps every spring to its target instead of
+  replaying the motion after the card comes back.
+- Still missing elsewhere (audited, not done): calendar nav buttons are binary hover with no
+  press, clipboard cards are a binary `g_clipHover`, chat chips (model / thinking / history)
+  have only an open/closed state, and the dock's timer chip has running/paused/done but no
+  hover or press.
 
 ### Flare fix: dark bands down both sides (compile 0/0, pending PASS)
 - **Symptom the user saw:** with the flare on, the tinted album wash sat ~14 px inside the

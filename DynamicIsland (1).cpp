@@ -1691,6 +1691,9 @@ struct ChatUiState {
 ChatUiState g_chatUi;
 
 // Last drawn chip rects (content space) so a click lands on what is on screen.
+// Chip under the pointer: 0 none, 1 model, 2 thinking. Written on the window
+// thread, read by the painter.
+int g_chatHoverChip = 0;
 D2D1_RECT_F g_chatChipModelRect = {};
 D2D1_RECT_F g_chatChipThinkRect = {};
 // Chip dropdowns. 0 closed, 1 model list, 2 thinking levels. The painter
@@ -1938,6 +1941,25 @@ struct SpringValue {
     }
 };
 
+// Eased 0..1 interaction mix for small controls (hover / press / open). Time
+// based, not a spring: a highlight is not layout, so it must be smooth and must
+// never overshoot. Step() returns true while it is still moving, which is what
+// asks the render loop for one more frame.
+struct StateMix {
+    float value = 0.0f;
+    void Reset(float v) { value = std::min(1.0f, std::max(0.0f, v)); }
+    bool Step(float target, float dt, float tauIn = 0.09f, float tauOut = 0.16f) {
+        target = std::min(1.0f, std::max(0.0f, target));
+        const float tau = target > value ? tauIn : tauOut;
+        value += (target - value) * (1.0f - std::exp(-dt / tau));
+        if (std::fabs(value - target) < 0.004f) {
+            value = target;
+            return false;
+        }
+        return true;
+    }
+};
+
 Settings g_settings;
 
 // Guards every access to g_settings. LoadSettings() replaces the whole struct
@@ -1992,6 +2014,17 @@ std::atomic<bool> g_layoutDirty = true;
 std::atomic<bool> g_clickExpanded = false;
 std::atomic<int> g_pressedMediaButton = -1;
 std::atomic<int> g_hoveredMediaButton = -1;
+// Dock pointer state. Published by WM_MOUSEMOVE (hit id, -1 = none, -2 = the
+// timer chip) and read by the painter, the same publish-then-repaint pattern the
+// transport buttons use.
+std::atomic<int> g_hoveredDockTab = -1;
+// Press flash, stamped by the click handler. A dock click acts on press, so
+// there is no release to wait for: (id, tick) is enough for a 140 ms flash.
+std::atomic<int> g_pressedDockTab = -1;
+std::atomic<unsigned long long> g_dockPressedAtMs = 0;
+// How far the dock row is currently displaced from its settled centre, per
+// mille, so DockHitTest can follow it while it glides.
+std::atomic<int> g_dockRowShiftMilli = 0;
 std::atomic<unsigned> g_skipTriggerPrev{0};  // bumped on click, the render thread plays the prev button's animation
 std::atomic<unsigned> g_skipTriggerNext{0};  // same for the next button
 
@@ -2822,7 +2855,8 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
     const bool timerOn = mix > 0.02f;
     const float rowW = DockLayout::RowWidth(n);
     const float blockW = DockLayout::TimerBlockW(true) * mix;
-    const float startX = (w - rowW - blockW) * 0.5f;
+    const float startX = (w - rowW - blockW) * 0.5f +
+                         static_cast<float>(g_dockRowShiftMilli.load(std::memory_order_relaxed)) / 1000.0f;
     const float btnCy = h - DockLayout::kPillHeight * 0.5f;   // pill centre
     const float half = DockLayout::kBtnSize * 0.5f + DockLayout::kHitPad;
     for (int i = 0; i < n; ++i) {
@@ -15687,6 +15721,11 @@ class Renderer {
 
         EnsureBrushes(settings, state, now);
         settingsOpacity_ = settings.pillOpacity;
+        // Interaction-state clock. Clamped like every other dt in the renderer so
+        // a hitch cannot make a hover snap.
+        uiStateDt_ = uiStateNow_ > 0.0 ? Clamp(static_cast<float>(now - uiStateNow_), 0.001f, 0.05f)
+                                       : 0.016f;
+        uiStateNow_ = now;
 
         // True while the island is collapsing to nothing (auto-hide / fullscreen).
         islandHiding_ = primary.width < 1.0f && primary.height < 1.0f && !secondary;
@@ -17288,11 +17327,11 @@ class Renderer {
         const float dw = kArtBgW * sc, dh = kArtBgH * sc;
         const float cx = (rect.left + rect.right) * 0.5f, cy = (rect.top + rect.bottom) * 0.5f;
         const D2D1_RECT_F dst = D2D1::RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f);
-        // Published for DrawDock: the dock is a slice of this same surface, so it
-        // re-uses this exact destination rect and strength instead of scaling its
-        // own copy (which would put the cover in a different place).
+        // Published for DrawDock: only the strength. The dock paints the cover's
+        // *average* colour, not the picture (see DrawDock) -- the bitmap is framed
+        // to the card, so a slice of it drawn into the pill was a different part of
+        // the artwork and read as a blurred patch stuck on top of the dock.
         artBackdropAlpha_ = alpha;
-        artBackdropDst_ = dst;
         ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, settings.notchStyle, notchFlare_);
         ID2D1Layer* layer = AcquireLayer();
         const bool masked = mask && layer;
@@ -17500,12 +17539,16 @@ class Renderer {
 
         auto drawNavBtn = [&](float x, int sym, int action) {
             // No container card: the glyph is the button (user request).
-            // 75% white at rest, 100% white under the cursor.
-            const bool hov =
-                (g_hoveredCalNav.load(std::memory_order_relaxed) == action);
+            // 68% white at rest, easing to 100% under the cursor so sliding along
+            // the arrows reads as one travelling light instead of a blink.
+            StateMix& mix = calNavMix_[action & 3];
+            if (mix.Step((g_hoveredCalNav.load(std::memory_order_relaxed) == action) ? 1.0f : 0.0f,
+                         uiStateDt_)) {
+                paintAnimUntil_ = uiStateNow_ + 0.05;
+            }
+            const float a = (0.68f + 0.32f * mix.value) * settingsOpacity_;
             if (ID2D1SolidColorBrush* gb =
-                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                           (hov ? 1.0f : 0.75f) * settingsOpacity_))) {
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), a))) {
                 DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.66f, sym, gb);
             }
         };
@@ -19735,6 +19778,55 @@ class Renderer {
         const int activeId = (tabIdx >= 0 && tabIdx < static_cast<int>(activeTabs.size()))
                                  ? activeTabs[tabIdx] : -1;
 
+        // ── Interaction state ────────────────────────────────────────────────
+        // One clock for every moving part of the dock. A gap in our own call
+        // history (card collapsed, island parked) snaps the springs to their
+        // targets instead of replaying the motion when the dock comes back.
+        float dockMoveDt = 0.016f;
+        const bool dockGap = dockAnimAt_ <= 0.0 || (nowSec - dockAnimAt_) > 0.25;
+        if (!dockGap) dockMoveDt = Clamp(static_cast<float>(nowSec - dockAnimAt_), 0.001f, 0.05f);
+        dockAnimAt_ = nowSec;
+
+        // The row glides to its new centre when a neighbour appears or goes away
+        // (a module toggled, the timer chip grew in). Same reason the icons never
+        // jump: the thing under a resting finger must not move on its own.
+        if (dockGap) dockRowX_.Reset(startX);
+        dockRowX_.target = startX;
+        dockRowX_.Step(dockMoveDt, 260.0f, 30.0f);
+        const float rowX = dockRowX_.value;
+        g_dockRowShiftMilli.store(static_cast<int>((rowX - startX) * 1000.0f),
+                                  std::memory_order_relaxed);
+
+        // The active tab is one pill that slides between buttons, and it springs in
+        // width when the target changes, so switching reads as a single object
+        // travelling rather than two highlights cross-fading.
+        int activeSlot = -1;
+        for (int i = 0; i < n; ++i) {
+            if (ids[i] == activeId) activeSlot = i;
+        }
+        const float hlW = activeSlot >= 0 ? DockLayout::kBtnSize + 4.0f : 0.0f;
+        const float hlBase = activeSlot >= 0
+                                 ? startX + static_cast<float>(activeSlot) *
+                                                (DockLayout::kBtnSize + DockLayout::kBtnGap) - 2.0f
+                                 : startX;
+        if (dockGap || !dockHlPrimed_) {
+            dockHlX_.Reset(hlBase);
+            dockHlW_.Reset(hlW);
+            dockHlPrimed_ = true;
+        }
+        dockHlX_.target = hlBase + (rowX - startX);
+        dockHlW_.target = hlW;
+        dockHlX_.Step(dockMoveDt, 320.0f, 33.0f);
+        dockHlW_.Step(dockMoveDt, 320.0f, 33.0f);
+
+        const int hoverId = g_hoveredDockTab.load(std::memory_order_relaxed);
+        const int pressedId = g_pressedDockTab.load(std::memory_order_relaxed);
+        const ULONGLONG pressedAt = g_dockPressedAtMs.load(std::memory_order_relaxed);
+        const ULONGLONG nowTick = GetTickCount64();
+        bool dockAnimating = std::fabs(dockRowX_.value - dockRowX_.target) > 0.3f ||
+                             std::fabs(dockHlX_.value - dockHlX_.target) > 0.3f ||
+                             std::fabs(dockHlW_.value - dockHlW_.target) > 0.3f;
+
         // Floating pill background: the SAME colour stack the card paints, so the
         // dock reads as part of the island instead of a slightly different grey.
         // DrawPillSurface lays the tint scrim down first and the user background
@@ -19757,50 +19849,102 @@ class Renderer {
                 pillColor.a = outA;
             }
         }
+        // Album-art backdrop, the dock's way: the card is its own fill with the
+        // blurred cover laid over it, so the dock blends the cover's AVERAGE colour
+        // at the same strength. Same tone as the surface behind the icons, no
+        // picture to misalign, nothing blurred on top of the pill. Off (or on any
+        // non-media tab) the dock stays the flat tint+background colour.
+        if (artBackdropShown_ && artBackdropAlpha_ > 0.005f) {
+            const float aa = Clamp(artBackdropAlpha_, 0.0f, 1.0f);
+            pillColor.r += (artAvgColor_.r - pillColor.r) * aa;
+            pillColor.g += (artAvgColor_.g - pillColor.g) * aa;
+            pillColor.b += (artAvgColor_.b - pillColor.b) * aa;
+        }
         pillColor.a *= dockAlpha;
         const D2D1_RECT_F pill = D2D1::RectF(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, rect.bottom);
         const float pillR = pillH * 0.5f;
         if (ID2D1SolidColorBrush* pb = AcquireBrush(pillColor)) {
             target_->FillRoundedRectangle(D2D1::RoundedRect(pill, pillR, pillR), pb);
         }
-        // Album-art backdrop, exactly as the card paints it: same bitmap, same
-        // destination rect, same strength, masked to the stadium and faded with
-        // dockAlpha. With it off (or on any non-media tab) nothing is drawn and
-        // the pill stays the flat colour above. Layered before the hairline so the
-        // edge stays crisp on top.
-        if (artBackdropShown_ && artBackdropAlpha_ > 0.005f) {
-            ID2D1Bitmap* artBmp = EnsureArtBackdrop(*frameArt_, settings.artBackdropBlur);
-            ComPtr<ID2D1Geometry> artMask = GetShapeGeometry(pill, pillR, false, 0.0f);
-            ID2D1Layer* artLayer = AcquireLayer();
-            if (artBmp && artMask && artLayer) {
-                const float artAlpha = Clamp(artBackdropAlpha_ * dockAlpha, 0.0f, 1.0f);
-                target_->PushLayer(D2D1::LayerParameters(pill, artMask.Get(),
-                                                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                         D2D1::IdentityMatrix(), artAlpha,
-                                                         nullptr, D2D1_LAYER_OPTIONS_NONE),
-                                   artLayer);
-                target_->DrawBitmap(artBmp, artBackdropDst_, 1.0f,
-                                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                target_->PopLayer();
-            }
-        }
         if (ID2D1SolidColorBrush* bb = AcquireBrush(WithAlpha(material_.hairline, material_.hairline.a * settingsOpacity_ * dockAlpha))) {
             target_->DrawRoundedRectangle(D2D1::RoundedRect(pill, pillR, pillR), bb, 1.0f);
         }
 
-        for (int i = 0; i < n; ++i) {
-            const float bx = startX + static_cast<float>(i) * (DockLayout::kBtnSize + DockLayout::kBtnGap);
-            const bool active = (ids[i] == activeId);
-            const float iconA = (active ? 0.90f : 0.70f) * dockAlpha;
-            if (ID2D1SolidColorBrush* icon = AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, iconA))) {
-                DrawDockIcon(D2D1::Point2F(bx + DockLayout::kBtnSize * 0.5f, btnCy),
-                             DockLayout::kIconSize, ids[i], icon);
+        // Active well: a soft accent pill under the current tab. It sits *under*
+        // the icons and fades with the dock, so on a light theme it reads as a
+        // pressed-in well instead of a glowing blob.
+        if (dockHlW_.value > 0.5f) {
+            const float hw = dockHlW_.value;
+            const float hh = DockLayout::kBtnSize + 4.0f;
+            const D2D1_RECT_F hl = D2D1::RectF(dockHlX_.value, btnCy - hh * 0.5f,
+                                               dockHlX_.value + hw, btnCy + hh * 0.5f);
+            if (ID2D1SolidColorBrush* hb = AcquireBrush(WithAlpha(material_.accent, 0.17f * dockAlpha))) {
+                target_->FillRoundedRectangle(D2D1::RoundedRect(hl, 10.0f, 10.0f), hb);
             }
         }
 
+        for (int i = 0; i < n; ++i) {
+            const float bx = rowX + static_cast<float>(i) * (DockLayout::kBtnSize + DockLayout::kBtnGap);
+            const float bcx = bx + DockLayout::kBtnSize * 0.5f;
+            const bool active = (ids[i] == activeId);
+
+            // Hover: eased both ways (~90 ms in, slower out), so sliding along the
+            // row lights each button in turn instead of snapping.
+            const float hoverTarget = (ids[i] == hoverId) ? 1.0f : 0.0f;
+            if (dockGap) dockHoverMix_[i].Reset(hoverTarget);
+            dockHoverMix_[i].target = hoverTarget;
+            dockHoverMix_[i].Step(dockMoveDt, 420.0f, 34.0f);
+            const float hover = Clamp(dockHoverMix_[i].value, 0.0f, 1.0f);
+
+            // Press: a 140 ms flash that decays on the wall clock, because the dock
+            // acts on press and never sees a matching release for it.
+            float press = 0.0f;
+            if (pressedId == ids[i] && nowTick >= pressedAt) {
+                press = SmoothStep01(Clamp(
+                    1.0f - static_cast<float>(nowTick - pressedAt) / 140.0f, 0.0f, 1.0f));
+            }
+
+            if (hover > 0.01f || press > 0.01f) {
+                const D2D1_RECT_F hov = D2D1::RectF(bcx - DockLayout::kBtnSize * 0.5f,
+                                                    btnCy - DockLayout::kBtnSize * 0.5f,
+                                                    bcx + DockLayout::kBtnSize * 0.5f,
+                                                    btnCy + DockLayout::kBtnSize * 0.5f);
+                const float washA = (0.080f * hover + 0.060f * press) * dockAlpha;
+                if (ID2D1SolidColorBrush* wb = AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, washA))) {
+                    target_->FillRoundedRectangle(D2D1::RoundedRect(hov, 8.0f, 8.0f), wb);
+                }
+                dockAnimating = true;
+            }
+
+            // Rest 64% -> hover 90% -> active 92%, press adds a touch. The icon also
+            // dips 10% on press and lifts 3.5% on hover: the only "scale" feedback in
+            // the whole island that is not a spring resize of the card itself.
+            const float iconA = Clamp((active ? 0.92f : 0.64f) + 0.26f * hover + 0.10f * press,
+                                      0.0f, 1.0f) * dockAlpha;
+            const float iconSize = DockLayout::kIconSize * (1.0f + 0.035f * hover - 0.10f * press);
+            if (ID2D1SolidColorBrush* icon = AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, iconA))) {
+                DrawDockIcon(D2D1::Point2F(bcx, btnCy), iconSize, ids[i], icon);
+            }
+        }
+        if (dockAnimating) {
+            paintAnimUntil_ = nowSec + 0.05;   // keep frames coming while it moves
+        }
+
         if (timerMix > 0.01f) {
+            // The chip is a control as well: it gets the same hover ease and press
+            // flash as the tab buttons next to it.
+            const bool chipHovered = (hoverId == -2);   // kDockTimerHit
+            if (dockGap) dockChipMix_.Reset(chipHovered ? 1.0f : 0.0f);
+            if (dockChipMix_.Step(chipHovered ? 1.0f : 0.0f, dockMoveDt)) dockAnimating = true;
+            float chipPress = 0.0f;
+            if (pressedId == -2 && nowTick >= pressedAt) {
+                chipPress = SmoothStep01(Clamp(
+                    1.0f - static_cast<float>(nowTick - pressedAt) / 140.0f, 0.0f, 1.0f));
+                dockAnimating = true;
+            }
             DrawDockTimerChip(pill, startX + rowW, btnCy, timer, nowSec, dockAlpha * timerMix,
-                              timerMix);
+                              timerMix, dockChipMix_.value, chipPress);
+            if (dockAnimating) paintAnimUntil_ = nowSec + 0.05;
         }
     }
 
@@ -19809,7 +19953,7 @@ class Renderer {
     // Running = accent, paused = dimmed, finished = "Done" waiting to be cleared.
     void DrawDockTimerChip(D2D1_RECT_F pill, float rowRight, float btnCy,
                            const TimerSnapshot& timer, double nowSec, float dockAlpha,
-                           float mix) {
+                           float mix, float hover, float press) {
         const float gap = DockLayout::kTimerGap;
         const float divX = rowRight + gap;
         const float chipW = DockLayout::kTimerChipW;
@@ -19822,6 +19966,15 @@ class Renderer {
         const float drawnW = chipW * mix;
         const D2D1_RECT_F chip = D2D1::RectF(pillInnerRight - drawnW, btnCy - chipH * 0.5f,
                                              pillInnerRight, btnCy + chipH * 0.5f);
+        // Hover wash + press dip, so the chip answers the pointer like the tabs do.
+        if (hover > 0.004f || press > 0.004f) {
+            const float washA = (0.080f * hover + 0.060f * press) * dockAlpha;
+            if (ID2D1SolidColorBrush* hb = AcquireBrush(
+                    D2D1::ColorF(1.0f, 1.0f, 1.0f, Clamp(washA, 0.0f, 1.0f)))) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(chip, chipH * 0.5f, chipH * 0.5f), hb);
+            }
+        }
         // Contents exist only once the box can hold them: drawing the number
         // into a narrow rect with CLIP chopped it mid-glyph while it grew. They
         // fade in over the last of the grow, already in their final place.
@@ -20430,9 +20583,19 @@ class Renderer {
     // composer. The island's own raised card for the fill (not a translucent wash)
     // and an 11 px label, so it reads as a control without becoming a second row
     // of buttons. Each chip is still the anchor its dropdown hangs from.
-    void DrawChatChip(D2D1_RECT_F pill, const std::wstring& label, bool open) {
+    void DrawChatChip(D2D1_RECT_F pill, const std::wstring& label, bool open, int slot) {
         const float r = (pill.bottom - pill.top) * 0.5f;
+        StateMix& mix = chipMix_[slot & 3];
+        if (mix.Step((g_chatHoverChip == slot) ? 1.0f : 0.0f, uiStateDt_)) {
+            paintAnimUntil_ = uiStateNow_ + 0.05;
+        }
+        const float hover = mix.value;
         DrawCard(pill, r, true);
+        if (hover > 0.004f) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(pill, r, r),
+                AcquireBrush(WithAlpha(material_.textPrimary, 0.075f * hover)));
+        }
         if (open) {
             // The open chip is outlined in the accent so the panel below it has a
             // visible owner.
@@ -20447,7 +20610,7 @@ class Renderer {
                                D2D1::RectF(pill.left + 6.0f, pill.top, pill.right - 6.0f,
                                            pill.bottom),
                                AcquireBrush(WithAlpha(material_.textSecondary,
-                                                      0.95f * settingsOpacity_)),
+                                                      (0.86f + 0.14f * hover) * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -21506,8 +21669,8 @@ class Renderer {
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            DrawChatChip(modelRect, modelLabel, g_chatMenu == 1);
-            DrawChatChip(thinkRect, thinking, g_chatMenu == 2);
+            DrawChatChip(modelRect, modelLabel, g_chatMenu == 1, 1);
+            DrawChatChip(thinkRect, thinking, g_chatMenu == 2, 2);
 
             // Same card-relative rule as the header buttons above.
             g_chatChipModelRect = ChatHitRect(modelRect, rect);
@@ -21691,7 +21854,34 @@ class Renderer {
                     D2D1::RoundedRect(card, ClipboardLayout::kCardRadius, ClipboardLayout::kCardRadius),
                     AcquireBrush(D2D1::ColorF(cr / 255.0f, cg / 255.0f, cb2 / 255.0f, 0.95f * settingsOpacity_)));
             } else {
-                DrawCard(card, ClipboardLayout::kCardRadius, hoveredCard);
+                // Eased hover keyed by the entry id, not the slot: pinning or
+                // capturing re-sorts the list and an index would fade the wrong
+                // card. The mix also serves the delete button's alpha below.
+                StateMix* cm = nullptr;
+                {
+                    IdMix* spare = nullptr;
+                    for (IdMix& m : clipMix_) {
+                        if (m.id == it.id) { cm = &m.mix; break; }
+                        if (!spare && m.mix.value <= 0.001f) spare = &m;
+                    }
+                    if (!cm) {
+                        IdMix& m = spare ? *spare : clipMix_[0];
+                        m.id = it.id;
+                        m.mix.Reset(0.0f);
+                        cm = &m.mix;
+                    }
+                }
+                if (cm->Step(hoveredCard ? 1.0f : 0.0f, uiStateDt_)) {
+                    paintAnimUntil_ = uiStateNow_ + 0.05;
+                }
+                DrawCard(card, ClipboardLayout::kCardRadius, false);
+                if (cm->value > 0.004f) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
+                                          ClipboardLayout::kCardRadius),
+                        AcquireBrush(WithAlpha(material_.raisedStrong,
+                                               material_.raisedStrong.a * cm->value)));
+                }
             }
 
             // Images fill the card edge to edge, so they are painted before the
@@ -21815,7 +22005,7 @@ class Renderer {
             const float pinX = favX - btn - btnGap;
             // Quiet until hovered: the buttons stay hittable, they just stop
             // shouting over the content of every card in the strip.
-            const float btnAlpha = hoveredCard ? 1.0f : 0.55f;
+            const float btnAlpha = 0.55f + 0.45f * (hoveredCard ? 1.0f : 0.0f);
             const D2D1_COLOR_F btnOnColor = onDarkFill
                                                 ? WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.95f * settingsOpacity_)
                                                 : WithAlpha(material_.textSecondary, 0.85f * settingsOpacity_);
@@ -26378,6 +26568,23 @@ class Renderer {
     };
     SpringValue dockTimerSpring_;        // 0..1 presence of the dock's timer chip
     double      dockTimerSpringAt_ = 0.0;
+    // Dock interaction: one hover spring per button, the sliding active pill, and
+    // the row's own x so a neighbour appearing moves everything instead of
+    // teleporting the icons under the cursor.
+    SpringValue dockHoverMix_[8];
+    SpringValue dockRowX_;
+    SpringValue dockHlX_;
+    SpringValue dockHlW_;
+    bool        dockHlPrimed_ = false;
+    double      dockAnimAt_ = 0.0;
+    // One dt and one timestamp for every eased interaction mix drawn this frame.
+    float       uiStateDt_ = 0.016f;
+    double      uiStateNow_ = 0.0;
+    StateMix    calNavMix_[4];          // 1 prev / 2 next / 3 add
+    struct IdMix { uint64_t id = 0; StateMix mix; };
+    IdMix       clipMix_[12];           // clipboard card hover, keyed by entry id
+    StateMix    chipMix_[3];            // 1 model / 2 thinking chip
+    StateMix    dockChipMix_;           // dock timer chip
     // Paint-time animations (bubble springs, typing matrix, dock chip easing)
     // ask the render loop for frames through this short horizon instead of
     // through g_layoutDirty, which also re-armed window-upkeep churn every
@@ -26401,7 +26608,6 @@ class Renderer {
     D2D1_COLOR_F artAvgColor_ = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
     bool adaptiveTextActive_ = false;
     bool artBackdropShown_ = false;
-    D2D1_RECT_F artBackdropDst_ = D2D1::RectF(0, 0, 0, 0);
     float artBackdropAlpha_ = 0.0f;
     ComPtr<ID2D1Bitmap> notificationIconBitmap_;
     ComPtr<ID2D1Bitmap> mediaSourceIconBitmap_;
@@ -27658,6 +27864,19 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                     return TRUE;
                                 }
                             }
+                            {
+                                // Model / thinking chip hover, same exchange-then-
+                                // repaint pattern as the menu rows above.
+                                int chipHover = 0;
+                                if (!mini) {
+                                    if (over(g_chatChipModelRect, cpt.x, cpt.y, 4.0f)) chipHover = 1;
+                                    else if (over(g_chatChipThinkRect, cpt.x, cpt.y, 4.0f)) chipHover = 2;
+                                }
+                                if (g_chatHoverChip != chipHover) {
+                                    g_chatHoverChip = chipHover;
+                                    g_layoutDirty = true;
+                                }
+                            }
                             if (!mini && (over(g_chatChipModelRect, cpt.x, cpt.y, 3.0f) ||
                                           over(g_chatChipThinkRect, cpt.x, cpt.y, 3.0f) ||
                                           over(g_chatClearRect, cpt.x, cpt.y, 3.0f) ||
@@ -27859,6 +28078,18 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_layoutDirty = true;
             }
             {
+                // Dock hover. Same exchange-then-repaint pattern as the transport
+                // buttons: only a change costs a frame.
+                int dockHover = -1;
+                if (!ChatMiniMode()) {
+                    const int hit = DockHitTest(xPos, yPos, g_settings);
+                    if (hit >= 0 || hit == kDockTimerHit) dockHover = hit;
+                }
+                if (g_hoveredDockTab.exchange(dockHover) != dockHover) {
+                    g_layoutDirty = true;
+                }
+            }
+            {
                 bool onLyricsBtn = false;
                 if ((g_settings.lyrics || g_settings.mediaTabLyrics) && mediaActive &&
                     currentTab == MediaTabIndex(g_settings)) {
@@ -27876,6 +28107,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_layoutDirty = true;
             }
             if (g_hoveredMediaButton.exchange(-1) != -1) {
+                g_layoutDirty = true;
+            }
+            if (g_hoveredDockTab.exchange(-1) != -1) {
                 g_layoutDirty = true;
             }
             if (g_hoveredLyricsBtn.exchange(false)) {
@@ -28065,6 +28299,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (!ChatMiniMode()) {
                     const int dockTab = DockHitTest(xPos, yPos, g_settings);
                     if (dockTab == kDockTimerHit) {
+                        g_pressedDockTab.store(kDockTimerHit, std::memory_order_relaxed);
+                        g_dockPressedAtMs.store(GetTickCount64(), std::memory_order_relaxed);
                         // The chip is the timer's own control: click pauses or
                         // resumes a session, and clears one that has finished.
                         TimerSnapshot timer;
@@ -28082,6 +28318,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return 0;
                     }
                     if (dockTab >= 0) {
+                        g_pressedDockTab.store(dockTab, std::memory_order_relaxed);
+                        g_dockPressedAtMs.store(GetTickCount64(), std::memory_order_relaxed);
                         SwitchToTabId(dockTab);
                         // The dock is the full-size surface: picking Ask there
                         // promotes a compact card rather than leaving it small. Any
