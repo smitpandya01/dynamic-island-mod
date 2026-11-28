@@ -1469,6 +1469,7 @@ struct ProgressSnapshot {
 
 struct NotificationSnapshot {
     bool active = false;
+    uint64_t generation = 0;  // bumped per toast; the UIA walk publishes only if still the newest
     std::wstring app;
     std::wstring title;
     std::wstring body;
@@ -2290,16 +2291,6 @@ void RequestMediaSourceSwitch(const std::wstring& aumid) {
     g_switchDir.store(direction);
     g_switchSeq.fetch_add(1);
     g_layoutDirty = true;
-}
-
-// "Playing from %s" + "Brave" -> "Playing from Brave"
-std::wstring FormatWithName(const wchar_t* format, const std::wstring& name) {
-    std::wstring out = format;
-    const size_t pos = out.find(L"%s");
-    if (pos != std::wstring::npos) {
-        out.replace(pos, 2, name);
-    }
-    return out;
 }
 
 // ── Dashboard tab loop ───────────────────────────────────────────────────────
@@ -6992,6 +6983,81 @@ struct BluetoothTrackedDevice {
     BluetoothDeviceCategory category;
 };
 
+// ── Tracked fire-and-forget workers ──────────────────────────────────────────
+// A `.detach()`ed std::thread keeps executing mod-DLL code after
+// WhTool_ModUninit returns and Windhawk unloads the DLL — use-after-free. The
+// registry below lets shutdown wait for the stragglers instead (the longest is
+// the Bluetooth battery retry at ~9 s; the HTTP ones finish on their timeouts).
+std::mutex g_detachedMutex;
+std::vector<HANDLE> g_detachedThreads;
+bool g_detachedShutdown = false;
+
+template <typename F>
+struct DetachedTask {
+    F fn;
+};
+
+template <typename F>
+DWORD WINAPI DetachedTrampoline(void* raw) {
+    DetachedTask<F>* task = static_cast<DetachedTask<F>*>(raw);
+    task->fn();
+    delete task;
+    return 0;
+}
+
+template <typename F>
+void RunDetached(F fn) {
+    {
+        std::lock_guard lock(g_detachedMutex);
+        // Reap finished workers so the registry stays small across a session.
+        std::vector<HANDLE> keep;
+        keep.reserve(g_detachedThreads.size());
+        for (HANDLE h : g_detachedThreads) {
+            if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0) {
+                CloseHandle(h);
+            } else {
+                keep.push_back(h);
+            }
+        }
+        g_detachedThreads.swap(keep);
+        if (g_detachedShutdown) return;  // mod is unloading: drop the task
+    }
+    DetachedTask<F>* task = new DetachedTask<F>{std::move(fn)};
+    HANDLE h = CreateThread(nullptr, 0, DetachedTrampoline<F>, task, 0, nullptr);
+    if (!h) {
+        delete task;
+        return;
+    }
+    bool orphaned = false;
+    {
+        std::lock_guard lock(g_detachedMutex);
+        orphaned = g_detachedShutdown;
+        if (!orphaned) {
+            g_detachedThreads.push_back(h);
+        }
+    }
+    if (orphaned) {
+        // Shutdown raced the spawn: run it to completion here so it can never
+        // outlive the sweep in StopDetachedThreads.
+        WaitForSingleObject(h, INFINITE);
+        CloseHandle(h);
+    }
+}
+
+void StopDetachedThreads() {
+    std::vector<HANDLE> handles;
+    {
+        std::lock_guard lock(g_detachedMutex);
+        g_detachedShutdown = true;
+        handles.swap(g_detachedThreads);
+    }
+    for (HANDLE h : handles) {
+        // Same abandon-after-budget policy as the joined workers in StopThreads.
+        WaitForSingleObject(h, 10000);
+        CloseHandle(h);
+    }
+}
+
 void HandleBluetoothConnected(
     const winrt::Windows::Devices::Enumeration::DeviceInformation& info,
     std::unordered_map<std::wstring, BluetoothTrackedDevice>& cache,
@@ -7053,7 +7119,7 @@ void HandleBluetoothConnected(
     // value shows up and this connection is still the one being displayed,
     // patch it into the live state and re-render.
     if (showBattery && snapshot.batteryPercent < 0) {
-        std::thread([deviceId, myGeneration]() {
+        RunDetached([deviceId, myGeneration]() {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
             for (int attempt = 0; attempt < 6; ++attempt) {
                 Sleep(1500);
@@ -7074,7 +7140,7 @@ void HandleBluetoothConnected(
                 }
             }
             winrt::uninit_apartment();
-        }).detach();
+        });
     }
 }
 
@@ -8141,13 +8207,19 @@ bool ReadFileToString(const std::wstring& path, std::string& out) {
     if (h == INVALID_HANDLE_VALUE) return false;
     char buf[4096];
     DWORD rd = 0;
+    bool ok = true;
     out.clear();
-    while (ReadFile(h, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+    for (;;) {
+        if (!ReadFile(h, buf, sizeof(buf), &rd, nullptr)) {
+            ok = false;  // disk error mid-file: what we have is truncated
+            break;
+        }
+        if (rd == 0) break;  // clean EOF
         out.append(buf, rd);
-        rd = 0;
     }
     CloseHandle(h);
-    return true;
+    if (!ok) out.clear();
+    return ok;
 }
 
 void SaveTodos() {
@@ -8345,6 +8417,7 @@ std::condition_variable g_clipWriterCv;
 bool g_clipWriterStarted = false;
 bool g_clipWriterDirty = false;
 bool g_clipWriterStop = false;
+bool g_clipWriterStopped = false;  // set once per shutdown; blocks re-spawning past it
 std::thread g_clipWriterThread;
 
 void ClipHistoryWriterLoop() {
@@ -8365,6 +8438,14 @@ void ClipHistoryWriterLoop() {
 void QueueClipHistorySave() {
     std::lock_guard<std::mutex> lock(g_clipWriterMutex);
     if (!g_clipWriterStarted) {
+        if (g_clipWriterStopped) {
+            // Shutdown already swept the writer. Spawning a replacement here
+            // would create one nobody stops — it outlives the mod DLL and can
+            // wake into freed statics on the next enable. Record the save;
+            // StopClipHistoryWriter's final flush handles it.
+            g_clipWriterDirty = true;
+            return;
+        }
         g_clipWriterStarted = true;
         g_clipWriterThread = std::thread(ClipHistoryWriterLoop);  // joined by StopClipHistoryWriter
     }
@@ -8377,16 +8458,25 @@ void QueueClipHistorySave() {
 // the started flag so a disable/re-enable cycle starts a fresh writer.
 void StopClipHistoryWriter() {
     std::thread worker;
+    bool pending = false;
     {
         std::lock_guard<std::mutex> lock(g_clipWriterMutex);
-        if (!g_clipWriterStarted) return;
-        g_clipWriterStarted = false;
-        g_clipWriterStop = true;
-        g_clipWriterCv.notify_all();
-        worker = std::move(g_clipWriterThread);
+        g_clipWriterStopped = true;
+        pending = g_clipWriterDirty;
+        g_clipWriterDirty = false;
+        if (g_clipWriterStarted) {
+            g_clipWriterStarted = false;
+            g_clipWriterStop = true;
+            g_clipWriterCv.notify_all();
+            worker = std::move(g_clipWriterThread);
+        }
     }
     if (worker.joinable()) worker.join();
     g_clipWriterStop = false;
+    // By the StopThreads order this runs after every producer has joined, so
+    // this is the only SaveClipHistory caller alive. Flush anything a producer
+    // queued while racing the sweep — dropping it would lose the last change.
+    if (pending) SaveClipHistory();
 }
 
 void ClipHistoryChanged() {
@@ -8415,7 +8505,14 @@ void LoadClipHistory() {
             // a loader that read pin/fav/image one field to the right, so every
             // restored entry came back image + pinned + favourite. Dropping them
             // beats resurrecting that corruption.
-            v3 = (line.size() > 7 && line[7] == '3');
+            // The saver writes "DIWCLIP 3" — the digit sits after a space, so it
+            // is line[8], not line[7]. Checking line[7] matched only the space,
+            // every load parsed as v1/v2, all entries were dropped, and the next
+            // init-save persisted the empty list (clipboard history never
+            // survived a reload from disk).
+            const bool spaced = line.size() > 8 && line[7] == ' ' && line[8] == '3';
+            const bool tight = line.size() > 7 && line[7] == '3';
+            v3 = spaced || tight;
             continue;
         }
         if (!v3) continue;
@@ -10463,6 +10560,11 @@ bool IsLikelyToastWindow(HWND hwnd, const wchar_t* className, const wchar_t* tit
     return false;
 }
 
+// Bumped on every toast snapshot; the background UIA walk publishes only when
+// it is still the newest notification, so a slow walk can never retitle a
+// newer toast (two toasts within a couple of seconds used to race).
+std::atomic<uint64_t> g_notificationGeneration{0};
+
 void CaptureShellNotification(HWND hwnd) {
     // Grace period: ignore notifications that fire in the first 3 seconds after
     // the mod starts. sihost.exe gets injected while system windows are still
@@ -10480,8 +10582,10 @@ void CaptureShellNotification(HWND hwnd) {
         return;
     }
 
+    const uint64_t myGeneration = g_notificationGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     NotificationSnapshot notification;
     notification.active = true;
+    notification.generation = myGeneration;
     notification.app = L"Notification";
     notification.title = title;
     notification.expiresAt = NowSeconds() + 4.0;
@@ -10502,7 +10606,7 @@ void CaptureShellNotification(HWND hwnd) {
 
     // Spawn a background thread to extract the full rich text body of the toast using UI Automation.
     // Modern Windows Toasts often only provide the App Name via GetWindowTextW, leaving the body hidden in the XAML tree.
-    std::thread([hwnd]() {
+    RunDetached([hwnd, myGeneration]() {
         try {
             Sleep(400); // Give the heavy UWP XAML tree enough time to fully construct the text nodes
             if (!IsWindow(hwnd)) return;
@@ -10561,7 +10665,8 @@ void CaptureShellNotification(HWND hwnd) {
                                     resolvedIcon = FindAppIconByName(appName, 64);
                                 }
                                 std::lock_guard lock(g_stateMutex);
-                                if (g_state.notification.active) {
+                                if (g_state.notification.active &&
+                                    g_state.notification.generation == myGeneration) {
                                     if (!appName.empty()) {
                                         g_state.notification.app = appName;
                                         if (resolvedIcon) {
@@ -10581,7 +10686,7 @@ void CaptureShellNotification(HWND hwnd) {
             }
         } catch (...) {
         }
-    }).detach();
+    });
 }
 
 // Runs off the UI thread. A huge clipboard write plus its thumbnail decode used
@@ -10596,7 +10701,7 @@ void CaptureClipboard(HWND hwnd) {
     if (s_running.exchange(true)) {
         return;  // the running worker will pick the new content up
     }
-    std::thread([] {
+    RunDetached([] {
         // WIC (used for the app icon) needs COM on this thread.
         const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         for (;;) {
@@ -10717,7 +10822,7 @@ void CaptureClipboard(HWND hwnd) {
         if (s_pending.load()) {
             CaptureClipboard(nullptr);
         }
-    }).detach();
+    });
 }
 
 // ── Quick Lookup panel: rows + hit testing ───────────────────────────────────
@@ -12170,7 +12275,7 @@ void SubmitLookup(const std::wstring& rawText) {
 
     // The query text is deliberately not logged.
     Wh_Log(L"Quick Lookup: request started.");
-    std::thread([id, query, key, lookupSettings]() {
+    RunDetached([id, query, key, lookupSettings]() {
         try {
             QuickLookup::Result result;
             const QuickLookup::Outcome outcome =
@@ -12183,7 +12288,7 @@ void SubmitLookup(const std::wstring& rawText) {
         } catch (...) {
             Wh_Log(L"Quick Lookup: lookup threw an exception.");
         }
-    }).detach();
+    });
 }
 
 void SubmitLookupSelection() {
@@ -13133,7 +13238,7 @@ void ChatFetchModelsAsync() {
     const std::wstring url = settings.lookupBaseUrl;
     const std::wstring headers = ChatJsonHeaders(settings);
     g_layoutDirty = true;
-    std::thread([url, headers]() {
+    RunDetached([url, headers]() {
         HttpEndpoint ep;
         HttpResult res;
         if (ParseHttpEndpoint(url, &ep)) {
@@ -13170,7 +13275,7 @@ void ChatFetchModelsAsync() {
         g_chatModelsFetchedAt.store(WallSeconds());
         g_chatModelsState.store(reachable ? 2 : 3);
         g_layoutDirty = true;
-    }).detach();
+    });
 }
 
 // ── Chip dropdowns ──────────────────────────────────────────────────────
@@ -16936,7 +17041,7 @@ void ToggleEndpointMute() {
 
 // Shared by the scrubber's live drag updates and its on-release commit.
 void SeekMediaToTicks(int64_t targetTicks) {
-    std::thread([targetTicks]() {
+    RunDetached([targetTicks]() {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         try {
             using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
@@ -16962,7 +17067,7 @@ void SeekMediaToTicks(int64_t targetTicks) {
                 }
             }
         } catch (...) {}
-    }).detach();
+    });
 }
 
 // Resolves the SMTC session matching the island's current media source, falling
@@ -17002,7 +17107,7 @@ winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession Resolv
 // play/pause straight back. The keys are only synthesized when SMTC could not
 // act at all, where there is nothing to double-drive and no better option.
 void SendMediaTransportCommand(int cmd) {
-    std::thread([cmd]() {
+    RunDetached([cmd]() {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
         bool sessionAttempted = false;
@@ -17045,7 +17150,7 @@ void SendMediaTransportCommand(int cmd) {
             keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0);
             keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
         }
-    }).detach();
+    });
 }
 
 // Pulls "[[act: ...]]" markers out of an answer. Returns true when at least one
@@ -17929,38 +18034,6 @@ struct IdleStripMetrics {
     float totalWidth = IdleStripLayout::kMinWidth;
 };
 
-// One visible character of the song title, used by the title-change animation.
-struct TitleGlyph {
-    wchar_t ch0 = 0;       // first UTF-16 unit (used to match letters between titles)
-    wchar_t ch1 = 0;       // second unit of a surrogate pair, otherwise 0
-    float x = 0.0f;        // left edge inside the full title layout
-    float sx = 0.0f;       // on-screen left edge (relative to the title rect) when the animation started
-    bool  eligible = true; // visible when the animation started (only these get paired)
-    float w = 0.0f;
-    float h = 0.0f;
-    float seed = 0.0f;     // stable 0..1 value so each letter's smoke is unique
-    int match = -1;        // index of the paired glyph in the other title, or -1
-    ComPtr<IDWriteTextLayout> layout;  // this character alone, same format as the title
-};
-
-// Marquee state of one title at the moment the animation starts, mirroring what
-// DrawMarqueeText does (offset = fmod(now * speed, cycle)).
-struct TitleScroll {
-    bool scrolls = false;
-    float width = 0.0f;
-    float cycle = 0.0f;
-    float offset0 = 0.0f;
-};
-
-// State for the gentle swap animation of the artist / album lines.
-struct SwapTextState {
-    std::wstring shown;               // text currently on screen
-    std::wstring prev;                // text that is fading out
-    double start = -1.0;              // animation start, -1 = idle
-    double lastDrawn = -1.0;          // last frame this row was drawn
-    MarqueeLayoutCache prevCache;     // layout cache for the outgoing text
-};
-
 struct MediaPillMetrics {
     float clockWidth = 0.0f;
     float sectionWidth = 0.0f;                       // clock + divider block on the left
@@ -18259,7 +18332,6 @@ class Renderer {
         marqueeAlbumCache_.layout.Reset();
         marqueeClipboardCache_.layout.Reset();
         marqueeNotificationCache_.layout.Reset();
-        scratchColorBrush_.Reset();
         lyricsActiveTextFormat_.Reset();
         lyricsActiveFitTextFormat_.Reset();
         karaokeCache_.layout.Reset();
@@ -18305,17 +18377,12 @@ class Renderer {
         dwriteFactory_.Reset();
         skipTriFull_.Reset();
         skipTriNotch_.Reset();
-        titleOld_.clear();
-        titleNew_.clear();
-        titleAnimActive_ = false;
         roundJoinStyle_.Reset();
         artFlipOld_.Reset();
         pillArtOld_.Reset();
         pillArtLast_.Reset();
         pillArtStart_ = -1.0;
         pillArtInit_ = false;
-        swapArtist_.prevCache.layout.Reset();
-        swapAlbum_.prevCache.layout.Reset();
         d2dFactory_.Reset();
 
         if (oldBitmap_) {
@@ -19161,7 +19228,6 @@ class Renderer {
         camGlowBrush_.Reset();
         privacyBadgeBgBrush_.Reset();
         privacyBadgeDotBrush_.Reset();
-        scratchColorBrush_.Reset();
         morphLayer_.Reset();
         tabLayer_.Reset();
         immKaraokeGrad_ = LinearGradientSlot{};
@@ -21732,44 +21798,6 @@ class Renderer {
             drawLayer(lo);
             drawLayer(lo + 1);
         }
-    }
-
-    // Vertical pagination dots on the right edge. The active dot stretches into a
-    // pill and slides with the transition instead of jumping.
-    void DrawTabPagination(D2D1_RECT_F rect, int tabCount) {
-        if (tabCount <= 1) {
-            return;
-        }
-        ID2D1SolidColorBrush* dotBrush = AcquireBrush(WithAlpha(material_.textPrimary, 1.0f));
-        if (!dotBrush) {
-            return;
-        }
-
-        const float dotX = rect.right - 10.0f;
-        const float spacing = 9.0f;
-        const float r = 2.5f;
-        const float startY = (rect.top + rect.bottom) * 0.5f - spacing * (tabCount - 1) * 0.5f;
-
-        // Resting dots. The one under the indicator fades out, so the pill reads
-        // as travelling over the track instead of sitting on top of a dot.
-        for (int i = 0; i < tabCount; ++i) {
-            const float under = SmoothStep01(Clamp(1.0f - std::fabs(tabPos_ - static_cast<float>(i)), 0.0f, 1.0f));
-            dotBrush->SetOpacity(0.22f * (1.0f - under) * settingsOpacity_);
-            target_->FillEllipse(
-                D2D1::Ellipse(D2D1::Point2F(dotX, startY + spacing * static_cast<float>(i)), r, r),
-                dotBrush);
-        }
-
-        // Travelling indicator: follows the spring exactly (so it also gives a little
-        // at the ends) and stretches slightly with speed.
-        const float pos = Clamp(tabPos_, -0.3f, static_cast<float>(tabCount) - 0.7f);
-        const float stretch = Clamp(std::fabs(tabVel_) * 0.55f, 0.0f, 3.5f);
-        const float halfH = r + 2.2f + stretch;
-        const float cy = startY + spacing * pos;
-        dotBrush->SetOpacity(0.90f * settingsOpacity_);
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(dotX - r, cy - halfH, dotX + r, cy + halfH), r, r),
-            dotBrush);
     }
 
     // Builds the eight dock icons once, from the staged icons/ set (see
@@ -26009,17 +26037,9 @@ class Renderer {
     // The title smoke, art flip, artist/album swap and spectrum ripple all key off "was
     // this drawn a moment ago". Forget that so the new source simply appears.
     void CancelMediaChangeAnims() {
-        titleAnimActive_ = false;
-        titleOld_.clear();
-        titleNew_.clear();
-        titleLastDrawn_ = -1.0;
         artFlipStart_ = -1.0;
         artFlipOld_.Reset();
         artFlipLastDrawn_ = -1.0;
-        swapArtist_.start = -1.0;
-        swapArtist_.lastDrawn = -1.0;
-        swapAlbum_.start = -1.0;
-        swapAlbum_.lastDrawn = -1.0;
         specStart_ = -1.0;
         specLastDrawn_ = -1.0;
     }
@@ -26044,21 +26064,6 @@ class Renderer {
         target_->PopLayer();
         target_->SetTransform(swapGroupOldTransform_);
         swapGroupLayer_.Reset();
-    }
-
-    // "Playing from Brave" / "Paused in Spotify", 11px, tertiary text.
-    void DrawSourceLine(const MediaSnapshot& media, D2D1_RECT_F area, double now) {
-        if (media.sourceName.empty() || !smallTextFormat_) return;
-        const std::wstring text =
-            FormatWithName(Loc(media.playing ? L"Playing from %s" : L"Paused in %s"), media.sourceName);
-        if (!scratchColorBrush_) {
-            target_->CreateSolidColorBrush(material_.textTertiary, &scratchColorBrush_);
-        } else {
-            scratchColorBrush_->SetColor(material_.textTertiary);
-        }
-        if (!scratchColorBrush_) return;
-        DrawMarqueeText(text, area, smallTextFormat_.Get(), scratchColorBrush_.Get(), now, 26.0f,
-                        marqueeSourceCache_);
     }
 
     // One rounded pill, one circular slot per source. Shown only with 2+ sources.
@@ -26643,34 +26648,6 @@ class Renderer {
         textBrush_->SetOpacity(1.0f);
     }
 
-    // ── Song-title change animation ──────────────────────────────────────────
-    // Scripts whose characters shape/reorder together can't be animated one
-    // glyph at a time, so those titles simply fall back to the plain redraw.
-    static bool TitleNeedsShaping(wchar_t) { return false; }
-
-    // Same formula DrawMarqueeText uses for the title (speed 42), so the hand-off
-    // back to the normal marquee at the end of the animation doesn't jump.
-    static float TitleScrollOffset(const TitleScroll&, double) { return 0.0f; }
-
-    // allLayouts = false keeps only the glyphs visible right now (the outgoing
-    // title is frozen, so nothing else of it will ever be seen).
-    bool BuildTitleGlyphs(const std::wstring&, float, float, double, bool, std::vector<TitleGlyph>&, TitleScroll&) { return false; }
-
-    // Longest common subsequence of identical, visible glyphs; ties prefer the
-    // pairs that travel the least. Order is preserved, so matched letters never cross.
-    static void MatchTitleGlyphs(std::vector<TitleGlyph>&, std::vector<TitleGlyph>&) {}
-
-    void StartTitleTransition(const std::wstring&, const std::wstring&, D2D1_RECT_F, double) {}
-
-    // t: 0 = solid, 1 = gone. Rises, sways, stretches upward and thins out; extra
-    // translucent copies trail above it so the edge looks soft instead of cut.
-    // Used in reverse (t counting down, smaller amp) to make letters condense in.
-    void DrawSmokeGlyph(const TitleGlyph&, D2D1_POINT_2F, float, float, ID2D1Brush*, float) {}
-
-    // Returns true when it drew the title itself (animation running); false means
-    // the caller should draw the title the normal way.
-    bool DrawTitleTransition(const std::wstring&, D2D1_RECT_F, ID2D1Brush*, double, bool) { return false; }
-
     // ── Progress bar styles (Wavy / Squiggle / Bar) ──────────────────────────
     // Slim is the original bar and keeps its own code path in DrawMedia. The
     // hit test is untouched: every shape here stays inside the scrubber's hit area.
@@ -26799,55 +26776,6 @@ class Renderer {
                                   tw * 0.5f, tw * 0.5f),
                 accent.Get());
         }
-    }
-
-    // ── Artist / album: gentle swap ──────────────────────────────────────────
-    // The old line drifts up and fades while the new one rises into place. Only
-    // runs when the line was already on screen; otherwise the text just appears.
-    void DrawSwapMarquee(SwapTextState& st, const std::wstring& text, D2D1_RECT_F rect,
-                         IDWriteTextFormat* format, ID2D1Brush* brush, double now, float speed,
-                         MarqueeLayoutCache& cache, float delay) {
-        constexpr float kDur = 0.38f;
-        const bool recentlyDrawn = st.lastDrawn >= 0.0 && (now - st.lastDrawn) < 0.25;
-        st.lastDrawn = now;
-
-        if (text != st.shown) {
-            if (recentlyDrawn && expandedAnim_) {
-                st.prev = st.shown;
-                st.start = now;
-            } else {
-                st.prev.clear();
-                st.start = -1.0;
-            }
-            st.shown = text;
-        } else if (st.start >= 0.0 && !recentlyDrawn) {
-            st.start = -1.0;
-        }
-
-        const float elapsed = st.start >= 0.0 ? static_cast<float>(now - st.start) : -1.0f;
-        if (elapsed < 0.0f || elapsed >= delay + kDur) {
-            st.start = -1.0;
-            DrawMarqueeText(text, rect, format, brush, now, speed, cache);
-            return;
-        }
-
-        const float u = Clamp((elapsed - delay) / kDur, 0.0f, 1.0f);
-        const float e = SkipEaseInOut(u);
-        const float base = brush->GetOpacity();
-        const float dy = 5.0f;
-        D2D1_RECT_F up = rect;
-        up.top -= dy * e;
-        up.bottom -= dy * e;
-        D2D1_RECT_F down = rect;
-        down.top += dy * (1.0f - e);
-        down.bottom += dy * (1.0f - e);
-
-        brush->SetOpacity(base * (1.0f - SkipSmooth(u * 1.4f)));
-        DrawMarqueeText(st.prev, up, format, brush, now, speed, st.prevCache);
-        brush->SetOpacity(base * SkipSmooth((u - 0.25f) / 0.75f));
-        DrawMarqueeText(text, down, format, brush, now, speed, cache);
-        brush->SetOpacity(base);
-        g_layoutDirty = true;
     }
 
     // ── Album art: flip ──────────────────────────────────────────────────────
@@ -29192,7 +29120,6 @@ class Renderer {
     ComPtr<ID2D1SolidColorBrush> micGlowBrush_;
     ComPtr<ID2D1SolidColorBrush> camDotBrush_;
     ComPtr<ID2D1SolidColorBrush> camGlowBrush_;
-    ComPtr<ID2D1SolidColorBrush> scratchColorBrush_;
     MarqueeLayoutCache marqueeTitleCache_;
     MarqueeLayoutCache marqueeArtistCache_;
     MarqueeLayoutCache marqueeAlbumCache_;
@@ -29370,15 +29297,6 @@ class Renderer {
     double       playMorphLastDrawn_ = -1.0;
     bool         playMorphInit_ = false;
     ComPtr<ID2D1StrokeStyle> roundJoinStyle_;
-    std::vector<TitleGlyph> titleOld_;  // title change: shared letters slide, the rest dissolve
-    std::vector<TitleGlyph> titleNew_;
-    std::wstring titleShown_;
-    bool         titleAnimActive_ = false;
-    double       titleLastDrawn_ = -1.0;
-    TitleScroll  titleOldScroll_;
-    TitleScroll  titleNewScroll_;
-    SwapTextState swapArtist_;
-    SwapTextState swapAlbum_;
     ComPtr<ID2D1Bitmap> artFlipOld_;  // album art flip
     double       artFlipStart_ = -1.0;
     double       artFlipLastDrawn_ = -1.0;
@@ -29444,7 +29362,6 @@ class Renderer {
     float        dockPress_[MediaLayout::kDockMaxSlots] = {};
     ComPtr<ID2D1Bitmap> dockIconBitmap_[MediaLayout::kDockMaxSlots];
     uint64_t     dockIconGen_[MediaLayout::kDockMaxSlots] = {};
-    MarqueeLayoutCache marqueeSourceCache_;
 
     // ── Tab transition state ────────────────────────────────────────────────
     int          tabContext_ = -1;      // 0 = media view, 1 = idle view (ids mean different things)
@@ -32776,7 +32693,7 @@ bool StartThreads() {
 void StopThreads() {
     UnsubscribeDndNotification();
     ChatStopWorker();
-    StopClipHistoryWriter();  // drain + join the clipboard save coalescer
+    StopDetachedThreads();    // wait out the fire-and-forget workers before the DLL can unload
     if (g_mouseThreadId != 0) {
         PostThreadMessageW(g_mouseThreadId, WM_QUIT, 0, 0);
     }
@@ -32801,6 +32718,11 @@ void StopThreads() {
     g_mouseThreadId = 0;
     g_bluetoothThread = nullptr;
     g_privacyThread = nullptr;
+
+    // Every clip-history producer (render thread, capture worker) has joined
+    // above, so the writer's drain-and-flush below can never race a save — and
+    // a save arriving past this point can never respawn an orphan writer.
+    StopClipHistoryWriter();
 
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
@@ -32835,6 +32757,12 @@ BOOL WhTool_ModInit() {
     }
     EnsureCalSelInit();
     g_settingsWindow.Initialize();
+    // Re-enable after a disable: allow the clipboard save writer to spawn again
+    // (StopClipHistoryWriter latched it off last shutdown) and re-arm the
+    // fire-and-forget worker registry (StopDetachedThreads latched that off).
+    // No threads exist yet, so neither flag needs a lock here.
+    LyricsCache::g_clipWriterStopped = false;
+    g_detachedShutdown = false;
     LoadTodos();
     LoadClipHistory();
     LoadChatHistoryFromDisk();

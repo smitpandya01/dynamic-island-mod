@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **33,044 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **32,937 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 **REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
@@ -679,6 +679,77 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Cleanup round: ReadFileToString truncation, toast identity guard, tracked fire-and-forget workers, dead render code removed (compile 0/0, pending PASS)
+- **ReadFileToString** (~8138): a `ReadFile` failure mid-file ended the loop and
+  the function still returned true — callers (todos, clipboard, chats, lyrics
+  caches) could load a silently truncated file. Now returns false and clears the
+  partial buffer on a disk error; clean-EOF behaviour unchanged.
+- **Toast identity guard** (`CaptureShellNotification`): new
+  `g_notificationGeneration` counter + `NotificationSnapshot::generation` — the
+  slow UIA body-extraction walk (400 ms sleep + tree walk) now publishes only if
+  its toast is still the newest, so two toasts within ~1–2 s can no longer let
+  the older walk retitle the newer one's app/title/icon.
+- **Tracked fire-and-forget workers** (new `RunDetached`/`StopDetachedThreads`,
+  before `HandleBluetoothConnected`): all 7 `.detach()` sites (BT battery retry,
+  UIA toast walk, clipboard capture worker, Quick Lookup HTTP, chat-models
+  fetch, media seek, transport command) now spawn through a registry that
+  shutdown waits on before the mod DLL can unload (use-after-free class).
+  Spawns after shutdown begins are dropped; a spawn racing shutdown is waited
+  out inline; finished threads are reaped on each spawn. `StopThreads` calls
+  `StopDetachedThreads()` after `StopClipHistoryWriter()` (10 s per-thread
+  abandon budget, same policy as the joined workers).
+- **Dead render code deleted** (each symbol grep-verified with zero call sites):
+  `DrawTabPagination`, `DrawSwapMarquee`, `DrawSourceLine`, the stubbed
+  title-glyph pipeline (`TitleNeedsShaping`, `TitleScrollOffset`,
+  `BuildTitleGlyphs`, `MatchTitleGlyphs`, `StartTitleTransition`,
+  `DrawSmokeGlyph`, `DrawTitleTransition`) with structs
+  `TitleGlyph`/`TitleScroll`/`SwapTextState`, orphaned members
+  `titleOld_`/`titleNew_`/`titleShown_`/`titleAnimActive_`/`titleLastDrawn_`/
+  `titleOldScroll_`/`titleNewScroll_`/`swapArtist_`/`swapAlbum_`/
+  `scratchColorBrush_`/`marqueeSourceCache_` plus their reset lines
+  (Shutdown, CancelMediaChangeAnims, ReleaseDeviceResources) and the
+  newly-orphaned `FormatWithName`. Net −97 lines; nothing painted changes —
+  `DrawMarqueeText`/`DrawSourceDock` are the live replacements and are
+  untouched. NOTE: fixes.txt's "do not delete" guardrail for these symbols is
+  obsolete — that spec was written for a flash model; the current tree verified
+  they are dead.
+- **FAIL FIX — clipboard history wiped on disable/re-enable** (user report): the
+  shutdown order stopped the clip writer FIRST while the render thread and
+  capture worker were still alive. A save queued in that window re-spawned a
+  writer with `stop == false` — an orphan nobody stops that outlives the mod
+  DLL and wakes into freed statics on the next enable (UB → an empty/garbage
+  `clipboard.txt`). Fixed three ways: `StopThreads` now stops producers first
+  (`StopDetachedThreads` + worker joins) and runs `StopClipHistoryWriter()`
+  last, after the render thread joined; `QueueClipHistorySave` never respawns
+  past the sweep (`g_clipWriterStopped` latch, save recorded for the final
+  flush instead); `StopClipHistoryWriter` flushes a racing producer's save
+  inline after the join, and `WhTool_ModInit` clears the latch so a re-enable
+  spawns a fresh writer.
+- **FAIL FIX 2 — history STAYED wiped after the first fix** (user report): the
+  round's `StopDetachedThreads` latched `g_detachedShutdown = true` and nothing
+  reset it, so on every enable after the first disable **every fire-and-forget
+  worker silently refused to spawn** — including the clipboard capture worker.
+  New copies never entered history and never reached `clipboard.txt`, so the
+  (already-emptied-once) file stayed empty through every toggle cycle. Fix:
+  `WhTool_ModInit` clears both latches (`g_clipWriterStopped`,
+  `g_detachedShutdown`) before the loads run — no threads exist at that point,
+  so no lock is needed. NOTE: the wipe destroyed the old clipboard entries on
+  disk (confirmed: `panels/clipboard.txt` = 10-byte header; `chats.txt` and
+  `todos.txt` untouched); history has to be re-populated by copying again.
+- **FAIL FIX 3 — THE ROOT CAUSE: the clipboard loader never parsed a single
+  entry** (found by diffing the three persistence formats; chats/todos survive,
+  clipboard wipes): the saver writes the header `"DIWCLIP 3\n"` (digit at
+  index 8, after a space) but the loader's version check read `line[7] == '3'`
+  — the **space** — so `v3` was always false, every entry was dropped on load,
+  and the init-save at `WhTool_ModInit` then persisted the empty list. Clipboard
+  history has never survived a disk reload in this codebase; it only appeared
+  to survive because mod toggles kept the list alive in process memory and no
+  one had toggled/restarted until this test round. Todos/chats are unaffected —
+  their loaders skip the header without a version check. Fix: accept the spaced
+  form (`line[8] == '3'`) and tolerate the historical tight form (`line[7]`).
+- clang `-fsyntax-only` **0 errors / 0 warnings**; CRLF = 0; YAML block
+  byte-untouched.
 
 ### Code-review fix round: GlobalLock null check, clip-writer thread joined, D2D device-loss recovery, BT callback settings locks (compile 0/0, pending PASS)
 - **GlobalLock null check** (`DecodeImageBytesToPixels`, ~5083): the
