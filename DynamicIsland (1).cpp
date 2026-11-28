@@ -5081,6 +5081,10 @@ bool DecodeImageBytesToPixels(const std::vector<uint8_t>& bytes, BitmapPixels* o
     }
 
     void* locked = GlobalLock(mem);
+    if (!locked) {
+        GlobalFree(mem);
+        return false;
+    }
     memcpy(locked, bytes.data(), bytes.size());
     GlobalUnlock(mem);
 
@@ -7009,7 +7013,16 @@ void HandleBluetoothConnected(
         cache[std::wstring(info.Id().c_str())] = BluetoothTrackedDevice{name, category};
     }
 
-    if (!g_settings.bluetoothIndicator) {
+    // WinRT callbacks fire off-thread while LoadSettings swaps g_settings under
+    // g_settingsMutex; snapshot the flags instead of touching the live struct.
+    bool indicator;
+    bool showBattery;
+    {
+        std::lock_guard lock(g_settingsMutex);
+        indicator = g_settings.bluetoothIndicator;
+        showBattery = g_settings.bluetoothShowBattery;
+    }
+    if (!indicator) {
         return;
     }
 
@@ -7024,7 +7037,7 @@ void HandleBluetoothConnected(
     snapshot.deviceName = name;
     snapshot.category = category;
     snapshot.expiresAt = NowSeconds() + 4.0;
-    snapshot.batteryPercent = g_settings.bluetoothShowBattery
+    snapshot.batteryPercent = showBattery
         ? TryReadBluetoothBatteryPercent(info.Id())
         : -1;
 
@@ -7039,7 +7052,7 @@ void HandleBluetoothConnected(
     // query the device. Keep retrying in the background for a while; if a
     // value shows up and this connection is still the one being displayed,
     // patch it into the live state and re-render.
-    if (g_settings.bluetoothShowBattery && snapshot.batteryPercent < 0) {
+    if (showBattery && snapshot.batteryPercent < 0) {
         std::thread([deviceId, myGeneration]() {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
             for (int attempt = 0; attempt < 6; ++attempt) {
@@ -7077,7 +7090,13 @@ void HandleBluetoothDisconnected(
         PostMessageW(recheckHwnd, WM_NULL, 0, 0);
     }
 
-    if (!g_settings.bluetoothIndicator) {
+    // Same off-thread discipline as HandleBluetoothConnected: no live reads.
+    bool indicator;
+    {
+        std::lock_guard lock(g_settingsMutex);
+        indicator = g_settings.bluetoothIndicator;
+    }
+    if (!indicator) {
         return;
     }
 
@@ -8325,11 +8344,16 @@ std::mutex g_clipWriterMutex;
 std::condition_variable g_clipWriterCv;
 bool g_clipWriterStarted = false;
 bool g_clipWriterDirty = false;
+bool g_clipWriterStop = false;
+std::thread g_clipWriterThread;
 
 void ClipHistoryWriterLoop() {
     std::unique_lock<std::mutex> lock(g_clipWriterMutex);
     for (;;) {
-        g_clipWriterCv.wait(lock, [] { return g_clipWriterDirty; });
+        // Stop only once the queue is drained, so a save pending at shutdown
+        // still lands instead of being dropped.
+        g_clipWriterCv.wait(lock, [] { return g_clipWriterStop || g_clipWriterDirty; });
+        if (g_clipWriterStop && !g_clipWriterDirty) return;
         g_clipWriterDirty = false;
         lock.unlock();
         SaveClipHistory();
@@ -8342,10 +8366,27 @@ void QueueClipHistorySave() {
     std::lock_guard<std::mutex> lock(g_clipWriterMutex);
     if (!g_clipWriterStarted) {
         g_clipWriterStarted = true;
-        std::thread(ClipHistoryWriterLoop).detach();
+        g_clipWriterThread = std::thread(ClipHistoryWriterLoop);  // joined by StopClipHistoryWriter
     }
     g_clipWriterDirty = true;
     g_clipWriterCv.notify_one();
+}
+
+// Called from StopThreads. Hands the thread out of the mutex before joining so
+// the worker can take the lock one last time to see the stop flag, and clears
+// the started flag so a disable/re-enable cycle starts a fresh writer.
+void StopClipHistoryWriter() {
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(g_clipWriterMutex);
+        if (!g_clipWriterStarted) return;
+        g_clipWriterStarted = false;
+        g_clipWriterStop = true;
+        g_clipWriterCv.notify_all();
+        worker = std::move(g_clipWriterThread);
+    }
+    if (worker.joinable()) worker.join();
+    g_clipWriterStop = false;
 }
 
 void ClipHistoryChanged() {
@@ -8973,6 +9014,7 @@ using LyricsCache::LoadTodos;
 using LyricsCache::SortClipHistory;
 using LyricsCache::FindClipIndexById;
 using LyricsCache::SaveClipHistory;
+using LyricsCache::StopClipHistoryWriter;
 using LyricsCache::LoadClipHistory;
 using LyricsCache::AddClipHistory;
 using LyricsCache::ClipHistoryChanged;
@@ -18101,6 +18143,7 @@ class Renderer {
         // The bound rect's top-left becomes (0,0); the translation restores stage
         // coordinates, and every draw routine composes with the current transform.
         RECT rc = dirty;
+        if (!EnsureRenderTarget()) return false;
         HRESULT hr = target_->BindDC(memDc_, &rc);
         if (FAILED(hr)) {
             return false;
@@ -18166,6 +18209,12 @@ class Renderer {
         hr = target_->EndDraw();
         if (FAILED(hr)) {
             stageValid_ = false;
+            // A lost device (D2DERR_RECREATE_TARGET, e.g. after a driver reset)
+            // only recovers if the target and its device-dependent resources
+            // are dropped; the next frame rebuilds them via EnsureRenderTarget().
+            if (hr == D2DERR_RECREATE_TARGET) {
+                ReleaseDeviceResources();
+            }
             return false;
         }
 
@@ -19091,6 +19140,61 @@ class Renderer {
         bloomGrad_ = RadialGradientSlot{};
         swapGroupLayer_.Reset();
         for (ShapeEntry& e : shapeCache_) e = ShapeEntry{};
+    }
+
+    // Device-loss recovery: everything bound to the current render target goes,
+    // so a lost device (D2DERR_RECREATE_TARGET) rebuilds cleanly next frame.
+    // DWrite layouts and factory-created geometries survive; brushes, layers,
+    // gradients and bitmaps re-create lazily from their pixel caches.
+    void ReleaseDeviceResources() {
+        ReleaseCachedResources();
+        target_.Reset();
+        accentBrush_.Reset();
+        redBrush_.Reset();
+        textBrush_.Reset();
+        mutedBrush_.Reset();
+        tintBrush_.Reset();
+        shadowBrush_.Reset();
+        micDotBrush_.Reset();
+        micGlowBrush_.Reset();
+        camDotBrush_.Reset();
+        camGlowBrush_.Reset();
+        privacyBadgeBgBrush_.Reset();
+        privacyBadgeDotBrush_.Reset();
+        scratchColorBrush_.Reset();
+        morphLayer_.Reset();
+        tabLayer_.Reset();
+        immKaraokeGrad_ = LinearGradientSlot{};
+        artBitmap_.Reset();
+        artBackdropBitmap_.Reset();
+        notificationIconBitmap_.Reset();
+        mediaSourceIconBitmap_.Reset();
+        clipboardIconBitmap_.Reset();
+        clipboardImageBitmap_.Reset();
+        clipThumbs_.clear();
+        artFlipOld_.Reset();
+        pillArtOld_.Reset();
+        pillArtLast_.Reset();
+        pillArtInit_ = false;
+        pillArtStart_ = -1.0;
+        for (ComPtr<ID2D1Bitmap>& b : dockIconBitmap_) b.Reset();
+    }
+
+    // Recreates the DC render target after ReleaseDeviceResources() with the
+    // same properties Renderer::Initialize used.
+    bool EnsureRenderTarget() {
+        if (target_) return true;
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            0.0f, 0.0f,
+            D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE);
+        const HRESULT hr = d2dFactory_->CreateDCRenderTarget(&props, &target_);
+        if (FAILED(hr) || !target_) {
+            target_.Reset();
+            return false;
+        }
+        return true;
     }
 
     void BuildMaterialTokens(const Settings& settings) {
@@ -32672,6 +32776,7 @@ bool StartThreads() {
 void StopThreads() {
     UnsubscribeDndNotification();
     ChatStopWorker();
+    StopClipHistoryWriter();  // drain + join the clipboard save coalescer
     if (g_mouseThreadId != 0) {
         PostThreadMessageW(g_mouseThreadId, WM_QUIT, 0, 0);
     }

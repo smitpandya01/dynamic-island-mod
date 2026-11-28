@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **32,883 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland (1).cpp` = **33,044 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 **REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
@@ -679,6 +679,37 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Code-review fix round: GlobalLock null check, clip-writer thread joined, D2D device-loss recovery, BT callback settings locks (compile 0/0, pending PASS)
+- **GlobalLock null check** (`DecodeImageBytesToPixels`, ~5083): the
+  `GMEM_MOVEABLE` buffer's `GlobalLock` result was memcpy'd unchecked — a rare
+  lock failure was a null-pointer write. Now frees `mem` and returns false,
+  matching the clipboard-path discipline.
+- **Clipboard save coalescer joined on shutdown** (~8344): the writer thread was
+  `.detach()`ed with a no-stop CV loop (ran until process death — mod-DLL code
+  executing past `WhTool_ModUninit`). It now runs on a held `std::thread` with a
+  `g_clipWriterStop` flag; `StopThreads` → new `StopClipHistoryWriter()` hands
+  the thread out of the mutex, drains pending saves, then joins; and clears
+  `g_clipWriterStarted` so a disable/re-enable cycle starts a fresh writer. The
+  loop stops only when the queue is drained, so a save pending at shutdown
+  still lands.
+- **D2D device-loss recovery** (`Renderer` ~18143 / ~18209 / ~19145): an
+  `EndDraw` failure only cleared `stageValid_` — after a driver reset (TDR →
+  `D2DERR_RECREATE_TARGET`) rendering stayed dead until the mod was reloaded.
+  New `Renderer::ReleaseDeviceResources()` drops the target plus everything
+  bound to it (persistent brushes, `morphLayer_`/`tabLayer_`, gradient slots
+  incl. `immKaraokeGrad_`, cached bitmaps incl. `clipThumbs_`/dock icons/art
+  flip state; factory geometries and DWrite layouts survive) and
+  `Renderer::EnsureRenderTarget()` recreates the DC target with Initialize's
+  properties. `Render` guards `BindDC` with it, and the `EndDraw` failure path
+  calls `ReleaseDeviceResources()` when `hr == D2DERR_RECREATE_TARGET`.
+- **Bluetooth WinRT callbacks stop reading live `g_settings`** (~7013–7095):
+  `HandleBluetoothConnected` snapshots `bluetoothIndicator` /
+  `bluetoothShowBattery` under `g_settingsMutex` (LoadSettings swaps the struct
+  on the settings thread — same bug class fixes.txt T14 fixed elsewhere), and
+  `HandleBluetoothDisconnected` gets the same treatment for its indicator read.
+- clang `-fsyntax-only` **0 errors / 0 warnings**; CRLF = 0; YAML block
+  byte-untouched.
 
 ### FIX_TASKS round (fixes.txt): settings overrides wired, styled progress bar, emoji, SSE framing, shutdown order, Space hotkey (compile 0/0, pending PASS)
 - **Phase 0 gate PASS**: all five text-corruption signatures (`& &`, `fal se`,
