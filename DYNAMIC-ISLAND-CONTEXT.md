@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **30,661 lines, 1,463,593 bytes,
+Snapshot at the last update: `DynamicIsland (1).cpp` = **32,883 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 **REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
@@ -615,6 +615,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Flicker (the whole saga) | **PASS** | root cause = legacy accent blur surface under a layered island. Superseded: the whole material feature is now REMOVED and the card is a solid fill, so no DWM material surface exists at all. `grep FLICK\|BISECT\|flickReason\|DwmBackdrop\|BackdropMaterial` = 0 |
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before; `tab.*` now sets `g_pinnedExpanded` too so the tab survives the cursor being elsewhere |
+| Settings popup window (dock gear button): sidebar categories, iOS toggles/dropdowns/sliders/steppers/fields, all settings via `Set.*` overrides, white accent | unverified | own layered window (class `SettingsWindow`), see the top §14 entry; overrides shadow the Windhawk editor per key, popup shows effective values |
 | Audit round 2026-11-27 (assistant tab expansion, archive keeps newest 15, WM_MOUSELEAVE hover clears, carousel trap-14, dock chip hit geometry, CHATCLICK removed, misc cleanups) | unverified | all compile 0/0; details in the top §14 entry |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
 | Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
@@ -677,6 +678,112 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Settings POPUP window (gear button): sidebar, all settings, iOS widgets, white accent (compile 0/0, pending PASS)
+- **The settings UI lives in its own POPUP WINDOW, not an island tab** (user request:
+  "popup menu window type, not as a tab"). The dock grew a **gear BUTTON** (pseudo-slot
+  `kDockSettingsHit` = -3, riding after the tabs — DrawDock and DockHitTest append it
+  the same way, so pill width and hit boxes stay consistent) that toggles the window.
+  The island keeps its 7 tabs; `SettingsTabIndex`/tab-8 plumbing from the first attempt
+  was reverted (`LyricsTabIndex` back to `ActiveTabCount - 1`).
+- **`class SettingsWindow`** (file scope, before `ToggleEndpointMute`): borderless
+  layered window (WS_POPUP + TOOLWINDOW + TOPMOST, activatable so fields get the
+  keyboard), 720×480 from `SettingsUiLayout`, positioned against the island pill
+  (below it, above if it does not fit, clamped to the workarea). Presents with the
+  island's own technique: DIB on `memDc_` + `ID2D1DCRenderTarget` (BindDC per frame)
+  + `UpdateLayeredWindowIndirect`, full-frame presents every island frame while
+  open (hover, caret blink, slider drag). The island renderer hands the theme
+  tokens + D2D/DWrite factories over every frame (`CurrentMaterial()` /
+  `D2DFactory()` / `DWriteFactory()` accessors), so the popup always matches the
+  palette. The island stays visible while the popup is open (park + auto-hide
+  exemptions); fullscreen dismisses it.
+- **Dismissal**: outside click (WM_KILLFOCUS → commit + hide), Esc, or the gear
+  toggle again (a 350 ms guard stops the dismissing click from re-opening).
+- Sidebar (176 px) with 10 categorized sections — Appearance, Theme, Modules,
+  Media & Lyrics, Clock & Date, Assistant, Hotkeys, Behavior, Animations, Language —
+  **white selection pill as the accent**. Icons: 7 new staged SVGs (`gearshape.fill`,
+  `slider.horizontal.3`, `paintpalette.fill`, `square.grid.2x2.fill`,
+  `music.note.list`, `hand.tap.fill`, `globe.americas.fill`) extracted by
+  `mkicons_settings.py` (same 960-box pipeline as the dock).
+- **Widgets** (all in the island's card/pill/hover language): iOS toggle switch
+  (42×24, white track when ON, dark knob), value-chip dropdowns with a modal
+  scrollable menu (chat-menu rules: outside click closes, wheel scrolls the list,
+  white dot on the selected item), sliders (white fill + thumb, press → capture →
+  drag → commit on release), steppers (− / value / +), inline text fields (todo-edit
+  focus lifecycle: `BeginSettingsEdit`/`EndSettingsEdit`/`CommitSettingsEdit`;
+  Enter commits, Esc cancels, click-away commits, focus loss commits; ApiKey drawn
+  as dots at rest; caret blinks via `paintAnimUntil_`).
+- **Persistence — the key mechanic**: Windhawk's API cannot write YAML settings, so
+  every page edit writes `Set.<Key>` overrides into the mod's own values store
+  (`Wh_SetIntValue` / `Wh_SetStringValue` — first `Wh_SetStringValue` callers in the
+  file) and `LoadSettings()` prefers the override via `SetEffectiveInt` /
+  `SetEffectiveString`. Special rows reuse the established overrides instead
+  (`PillOpacityOverride`, `ExpandOnHoverOverride`, `W11StyleOverride`/`NotchStyleOverride`,
+  `CollapsedLyrics`, `LyricsPinnedFirst`, `MediaTabLyricsOverride` + Base pair,
+  `ColorThemeV2` for the theme dropdown). Overrides persist across restarts and
+  shadow the Windhawk editor for that key; the page always shows the effective
+  value. Hotkey edits apply instantly (`LoadSettings` self-posts
+  `WM_APP_APPLY_HOTKEY`). The model dropdown reads the LIVE catalog
+  (`ChatModelsSnapshot`, warmed when the Assistant category opens).
+- **Popup chrome + polish** (user pass 2): the header band is a **drag handle**
+  (native `HTCAPTION` move) with the title and a **close X** (hover wash, hides via
+  the WndProc-acted `g_setCloseClicked` flag); the popup **opens centred on the
+  workarea** (`PositionCentred`); window 820×560 with body 15px / bold 14px /
+  caption 12px text; sidebar icons **19px and ink-matched to their labels**
+  (textPrimary, hover-dims together); toggles 46×26, slider 140px + 8px thumb,
+  tighter paddings (14/12) and gaps (2px rows, 6px list top). Two popup-specific
+  fixes from testing: **ULW presents at the window's live rect** (a stored origin
+  kept snapping the popup back after a drag), and the gear's reopen guard uses
+  `GetDoubleClickTime()` so a double-click cannot open-then-instantly-close.
+  `SETPOPUP` diagnostics stripped; failure-path logs (`Settings popup: ...`)
+  kept. Self-test harness (`popup_selftest`) proved the technique on this
+  machine — pixel readback confirmed D2D→DIB transfer — then removed.
+- **Coverage**: 84 rows — 34 toggles, appearance + theme dropdowns/sliders/steppers,
+  clock/date, lyrics offsets/cache, idle-hide stepper, and the full Assistant config
+  (source, BaseUrl, ApiKey, model, system prompt, headers) + all three hotkeys
+  (enable/modifiers/key each). Not covered (still Windhawk-only): hex fields without
+  a `std::wstring` settings member (custom accent / contour hex — the colour-mode
+  dropdowns exist), `Modules.MediaExpandBlocklist`, `Themes.FontFamily`.
+- **Interaction rules honoured**: wheel consumed only when the pane can scroll;
+  rows publish clipped hit rects; paint-time motion uses `paintAnimUntil_` (never
+  `g_layoutDirty`); hover states via WM_SETCURSOR publish; mouseleave clears them;
+  the page owns its clicks (`clickOnPanel`); `WM_KILLFOCUS` commits the editor.
+- New/changed files: `stage1_settings.py` … `stage4b_settings.py` + fixups (asserted
+  patches), `mkicons_settings.py`, `settings_icons.txt`, `icons/` +7 SVGs,
+  `ICON-LIST.txt`. Anchors: `SettingsTabIndex` (~2400), `SettingsUiLayout` (~2440),
+  globals + hit test + click (~14830), `DrawSettingsDashboard` (~20600), dispatch at
+  the two tab-draw sites, WndProc branch (`currentTabId == 8`), wheel/cursor/leave.
+
+### Background CPU/battery pass: polls off threads, lazy thumbs (compile 0/0, pending PASS)
+- **Notification poller backs off while hidden** (battery): the toast poll ran every 1 s
+  24/7 (~86k wakeups/day) even while the island was parked or manually hidden. It keeps
+  the 1 s cadence while visible and backs off to 4 s while hidden, so a new toast is
+  noticed ≤4 s late only in states where no pill could be seen anyway.
+- **Mic/cam privacy scan moved off the render thread** (new `PrivacyThreadProc`): the
+  ConsentStore registry walk (several ms) ran on the render thread every 2 s behind
+  `pollBusy` and could hitch mid-frame. The same `UpdatePrivacyIndicators()` (flags now
+  read via `GetSettingsCopy()`, worker-safe) runs on its own 2 s thread, skipped entirely
+  while parked/hidden (catches up within one interval after the island returns). The
+  render-thread call site and `nextPrivacyPoll` are gone; `pollBusy` stays for the
+  brightness/system polls. Thread started/joined in `StartThreads`/`StopThreads`.
+- **Clipboard thumbnails decode lazily**: `LoadClipHistory` no longer eagerly reads every
+  stored thumb at startup (~100–200 ms with a full image history, before any window
+  existed). The carousel decodes a thumb the first time its card is drawn, writes it back
+  into the live `g_clipHistory` entry (so later revision syncs keep it populated) and
+  never retries a failed read (`thumbTriedIds_`, cleared with `clipItems_`).
+- **Disk + foreground-title sampling gated on the Hardware tab**, like GPU/net already
+  were: `UpdateSystemSnapshot` gained `includeDiskAndForeground` (caller passes
+  `hwMonitorVisible`); `foregroundTitle` has no readers today, so nothing else can miss it.
+- **Bluetooth keep-alive sleeps forever**: the watcher-root thread woke once a second
+  despite having no periodic work; it now waits `INFINITE` on the stop event.
+- **ChatPump copies the stream only when it changed**: the full streamed answer was
+  duplicated every frame while a request was live. Copy + marker extraction are now gated
+  on `g_chatStreamRev` (bumped on every publish and before done); the `g_chatStreamDone`
+  completion block still runs every frame so a finished answer can never be stranded.
+- **Privacy badge brushes are persistent**: the idle-dashboard mic/cam pill re-created two
+  solid brushes every frame it was shown; now built once and recoloured in place via
+  `SetPersistentBrush` (`privacyBadgeBgBrush_`/`privacyBadgeDotBrush_`), reset in
+  `Shutdown` beside the other persistent brushes.
 
 ### Timer rounds restored + audit fixes (compile 0/0, pending PASS)
 - **The lost timer set is back.** Commits `176ca42`/`2d18802` were built from a stale

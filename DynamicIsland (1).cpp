@@ -686,6 +686,8 @@ namespace DockLayout {
     constexpr float kPillPadX = 10.0f;              // pill horizontal padding around the row
     constexpr float kDockReserve = kDockGap + kPillHeight;  // bottom band the dock owns
     // Tab IDs shown in the dock, in order. Lyrics (5) is reached by wheel/pin only.
+    // The gear (pseudo-slot -3, kDockSettingsHit) rides after the tabs and opens
+    // the settings POPUP window; DrawDock and DockHitTest append it.
     constexpr int kDockTabs[] = {0, 1, 2, 3, 4, 7, 6};
     constexpr float RowWidth(int count) {
         return count <= 0 ? 0.0f : count * kBtnSize + (count - 1) * kBtnGap;
@@ -1992,6 +1994,7 @@ HANDLE g_audioThread = nullptr;
 HANDLE g_lyricsThread = nullptr;
 HANDLE g_notificationThread = nullptr;
 HANDLE g_bluetoothThread = nullptr;
+HANDLE g_privacyThread = nullptr;
 std::atomic<bool> g_running = false;
 std::atomic<int> g_idleTab = 0;
 // True while a media pill exists, i.e. while the Lyrics tab can be shown.
@@ -2413,6 +2416,46 @@ std::vector<int> BuildExpandedTabs(const Settings& settings) {
     return tabs;
 }
 
+// Settings page (tab 8): a sidebar of categories on the left (white selection
+// pill is the page's accent) and a scrollable list of rows on the right, iOS
+// style. Design 720x480, clamped to the workarea like the chat tab. The painter
+// publishes card-relative hit rects (ChatHitRect against the rect it painted)
+// and PanelContentFromClient(x, y, 8) hands the click handler the same space.
+namespace SettingsUiLayout {
+    constexpr float kWidth = 820.0f;
+    constexpr float kHeight = 560.0f;
+    constexpr float kPadX = 14.0f;
+    constexpr float kPadY = 12.0f;
+    constexpr float kHeaderH = 38.0f;   // drag band + title + close X
+    constexpr float kCloseBtn = 28.0f;
+    constexpr float kSidebarW = 190.0f;
+    constexpr float kCatRowH = 36.0f;
+    constexpr float kCatGap = 2.0f;
+    constexpr float kTitleH = 28.0f;
+    constexpr float kRowH = 40.0f;
+    constexpr float kRowGap = 2.0f;
+    constexpr int kCategoryCount = 10;
+
+    struct Frame {
+        float padX, sidebarL, sidebarR, contentL, contentR, titleTop, listTop, listBottom;
+    };
+    inline Frame MakeFrame(float w, float h) {
+        Frame f;
+        f.padX = kPadX;
+        f.sidebarL = kPadX;
+        f.sidebarR = f.sidebarL + kSidebarW;
+        f.contentL = f.sidebarR + 16.0f;
+        f.contentR = w - kPadX;
+        f.titleTop = kHeaderH + 2.0f;
+        f.listTop = f.titleTop + kTitleH + 6.0f;
+        f.listBottom = h - kPadY;
+        return f;
+    }
+    // Absolute top of the settings row list (shared by the painter and the
+    // popup's wheel handler so the scroll range never disagrees).
+    constexpr float kListTopAbs() { return kHeaderH + 2.0f + kTitleH + 6.0f; }
+}
+
 // The compact chat card (Ctrl+Alt+Space) has its own size. Declared here because
 // the sizing code above the chat implementation needs it.
 bool ChatMiniMode();
@@ -2803,6 +2846,7 @@ MediaContentPoint MediaContentFromClient(int clientX, int clientY) {
 // The dock's timer chip is not a tab, so it gets its own hit id: the click
 // handler treats anything below this value as a control rather than a destination.
 constexpr int kDockTimerHit = -2;
+constexpr int kDockSettingsHit = -3;   // dock gear: opens the settings popup
 
 int DockHitTest(int clientX, int clientY, const Settings& settings) {
     float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f, scale = 1.0f;
@@ -2839,6 +2883,8 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
         if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
     }
     if (n <= 0) return -1;
+    // The gear button (settings popup) is hittable like a tab.
+    if (n < 8) ids[n++] = kDockSettingsHit;
     // The timer block eases in and out, so the hit geometry follows the same
     // number the painter used this frame rather than a yes/no flag.
     const float mix = Clamp(static_cast<float>(g_dockHitTimer.load(std::memory_order_relaxed)) /
@@ -3491,6 +3537,29 @@ std::wstring GetStringSettingWithFallback(PCWSTR primary, PCWSTR fallback, PCWST
 
 
 
+// ── Settings-page overrides ──────────────────────────────────────────────────
+// Windhawk's public API cannot write YAML settings; a mod writes its OWN values
+// store (Wh_SetIntValue / Wh_SetStringValue). The settings page (tab 8) writes
+// "Set.<Key>" overrides there and LoadSettings prefers them over the YAML value
+// -- the same pattern the theme, shape and transparency menus already use with
+// their dedicated override names. An override persists across restarts and
+// shadows the Windhawk editor for that key; the page always shows the effective
+// value, so flipping a toggle back restores the editor's value.
+constexpr int kSetUnset = -2147483647 - 1;   // INT_MIN: "no override" sentinel
+
+int SetEffectiveInt(const wchar_t* key, int yamlValue) {
+    const int v = Wh_GetIntValue(key, kSetUnset);
+    return v == kSetUnset ? yamlValue : v;
+}
+
+std::wstring SetEffectiveString(const wchar_t* key, const std::wstring& yamlValue) {
+    wchar_t buf[2048] = {};
+    if (Wh_GetStringValue(key, buf, 2048) > 0 && buf[0] != L'\0') {
+        return buf;
+    }
+    return yamlValue;
+}
+
 D2D1_COLOR_F ColorFromHex(std::wstring text, D2D1_COLOR_F fallback) {
     // Trim surrounding whitespace: a stray space used to make the whole value
     // fail to parse and silently fall back to the default color.
@@ -3796,7 +3865,8 @@ void ApplyLookupHotkey();  // forward declaration; defined with Quick Lookup
 void LoadSettings() {
     Settings next;
 
-    const std::wstring position = GetStringSettingCopy(L"Appearance.Position");
+    const std::wstring position = SetEffectiveString(L"Set.Appearance.Position",
+                                GetStringSettingCopy(L"Appearance.Position"));
     if (EqualsNoCase(position, L"top-left")) {
         next.position = Position::TopLeft;
     } else if (EqualsNoCase(position, L"top-right")) {
@@ -3809,7 +3879,8 @@ void LoadSettings() {
         next.position = Position::BottomRight;
     }
 
-    const std::wstring scale = GetStringSettingCopy(L"Appearance.SizeScale");
+    const std::wstring scale = SetEffectiveString(L"Set.Appearance.SizeScale",
+                                GetStringSettingCopy(L"Appearance.SizeScale"));
     if (!scale.empty()) {
         wchar_t* end;
         float parsedScale = wcstof(scale.c_str(), &end);
@@ -3840,7 +3911,8 @@ void LoadSettings() {
         next.fontFamily.clear();
     }
 
-    const std::wstring accentMode = GetStringSettingCopy(L"Themes.AccentColorMode");
+    const std::wstring accentMode = SetEffectiveString(L"Set.Themes.AccentColorMode",
+                                GetStringSettingCopy(L"Themes.AccentColorMode"));
     if (EqualsNoCase(accentMode, L"ios")) {
         next.accentMode = AccentMode::Ios;
     } else if (EqualsNoCase(accentMode, L"system")) {
@@ -3853,10 +3925,13 @@ void LoadSettings() {
         next.accentMode = AccentMode::Ios;
     }
 
-    next.customAccent = ColorFromHex(GetStringSettingCopy(L"Themes.CustomAccentHex"), next.customAccent);
+    next.customAccent = ColorFromHex(SetEffectiveString(L"Set.Themes.CustomAccentHex",
+                                GetStringSettingCopy(L"Themes.CustomAccentHex")), next.customAccent);
 
-    const std::wstring calAccent = GetStringSettingWithFallback(
-        L"Themes.CalendarAccent", L"CalendarWeather.CalendarAccent", L"Modules.CalendarAccent");
+    const std::wstring calAccent = SetEffectiveString(L"Set.Themes.CalendarAccent",
+        GetStringSettingWithFallback(L"Themes.CalendarAccent",
+                                     L"CalendarWeather.CalendarAccent",
+                                     L"Modules.CalendarAccent"));
     if (EqualsNoCase(calAccent, L"system")) {
         next.calendarAccent = CalendarAccentMode::System;
     } else if (EqualsNoCase(calAccent, L"accent")) {
@@ -3866,7 +3941,8 @@ void LoadSettings() {
         next.calendarAccent = CalendarAccentMode::Red;
     }
 
-    const std::wstring fpsStr = GetStringSettingWithFallback(L"Animations.TargetFPS", L"Appearance.TargetFPS");
+    const std::wstring fpsStr = SetEffectiveString(L"Set.Animations.TargetFPS",
+        GetStringSettingWithFallback(L"Animations.TargetFPS", L"Appearance.TargetFPS"));
     if (EqualsNoCase(fpsStr, L"auto") || fpsStr.empty()) {
         next.targetFps = 0;
     } else {
@@ -3909,10 +3985,15 @@ void LoadSettings() {
     g_spectrumBandsNeeded.store(next.spectrumStyle == SpectrumStyle::Orb ||
                                     next.spectrumStyle == SpectrumStyle::Plasma,
                                 std::memory_order_relaxed);
-    next.expandedMediaAnim = Wh_GetIntSetting(L"Animations.ExpandedMediaTransitions") != 0;
-    next.pillCoverAnim = Wh_GetIntSetting(L"Animations.PillCoverSpin") != 0;
+    next.expandedMediaAnim = SetEffectiveInt(L"Set.Animations.ExpandedMediaTransitions",
+                        Wh_GetIntSetting(L"Animations.ExpandedMediaTransitions")) != 0;
+    next.pillCoverAnim = SetEffectiveInt(L"Set.Animations.PillCoverSpin",
+                        Wh_GetIntSetting(L"Animations.PillCoverSpin")) != 0;
 
-    const std::wstring speed = GetStringSettingWithFallback(L"Animations.AnimationSpeed", L"Appearance.AnimationSpeed", L"Behavior.AnimationSpeed");
+    const std::wstring speed = SetEffectiveString(L"Set.Animations.AnimationSpeed",
+        GetStringSettingWithFallback(L"Animations.AnimationSpeed",
+                                     L"Appearance.AnimationSpeed",
+                                     L"Behavior.AnimationSpeed"));
     if (EqualsNoCase(speed, L"very-slow")) {
         next.animationSpeed = 0.5f;
     } else if (EqualsNoCase(speed, L"slow")) {
@@ -3927,20 +4008,25 @@ void LoadSettings() {
         next.animationSpeed = 1.0f;
     }
 
-    next.media = Wh_GetIntSetting(L"Modules.Media") != 0;
-    next.mediaAutoExpand = Wh_GetIntSetting(L"Modules.MediaAutoExpand") != 0;
-    next.volume = Wh_GetIntSetting(L"Modules.Volume") != 0;
+    next.media = SetEffectiveInt(L"Set.Modules.Media",
+                        Wh_GetIntSetting(L"Modules.Media")) != 0;
+    next.mediaAutoExpand = SetEffectiveInt(L"Set.Modules.MediaAutoExpand",
+                        Wh_GetIntSetting(L"Modules.MediaAutoExpand")) != 0;
+    next.volume = SetEffectiveInt(L"Set.Modules.Volume",
+                        Wh_GetIntSetting(L"Modules.Volume")) != 0;
     if (!next.volume) {
         std::lock_guard lock(g_stateMutex);
         g_state.volume.active = false;
     }
-    next.brightness = Wh_GetIntSetting(L"Modules.Brightness") != 0;
+    next.brightness = SetEffectiveInt(L"Set.Modules.Brightness",
+                        Wh_GetIntSetting(L"Modules.Brightness")) != 0;
     if (!next.brightness) {
         std::lock_guard lock(g_stateMutex);
         g_state.brightness.active = false;
         g_brightnessInitialized = false;
     }
-    next.clipboard = Wh_GetIntSetting(L"Modules.Clipboard") != 0;
+    next.clipboard = SetEffectiveInt(L"Set.Modules.Clipboard",
+                        Wh_GetIntSetting(L"Modules.Clipboard")) != 0;
     {
         const std::wstring thinking = GetStringSettingCopy(L"Modules.ChatThinking");
         if (EqualsNoCase(thinking, L"off") || EqualsNoCase(thinking, L"instant")) {
@@ -3953,17 +4039,25 @@ void LoadSettings() {
             next.chatThinkingLevel = 1;
         }
     }
-    next.aiTab = Wh_GetIntSetting(L"Modules.AiTab") != 0;
-    next.timerTab = Wh_GetIntSetting(L"Modules.TimerTab") != 0;
-    next.statusCountdownProgress = Wh_GetIntSetting(L"Modules.StatusCountdownProgress") != 0;
+    next.aiTab = SetEffectiveInt(L"Set.Modules.AiTab",
+                        Wh_GetIntSetting(L"Modules.AiTab")) != 0;
+    next.timerTab = SetEffectiveInt(L"Set.Modules.TimerTab",
+                        Wh_GetIntSetting(L"Modules.TimerTab")) != 0;
+    next.statusCountdownProgress = SetEffectiveInt(L"Set.Modules.StatusCountdownProgress",
+                        Wh_GetIntSetting(L"Modules.StatusCountdownProgress")) != 0;
 
-    next.battery = Wh_GetIntSetting(L"Modules.Battery") != 0;
-    next.progress = Wh_GetIntSetting(L"Modules.Progress") != 0;
-    next.timerEnabled = Wh_GetIntSetting(L"Modules.TimerModule") != 0;
+    next.battery = SetEffectiveInt(L"Set.Modules.Battery",
+                        Wh_GetIntSetting(L"Modules.Battery")) != 0;
+    next.progress = SetEffectiveInt(L"Set.Modules.Progress",
+                        Wh_GetIntSetting(L"Modules.Progress")) != 0;
+    next.timerEnabled = SetEffectiveInt(L"Set.Modules.TimerModule",
+                        Wh_GetIntSetting(L"Modules.TimerModule")) != 0;
 
-    next.hideShowHotkeyEnabled = Wh_GetIntSetting(L"Shortcuts.HideShowHotkeyEnabled") != 0;
+    next.hideShowHotkeyEnabled = SetEffectiveInt(L"Set.Shortcuts.HideShowHotkeyEnabled",
+                       Wh_GetIntSetting(L"Shortcuts.HideShowHotkeyEnabled")) != 0;
 
-    const std::wstring hotkeyModStr = GetStringSettingCopy(L"Shortcuts.HideShowModifiers");
+    const std::wstring hotkeyModStr = SetEffectiveString(L"Set.Shortcuts.HideShowModifiers",
+                       GetStringSettingCopy(L"Shortcuts.HideShowModifiers"));
     if (EqualsNoCase(hotkeyModStr, L"ctrl_shift")) {
         next.hideShowModifiers = MOD_CONTROL | MOD_SHIFT;
     } else if (EqualsNoCase(hotkeyModStr, L"alt_shift")) {
@@ -3978,7 +4072,8 @@ void LoadSettings() {
     next.hideShowModifiers |= MOD_NOREPEAT;
 
     // Single A-Z/0-9 key only; anything else (blank, multi-char, symbol) falls back to 'D'.
-    const std::wstring hotkeyKeyStr = GetStringSettingCopy(L"Shortcuts.HideShowKey");
+    const std::wstring hotkeyKeyStr = SetEffectiveString(L"Set.Shortcuts.HideShowKey",
+                       GetStringSettingCopy(L"Shortcuts.HideShowKey"));
     next.hideShowVk = 'D';
     if (hotkeyKeyStr.size() == 1) {
         const wchar_t ch = towupper(hotkeyKeyStr[0]);
@@ -3988,9 +4083,11 @@ void LoadSettings() {
     }
 
     // ── Quick Lookup ─────────────────────────────────────────────────────────
-    next.quickLookup = Wh_GetIntSetting(L"Modules.QuickLookup") != 0;
+    next.quickLookup = SetEffectiveInt(L"Set.Modules.QuickLookup",
+                        Wh_GetIntSetting(L"Modules.QuickLookup")) != 0;
 
-    const std::wstring lookupModStr = GetStringSettingCopy(L"Shortcuts.LookupModifiers");
+    const std::wstring lookupModStr = SetEffectiveString(L"Set.Shortcuts.LookupModifiers",
+                       GetStringSettingCopy(L"Shortcuts.LookupModifiers"));
     if (EqualsNoCase(lookupModStr, L"ctrl_shift")) {
         next.lookupModifiers = MOD_CONTROL | MOD_SHIFT;
     } else if (EqualsNoCase(lookupModStr, L"alt_shift")) {
@@ -4015,12 +4112,18 @@ void LoadSettings() {
             return s.substr(first, s.find_last_not_of(L" \t\r\n") - first + 1);
         };
         next.lookupUseAi =
-            !EqualsNoCase(trimCopy(GetStringSettingCopy(L"Modules.LookupSource")), L"dictionary");
-        next.lookupBaseUrl = trimCopy(GetStringSettingCopy(L"Modules.LookupBaseUrl"));
-        next.lookupApiKey = trimCopy(GetStringSettingCopy(L"Modules.LookupApiKey"));
-        next.lookupModel = trimCopy(GetStringSettingCopy(L"Modules.LookupModel"));
-        next.lookupHeaders = trimCopy(GetStringSettingCopy(L"Modules.LookupHeaders"));
-        next.lookupSystemPrompt = trimCopy(GetStringSettingCopy(L"Modules.LookupSystemPrompt"));
+            !EqualsNoCase(trimCopy(SetEffectiveString(L"Set.Modules.LookupSource",
+                           GetStringSettingCopy(L"Modules.LookupSource"))), L"dictionary");
+        next.lookupBaseUrl = trimCopy(SetEffectiveString(L"Set.Modules.LookupBaseUrl",
+                           GetStringSettingCopy(L"Modules.LookupBaseUrl")));
+        next.lookupApiKey = trimCopy(SetEffectiveString(L"Set.Modules.LookupApiKey",
+                           GetStringSettingCopy(L"Modules.LookupApiKey")));
+        next.lookupModel = trimCopy(SetEffectiveString(L"Set.Modules.LookupModel",
+                           GetStringSettingCopy(L"Modules.LookupModel")));
+        next.lookupHeaders = trimCopy(SetEffectiveString(L"Set.Modules.LookupHeaders",
+                           GetStringSettingCopy(L"Modules.LookupHeaders")));
+        next.lookupSystemPrompt = trimCopy(SetEffectiveString(L"Set.Modules.LookupSystemPrompt",
+                           GetStringSettingCopy(L"Modules.LookupSystemPrompt")));
         if (next.lookupBaseUrl.empty()) {
             next.lookupBaseUrl = L"https://api.openai.com/v1";
         }
@@ -4032,7 +4135,8 @@ void LoadSettings() {
     // "Space", or a single A-Z / 0-9 key; anything else falls back to Space.
     next.lookupVk = VK_SPACE;
     {
-        std::wstring keyStr = GetStringSettingCopy(L"Shortcuts.LookupKey");
+        std::wstring keyStr = SetEffectiveString(L"Set.Shortcuts.LookupKey",
+            GetStringSettingCopy(L"Shortcuts.LookupKey"));
         const size_t keyFirst = keyStr.find_first_not_of(L" \t\r\n\"'");
         if (keyFirst != std::wstring::npos) {
             keyStr = keyStr.substr(keyFirst, keyStr.find_last_not_of(L" \t\r\n\"'") - keyFirst + 1);
@@ -4050,7 +4154,8 @@ void LoadSettings() {
     // ── Clipboard tab hotkey ─────────────────────────────────────────────────
     next.clipboardHotkeyEnabled = Wh_GetIntSetting(L"Shortcuts.ClipboardHotkeyEnabled") != 0;
     {
-        const std::wstring clipMod = GetStringSettingCopy(L"Shortcuts.ClipboardModifiers");
+        const std::wstring clipMod = SetEffectiveString(L"Set.Shortcuts.ClipboardModifiers",
+                       GetStringSettingCopy(L"Shortcuts.ClipboardModifiers"));
         if (EqualsNoCase(clipMod, L"ctrl_alt")) {
             next.clipboardModifiers = MOD_CONTROL | MOD_ALT;
         } else if (EqualsNoCase(clipMod, L"ctrl_shift")) {
@@ -4064,7 +4169,8 @@ void LoadSettings() {
         }
         next.clipboardModifiers |= MOD_NOREPEAT;
         next.clipboardVk = 'V';
-        std::wstring clipKey = GetStringSettingCopy(L"Shortcuts.ClipboardKey");
+        std::wstring clipKey = SetEffectiveString(L"Set.Shortcuts.ClipboardKey",
+            GetStringSettingCopy(L"Shortcuts.ClipboardKey"));
         const size_t kf = clipKey.find_first_not_of(L" \t\r\n\"'");
         if (kf != std::wstring::npos) {
             clipKey = clipKey.substr(kf, clipKey.find_last_not_of(L" \t\r\n\"'") - kf + 1);
@@ -4079,30 +4185,43 @@ void LoadSettings() {
         }
     }
 
-    next.bluetoothIndicator = Wh_GetIntSetting(L"Modules.BluetoothIndicator") != 0;
-    next.bluetoothShowBattery = Wh_GetIntSetting(L"Modules.BluetoothShowBattery") != 0;
-    next.doNotDisturbIndicator = Wh_GetIntSetting(L"Modules.DoNotDisturbIndicator") != 0;
-    next.notificationRespectDnD = Wh_GetIntSetting(L"Modules.NotificationRespectDnD") != 0;
+    next.bluetoothIndicator = SetEffectiveInt(L"Set.Modules.BluetoothIndicator",
+                        Wh_GetIntSetting(L"Modules.BluetoothIndicator")) != 0;
+    next.bluetoothShowBattery = SetEffectiveInt(L"Set.Modules.BluetoothShowBattery",
+                        Wh_GetIntSetting(L"Modules.BluetoothShowBattery")) != 0;
+    next.doNotDisturbIndicator = SetEffectiveInt(L"Set.Modules.DoNotDisturbIndicator",
+                        Wh_GetIntSetting(L"Modules.DoNotDisturbIndicator")) != 0;
+    next.notificationRespectDnD = SetEffectiveInt(L"Set.Modules.NotificationRespectDnD",
+                        Wh_GetIntSetting(L"Modules.NotificationRespectDnD")) != 0;
 
     // ── Premium material / redesign ──────────────────────────────────────────
     next.artBackdrop = Wh_GetIntSetting(L"Themes.AlbumArtBackdrop") != 0;
-    next.artBackdropBlur = Clamp(static_cast<float>(Wh_GetIntSetting(L"Themes.AlbumArtBlur")), 0.0f, 60.0f);
-    next.artBackdropOpacity = Clamp(Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity") / 100.0f, 0.0f, 1.0f);
+    next.artBackdropBlur = Clamp(static_cast<float>(SetEffectiveInt(
+        L"Set.Themes.AlbumArtBlur", Wh_GetIntSetting(L"Themes.AlbumArtBlur"))), 0.0f, 60.0f);
+    next.artBackdropOpacity = Clamp(SetEffectiveInt(L"Set.Themes.AlbumArtBackdropOpacity",
+        Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 1.0f);
     next.adaptiveText = Wh_GetIntSetting(L"Themes.AdaptiveText") != 0;
 
     next.materialDepth = Wh_GetIntSetting(L"Themes.MaterialDepth") != 0;
     next.dropShadow = Wh_GetIntSetting(L"Themes.DropShadow") != 0;
-    next.accentBloom = Clamp(Wh_GetIntSetting(L"Themes.AccentBloom") / 100.0f, 0.0f, 2.0f);
-    next.textScale = Clamp(Wh_GetIntSetting(L"Themes.TextScale") / 100.0f, 0.7f, 1.6f);
+    next.accentBloom = Clamp(SetEffectiveInt(L"Set.Themes.AccentBloom",
+        Wh_GetIntSetting(L"Themes.AccentBloom")) / 100.0f, 0.0f, 2.0f);
+    next.textScale = Clamp(SetEffectiveInt(L"Set.Themes.TextScale",
+        Wh_GetIntSetting(L"Themes.TextScale")) / 100.0f, 0.7f, 1.6f);
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
-    next.showSeconds = Wh_GetIntSetting(L"Modules.ShowSeconds") != 0;
-    const std::wstring clockMode = GetStringSettingCopy(L"Modules.ClockFormat");
+    next.showSeconds = SetEffectiveInt(L"Set.Modules.ShowSeconds",
+                        Wh_GetIntSetting(L"Modules.ShowSeconds")) != 0;
+    const std::wstring clockMode = SetEffectiveString(L"Set.Modules.ClockFormat",
+                                GetStringSettingCopy(L"Modules.ClockFormat"));
     next.clockFollowSystem = clockMode.empty() || EqualsNoCase(clockMode, L"system");
     next.use24HourClock = EqualsNoCase(clockMode, L"24h");
-    next.dateFormat = GetStringSettingCopy(L"Modules.DateFormat");
-    next.dateFirst = Wh_GetIntSetting(L"Modules.DateFirst") != 0;
-    const std::wstring firstDay = GetStringSettingCopy(L"Modules.FirstDayOfWeek");
+    next.dateFormat = SetEffectiveString(L"Set.Modules.DateFormat",
+                        GetStringSettingCopy(L"Modules.DateFormat"));
+    next.dateFirst = SetEffectiveInt(L"Set.Modules.DateFirst",
+                        Wh_GetIntSetting(L"Modules.DateFirst")) != 0;
+    const std::wstring firstDay = SetEffectiveString(L"Set.Modules.FirstDayOfWeek",
+                                GetStringSettingCopy(L"Modules.FirstDayOfWeek"));
     if (EqualsNoCase(firstDay, L"monday")) {
         next.firstDayOfWeek = 1;
     } else if (EqualsNoCase(firstDay, L"sunday")) {
@@ -4110,11 +4229,13 @@ void LoadSettings() {
     } else {
         next.firstDayOfWeek = -1;
     }
-    next.mediaPillClock = Wh_GetIntSetting(L"Modules.MediaPillClock") != 0;
+    next.mediaPillClock = SetEffectiveInt(L"Set.Modules.MediaPillClock",
+                        Wh_GetIntSetting(L"Modules.MediaPillClock")) != 0;
 
     // ── Localization (#35) ───────────────────────────────────────────────────
     {
-        std::wstring langTag = GetStringSettingCopy(L"Modules.Language");
+        std::wstring langTag = SetEffectiveString(L"Set.Modules.Language",
+                                    GetStringSettingCopy(L"Modules.Language"));
         if (langTag.empty()) {
             langTag = L"auto";
         }
@@ -4150,26 +4271,36 @@ void LoadSettings() {
         }
     }
 
-    next.tintOpacity = Clamp(Wh_GetIntSetting(L"Themes.TintIntensity") / 100.0f, 0.0f, 1.0f);
+    next.tintOpacity = Clamp(SetEffectiveInt(L"Set.Themes.TintIntensity",
+        Wh_GetIntSetting(L"Themes.TintIntensity")) / 100.0f, 0.0f, 1.0f);
     const int settingOpacity = Wh_GetIntSetting(L"Themes.PillOpacity");
     const int localOpacity = Wh_GetIntValue(L"PillOpacityOverride", -1);
     g_pillOpacityOverride.store(localOpacity);
     g_pinnedExpanded.store(Wh_GetIntValue(L"PinnedExpanded", 0) != 0);
     next.pillOpacity = Clamp((localOpacity >= 0 ? localOpacity : settingOpacity) / 100.0f,
                              0.35f, 1.0f);
-    next.lyrics = Wh_GetIntSetting(L"Modules.Lyrics") != 0;
-    next.lyricsVisualizer = Wh_GetIntSetting(L"Modules.LyricsVisualizer") != 0;
-    next.karaokeLyrics = Wh_GetIntSetting(L"Modules.KaraokeLyrics") != 0;
-    next.karaokeLetterGlow = Wh_GetIntSetting(L"Modules.KaraokeLetterGlow") != 0;
-    next.lyricsNeighborLinesVisible = Wh_GetIntSetting(L"Modules.LyricsNeighborLinesVisible") != 0;
-    next.lyricsOffsetMs = ClampInt(Wh_GetIntSetting(L"Modules.LyricsOffsetMs"),
-                                   -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs);
-    next.lyricsOffsetBtMs = ClampInt(Wh_GetIntSetting(L"Modules.LyricsOffsetBluetoothMs"),
-                                     -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs);
+    next.lyrics = SetEffectiveInt(L"Set.Modules.Lyrics",
+                        Wh_GetIntSetting(L"Modules.Lyrics")) != 0;
+    next.lyricsVisualizer = SetEffectiveInt(L"Set.Modules.LyricsVisualizer",
+                        Wh_GetIntSetting(L"Modules.LyricsVisualizer")) != 0;
+    next.karaokeLyrics = SetEffectiveInt(L"Set.Modules.KaraokeLyrics",
+                        Wh_GetIntSetting(L"Modules.KaraokeLyrics")) != 0;
+    next.karaokeLetterGlow = SetEffectiveInt(L"Set.Modules.KaraokeLetterGlow",
+                        Wh_GetIntSetting(L"Modules.KaraokeLetterGlow")) != 0;
+    next.lyricsNeighborLinesVisible = SetEffectiveInt(L"Set.Modules.LyricsNeighborLinesVisible",
+                       Wh_GetIntSetting(L"Modules.LyricsNeighborLinesVisible")) != 0;
+    next.lyricsOffsetMs = ClampInt(SetEffectiveInt(L"Set.Modules.LyricsOffsetMs",
+                       Wh_GetIntSetting(L"Modules.LyricsOffsetMs")),
+                       -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs);
+    next.lyricsOffsetBtMs = ClampInt(SetEffectiveInt(L"Set.Modules.LyricsOffsetBluetoothMs",
+                       Wh_GetIntSetting(L"Modules.LyricsOffsetBluetoothMs")),
+                       -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs);
     PublishLyricsOffsets(next.lyricsOffsetMs, next.lyricsOffsetBtMs);
-    next.lyricsCache = Wh_GetIntSetting(L"Modules.LyricsCache") != 0;
+    next.lyricsCache = SetEffectiveInt(L"Set.Modules.LyricsCache",
+                        Wh_GetIntSetting(L"Modules.LyricsCache")) != 0;
     {
-        const std::wstring capStr = GetStringSettingCopy(L"Modules.LyricsCacheMaxMB");
+        const std::wstring capStr = SetEffectiveString(L"Set.Modules.LyricsCacheMaxMB",
+            GetStringSettingCopy(L"Modules.LyricsCacheMaxMB"));
         int capMb = 25;  // default, also used if the value is unparsable
         if (capStr == L"0") {
             capMb = 0;
@@ -4179,10 +4310,14 @@ void LoadSettings() {
         }
         next.lyricsCacheMaxMB = capMb;
     }
-    const std::wstring hideSec = GetStringSettingWithFallback(L"Behavior.AutoHideIdleSeconds", L"Appearance.AutoHideIdleSeconds");
+    const std::wstring hideSec = SetEffectiveString(L"Set.Behavior.AutoHideIdleSeconds",
+        GetStringSettingWithFallback(L"Behavior.AutoHideIdleSeconds",
+                                     L"Appearance.AutoHideIdleSeconds"));
     next.autoHideIdleSeconds = hideSec.empty() ? 0 : _wtoi(hideSec.c_str());
-    next.unhideOnHover = Wh_GetIntSetting(L"Behavior.UnhideOnHover") != 0;
-    next.alwaysOnTop = Wh_GetIntSetting(L"Behavior.AlwaysOnTop") != 0;
+    next.unhideOnHover = SetEffectiveInt(L"Set.Behavior.UnhideOnHover",
+                        Wh_GetIntSetting(L"Behavior.UnhideOnHover")) != 0;
+    next.alwaysOnTop = SetEffectiveInt(L"Set.Behavior.AlwaysOnTop",
+                        Wh_GetIntSetting(L"Behavior.AlwaysOnTop")) != 0;
     const int localExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1);
     next.expandOnHover = localExpandOnHover >= 0 ? (localExpandOnHover != 0) : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
     // Right-click toggle; stored with Wh_SetIntValue so it survives restarts.
@@ -4200,11 +4335,16 @@ void LoadSettings() {
         next.mediaTabLyrics = mediaTabLyricsOverride >= 0 ? (mediaTabLyricsOverride != 0)
                                                           : (mediaTabLyricsSetting != 0);
     }
-    next.autoDpiScale = Wh_GetIntSetting(L"Appearance.AutoDpiScale") != 0;
-    next.offsetX = Wh_GetIntSetting(L"Appearance.OffsetX");
-    next.offsetY = Wh_GetIntSetting(L"Appearance.OffsetY");
-    next.separateExpandedOffsetY = Wh_GetIntSetting(L"Appearance.SeparateExpandedOffsetY") != 0;
-    next.offsetYExpanded = Wh_GetIntSetting(L"Appearance.OffsetYExpanded");
+    next.autoDpiScale = SetEffectiveInt(L"Set.Appearance.AutoDpiScale",
+                       Wh_GetIntSetting(L"Appearance.AutoDpiScale")) != 0;
+    next.offsetX = SetEffectiveInt(L"Set.Appearance.OffsetX",
+                       Wh_GetIntSetting(L"Appearance.OffsetX"));
+    next.offsetY = SetEffectiveInt(L"Set.Appearance.OffsetY",
+                       Wh_GetIntSetting(L"Appearance.OffsetY"));
+    next.separateExpandedOffsetY = SetEffectiveInt(L"Set.Appearance.SeparateExpandedOffsetY",
+                       Wh_GetIntSetting(L"Appearance.SeparateExpandedOffsetY")) != 0;
+    next.offsetYExpanded = SetEffectiveInt(L"Set.Appearance.OffsetYExpanded",
+                       Wh_GetIntSetting(L"Appearance.OffsetYExpanded"));
 
 
     std::wstring shapeStr = GetStringSettingCopy(L"Appearance.ShapeStyle");
@@ -4229,7 +4369,9 @@ void LoadSettings() {
     }
     // The flare is the top-edge shoulder curve; without the notch shape there is
     // no top edge to curve into, so it rides along with it.
-    next.notchFlare = next.notchStyle && Wh_GetIntSetting(L"Appearance.NotchFlare") != 0;
+    next.notchFlare = next.notchStyle &&
+                      SetEffectiveInt(L"Set.Appearance.NotchFlare",
+                          Wh_GetIntSetting(L"Appearance.NotchFlare")) != 0;
 
     // Color settings — check local theme override first, then settings YAML.
     // Palettes live in kThemePalettes at file scope so the right-click menu
@@ -4333,14 +4475,14 @@ void LoadSettings() {
     } else if (theme >= kCustomThemeIndex || EqualsNoCase(themePresetStr, L"custom")) {
         // Explicit Custom: the hex fields are authoritative, defaults included.
         next.themePreset = ThemePreset::Custom;
-        next.pillBgColor = ColorFromHex(GetStringSettingCopy(L"Themes.PillBgColor"),
-                                        Ios::Color(0x000000));
-        next.textPrimaryColor = ColorFromHex(GetStringSettingCopy(L"Themes.TextPrimaryColor"),
-                                             Ios::Color(Ios::kLabel));
-        next.textSecondaryColor = ColorFromHex(GetStringSettingCopy(L"Themes.TextSecondaryColor"),
-                                               Ios::Color(Ios::kSecondaryLabel));
-        next.contourBorderColor = ColorFromHex(GetStringSettingCopy(L"Themes.ContourBorderHex"),
-                                               Ios::Color(Ios::kSeparator));
+        next.pillBgColor = ColorFromHex(SetEffectiveString(L"Set.Themes.PillBgColor",
+            GetStringSettingCopy(L"Themes.PillBgColor")), Ios::Color(0x000000));
+        next.textPrimaryColor = ColorFromHex(SetEffectiveString(L"Set.Themes.TextPrimaryColor",
+            GetStringSettingCopy(L"Themes.TextPrimaryColor")), Ios::Color(Ios::kLabel));
+        next.textSecondaryColor = ColorFromHex(SetEffectiveString(L"Set.Themes.TextSecondaryColor",
+            GetStringSettingCopy(L"Themes.TextSecondaryColor")), Ios::Color(Ios::kSecondaryLabel));
+        next.contourBorderColor = ColorFromHex(SetEffectiveString(L"Set.Themes.ContourBorderHex",
+            GetStringSettingCopy(L"Themes.ContourBorderHex")), Ios::Color(Ios::kSeparator));
     } else {
         const int fromSettings = ThemeIndexFromId(themePresetStr);
         const int presetIdx = (fromSettings >= 0 && fromSettings < kCustomThemeIndex) ? fromSettings : 0;
@@ -4348,10 +4490,14 @@ void LoadSettings() {
         applyPreset(next, presetIdx);
     }
 
-    next.borderMergedMode = Wh_GetIntSetting(L"Appearance.BorderMergedMode") != 0;
-    next.autoHideFullscreen = Wh_GetIntSetting(L"Behavior.AutoHideFullscreen") != 0;
-    next.hardwareMonitorModule = Wh_GetIntSetting(L"Modules.HardwareMonitorModule") != 0;
-    const std::wstring borderModeStr = GetStringSettingCopy(L"Themes.ContourBorderMode");
+    next.borderMergedMode = SetEffectiveInt(L"Set.Appearance.BorderMergedMode",
+                       Wh_GetIntSetting(L"Appearance.BorderMergedMode")) != 0;
+    next.autoHideFullscreen = SetEffectiveInt(L"Set.Behavior.AutoHideFullscreen",
+                        Wh_GetIntSetting(L"Behavior.AutoHideFullscreen")) != 0;
+    next.hardwareMonitorModule = SetEffectiveInt(L"Set.Modules.HardwareMonitorModule",
+                        Wh_GetIntSetting(L"Modules.HardwareMonitorModule")) != 0;
+    const std::wstring borderModeStr = SetEffectiveString(L"Set.Themes.ContourBorderMode",
+                                GetStringSettingCopy(L"Themes.ContourBorderMode"));
     if (EqualsNoCase(borderModeStr, L"borderless")) {
         next.contourBorderMode = ContourBorderMode::Borderless;
         next.contourBorderEnabled = false;
@@ -4390,12 +4536,16 @@ void LoadSettings() {
     }
 
     // Privacy Indicators: unified reading with complete fallback to legacy keys
-    next.privacyDots = Wh_GetIntSetting(L"Indicators.PrivacyDots") != 0;
-    next.privacyDotsMic = Wh_GetIntSetting(L"Indicators.PrivacyDotsMic") != 0;
-    next.privacyDotsCam = Wh_GetIntSetting(L"Indicators.PrivacyDotsCam") != 0;
+    next.privacyDots = SetEffectiveInt(L"Set.Indicators.PrivacyDots",
+                        Wh_GetIntSetting(L"Indicators.PrivacyDots")) != 0;
+    next.privacyDotsMic = SetEffectiveInt(L"Set.Indicators.PrivacyDotsMic",
+                        Wh_GetIntSetting(L"Indicators.PrivacyDotsMic")) != 0;
+    next.privacyDotsCam = SetEffectiveInt(L"Set.Indicators.PrivacyDotsCam",
+                        Wh_GetIntSetting(L"Indicators.PrivacyDotsCam")) != 0;
     // Steady by default. The dot is a live status, not a decoration; a pulse is
     // opt-in for people who want the older behaviour.
-    next.privacyDotsPulse = Wh_GetIntSetting(L"Indicators.PrivacyDotsPulse") != 0;
+    next.privacyDotsPulse = SetEffectiveInt(L"Set.Indicators.PrivacyDotsPulse",
+                        Wh_GetIntSetting(L"Indicators.PrivacyDotsPulse")) != 0;
 
     std::wstring micHexStr = GetStringSettingWithFallback(L"Indicators.PrivacyDotsMicHex", L"Indicators.MicDotHex", L"Modules.PrivacyDotsMicHex");
     next.privacyDotsMicHex = ColorFromHex(micHexStr, D2D1::ColorF(1.0f, 0.584f, 0.0f, 1.0f));
@@ -6544,7 +6694,13 @@ DWORD WINAPI NotificationThreadProc(void*) {
                     break;
                 }
 
-                WaitForSingleObject(g_stopEvent, 1000);
+                // Battery: the 1 s poll ran 24/7 (~86k wakeups/day) even while the
+                // island was parked or hidden, when a new toast cannot be seen
+                // anyway. Hidden states back off to 4 s; a visible island keeps
+                // the 1 s cadence so pills still appear promptly.
+                const bool islandHidden = g_autoHiddenParked.load(std::memory_order_relaxed) ||
+                                          g_manuallyHidden.load(std::memory_order_relaxed);
+                WaitForSingleObject(g_stopEvent, islandHidden ? 4000 : 1000);
             }
         } catch (const winrt::hresult_error& ex) {
             if (!accessLogged) {
@@ -6994,9 +7150,9 @@ DWORD WINAPI BluetoothThreadProc(void*) {
 
     // DeviceWatcher does its work via WinRT callbacks on background threads;
     // this thread just needs to stay alive to keep the watchers rooted
-    // until shutdown is signaled.
-    while (WaitForSingleObject(g_stopEvent, 1000) == WAIT_TIMEOUT) {
-    }
+    // until shutdown is signaled. It has no periodic work of its own, so
+    // it sleeps until shutdown instead of waking once a second for nothing.
+    WaitForSingleObject(g_stopEvent, INFINITE);
 
     for (auto& watcher : watchers) {
         try {
@@ -8211,12 +8367,9 @@ void LoadClipHistory() {
         // An image entry without a stored thumbnail cannot be shown any more.
         if (it.image && it.thumbFile.empty()) continue;
         ClassifyClipItem(it);
-        if (it.image && !it.thumbFile.empty()) {
-            BitmapPixels px;
-            if (LoadClipThumb(it.thumbFile, &px)) {
-                it.thumb = PixelsRef(std::move(px));
-            }
-        }
+        // Thumbnails decode lazily on first Clipboard-tab draw instead of here:
+        // eagerly reading every stored thumb at startup cost ~100-200 ms with a
+        // full image history, before any window even existed.
         g_clipHistory.push_back(std::move(it));
     }
     SortClipHistory();
@@ -9643,7 +9796,8 @@ void UnbindVolumeEndpoint() {
     g_volumeEndpointStale = true;
 }
 
-void UpdateSystemSnapshot(bool includeGpuStats, bool includeNetStats) {
+void UpdateSystemSnapshot(bool includeGpuStats, bool includeNetStats,
+                          bool includeDiskAndForeground) {
     SystemSnapshot next;
     {
         std::lock_guard lock(g_stateMutex);
@@ -9671,28 +9825,32 @@ void UpdateSystemSnapshot(bool includeGpuStats, bool includeNetStats) {
         next.memoryUsedGB = next.memoryTotalGB - static_cast<float>(memory.ullAvailPhys) / (1024.0f * 1024.0f * 1024.0f);
     }
 
-    ULARGE_INTEGER freeBytesAvailable = {};
-    ULARGE_INTEGER totalBytes = {};
-    ULARGE_INTEGER totalFreeBytes = {};
-    if (GetDiskFreeSpaceExW(L"C:\\", &freeBytesAvailable, &totalBytes, &totalFreeBytes) &&
-        totalBytes.QuadPart > 0) {
-        next.diskFreePercent = ClampInt(
-            static_cast<int>(totalFreeBytes.QuadPart * 100 / totalBytes.QuadPart), 0, 100);
-    }
+    // The disk query and the foreground-window walk are only consumed by the
+    // Hardware tab, so they follow the same visibility gate as GPU/net.
+    if (includeDiskAndForeground) {
+        ULARGE_INTEGER freeBytesAvailable = {};
+        ULARGE_INTEGER totalBytes = {};
+        ULARGE_INTEGER totalFreeBytes = {};
+        if (GetDiskFreeSpaceExW(L"C:\\", &freeBytesAvailable, &totalBytes, &totalFreeBytes) &&
+            totalBytes.QuadPart > 0) {
+            next.diskFreePercent = ClampInt(
+                static_cast<int>(totalFreeBytes.QuadPart * 100 / totalBytes.QuadPart), 0, 100);
+        }
 
-    HWND foreground = GetForegroundWindow();
-    if (foreground && foreground != g_hwnd) {
-        wchar_t title[96] = {};
-        GetWindowTextW(foreground, title, ARRAYSIZE(title));
-        if (!IsIgnorableForegroundWindow(foreground, title)) {
-            next.foregroundTitle = title;
-            if (next.foregroundTitle.size() > 42) {
-                next.foregroundTitle.resize(42);
-                next.foregroundTitle += L"...";
+        HWND foreground = GetForegroundWindow();
+        if (foreground && foreground != g_hwnd) {
+            wchar_t title[96] = {};
+            GetWindowTextW(foreground, title, ARRAYSIZE(title));
+            if (!IsIgnorableForegroundWindow(foreground, title)) {
+                next.foregroundTitle = title;
+                if (next.foregroundTitle.size() > 42) {
+                    next.foregroundTitle.resize(42);
+                    next.foregroundTitle += L"...";
+                }
+
+            } else {
+                next.foregroundTitle.clear();
             }
-
-        } else {
-            next.foregroundTitle.clear();
         }
     }
 
@@ -9969,15 +10127,34 @@ void UpdateProgressSnapshot() {
 }
 
 void UpdatePrivacyIndicators() {
+    const Settings settings = GetSettingsCopy();
     std::wstring micApp;
     std::wstring camApp;
-    const bool mic = (g_settings.privacyDots && g_settings.privacyDotsMic) ? IsMicrophoneActive(&micApp) : false;
-    const bool cam = (g_settings.privacyDots && g_settings.privacyDotsCam) ? IsCameraActive(&camApp) : false;
+    const bool mic = (settings.privacyDots && settings.privacyDotsMic) ? IsMicrophoneActive(&micApp) : false;
+    const bool cam = (settings.privacyDots && settings.privacyDotsCam) ? IsCameraActive(&camApp) : false;
     std::lock_guard lock(g_stateMutex);
     g_state.system.micActive = mic;
     g_state.system.cameraActive = cam;
     g_state.system.micApp = micApp;
     g_state.system.cameraApp = camApp;
+}
+
+// The ConsentStore registry walk in the mic/cam checks can take several ms and
+// used to run on the render thread every 2 s, where it showed up as a hitch
+// mid-animation. This thread publishes the same g_state fields on the same
+// cadence instead. While the island is parked or hidden the dots cannot be
+// seen, so the scan is skipped entirely (settings toggles still take effect
+// within one interval after the island returns).
+DWORD WINAPI PrivacyThreadProc(void*) {
+    UpdatePrivacyIndicators();
+    while (WaitForSingleObject(g_stopEvent, 2000) == WAIT_TIMEOUT) {
+        if (g_autoHiddenParked.load(std::memory_order_relaxed) ||
+            g_manuallyHidden.load(std::memory_order_relaxed)) {
+            continue;
+        }
+        UpdatePrivacyIndicators();
+    }
+    return 0;
 }
 
 std::wstring ReadClipboardText(HWND hwnd, size_t maxChars = std::wstring::npos) {
@@ -14257,13 +14434,25 @@ void ChatPump() {
     if (ui.requestId == 0) return;
     if (g_chatStreamId.load(std::memory_order_relaxed) != ui.requestId) return;
 
+    // Copy-on-change: duplicating the whole streamed answer every frame cost a
+    // few KB of string copies in frames where no chunk had arrived. The
+    // revision counter bumps exactly when the worker publishes or finalizes,
+    // so unchanged frames skip the copy below. The completion check AFTER it
+    // still runs every frame — done can land after the final publish, and
+    // skipping it would strand a finished answer mid-stream.
+    static uint64_t pumpedRequest = 0;
+    static unsigned pumpedRev = 0;
+    const unsigned streamRev = g_chatStreamRev.load(std::memory_order_relaxed);
     ChatTurn& tail = ui.turns.back();
-    std::wstring text;
-    {
-        std::lock_guard<std::mutex> lock(g_chatStreamMutex);
-        text = g_chatStreamText;
-    }
-    {
+    if (pumpedRequest != ui.requestId || pumpedRev != streamRev) {
+        pumpedRequest = ui.requestId;
+        pumpedRev = streamRev;
+
+        std::wstring text;
+        {
+            std::lock_guard<std::mutex> lock(g_chatStreamMutex);
+            text = g_chatStreamText;
+        }
         // Markers are commands, not prose: strip them before the bubble ever sees
         // them, and park them until the answer settles and they can be executed.
         std::vector<std::wstring> acts;
@@ -14736,6 +14925,1899 @@ bool HandleTimerClick(int clientX, int clientY) {
 bool TimerHoverHit(int clientX, int clientY) {
     return TimerTabHitTest(clientX, clientY).action != 0;
 }
+
+struct MaterialTokens {
+    D2D1_COLOR_F base{};          // the pill's own fill
+    D2D1_COLOR_F raised{};        // inner cards, chips, wells
+    D2D1_COLOR_F raisedStrong{};  // pressed / active chips
+    D2D1_COLOR_F hairline{};      // 1px separators between content
+    D2D1_COLOR_F stroke{};        // outer contour
+    D2D1_COLOR_F shadow{};        // drop shadow tint
+    D2D1_COLOR_F textPrimary{};
+    D2D1_COLOR_F textSecondary{};
+    D2D1_COLOR_F textTertiary{};
+    D2D1_COLOR_F accent{};
+    D2D1_COLOR_F accentSoft{};
+    bool onDark = true;
+    float opacity = 1.0f;
+    };
+
+// ── Settings page (tab 8) ─────────────────────────────────────────────────────
+// State is deliberately tiny: the page is a view over g_settings (controls read
+// live values at draw time, so Windhawk-editor edits show up instantly) plus a
+// category selection, per-category scroll and hover. Rows and controls publish
+// card-relative rects the same way the chat does.
+int g_setCategory = 0;
+int g_setScroll[SettingsUiLayout::kCategoryCount] = {};
+int g_setHoverCat = -1;                    // sidebar row under the pointer
+int g_setHoverRow = -1;                    // settings row under the pointer
+D2D1_RECT_F g_setCatRows[SettingsUiLayout::kCategoryCount] = {};
+int g_setCategoryCount = 0;                // sidebar rows published this frame
+constexpr int kSetMaxRows = 96;
+int g_setPopW = SettingsUiLayout::kWidth;    // popup client size (fixed)
+int g_setPopH = SettingsUiLayout::kHeight;
+std::atomic<bool> g_setPopupVisible{false};
+D2D1_RECT_F g_setCloseRect = {};           // popup-local X button (published)
+bool g_setCloseHover = false;
+bool g_setCloseClicked = false;            // set by the click handler, acted on
+                                           // by the popup WndProc (owns Hide())
+D2D1_RECT_F g_setRowRects[kSetMaxRows] = {};
+int g_setRowIds[kSetMaxRows] = {};
+int g_setRowCount = 0;                     // setting rows published this frame
+
+// One row per setting. Kinds: 0 toggle, 1 choice (dropdown), 2 slider,
+// 3 stepper. `setKey` is the override the row writes; special rows (theme
+// palette, expand-on-hover) write their established override names instead of
+// the Set. namespace, matching what the right-click menu already does. Slider
+// ranges are in FIELD units; `scale` converts to the stored unit (a percent
+// field with a /100 loader divides, so scale = 100). scale == 0 writes the
+// value as a STRING override (float settings stored as text).
+enum SetRowKind {
+    SET_TOGGLE = 0, SET_CHOICE = 1, SET_SLIDER = 2, SET_STEPPER = 3, SET_FIELD = 4,
+};
+
+// Dropdown ids (SetDdCurrent / SetDdApply switch on these).
+enum SetDd {
+    SET_DD_SHAPE = 0, SET_DD_POSITION, SET_DD_TARGETMONITOR, SET_DD_ACCENTMODE,
+    SET_DD_CALENDARACCENT, SET_DD_CONTOUR, SET_DD_CLOCKFORMAT, SET_DD_FIRSTDAY,
+    SET_DD_THEME, SET_DD_LANGUAGE, SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
+    SET_DD_LOOKUPMODS, SET_DD_LOOKUPKEY, SET_DD_CLIPMODS, SET_DD_CLIPKEY,
+    SET_DD_MODEL, SET_DD_LOOKUPSOURCE,
+};
+
+struct SetRowDef {
+    const wchar_t* label;
+    int kind;
+    const wchar_t* setKey;         // override key (nullptr for the theme dd)
+    int dd;                        // SET_DD_* for choices
+    bool Settings::* b;            // toggle field
+    int Settings::* i;             // int slider/stepper field
+    float Settings::* f;           // float slider field
+    std::wstring Settings::* w;    // field text
+    bool masked;                   // field drawn as dots at rest
+    float lo, hi;                  // slider/stepper range (field units)
+    float stepF;                   // stepper step
+    float scale;                   // stored = field * scale (0 = string write)
+    const wchar_t* unit;           // value label suffix
+};
+
+constexpr float kSetSliderW = 140.0f;
+
+const SetRowDef kSetRows[] = {
+    // ── Appearance ──────────────────────────────────────────────────────
+    {L"Shape", SET_CHOICE, nullptr, SET_DD_SHAPE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Notch flare", SET_TOGGLE, L"Set.Appearance.NotchFlare", 0, &Settings::notchFlare, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Merged bottom border", SET_TOGGLE, L"Set.Appearance.BorderMergedMode", 0, &Settings::borderMergedMode, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Auto DPI scale", SET_TOGGLE, L"Set.Appearance.AutoDpiScale", 0, &Settings::autoDpiScale, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Position", SET_CHOICE, L"Set.Appearance.Position", SET_DD_POSITION, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Target monitor", SET_CHOICE, L"Set.Appearance.TargetMonitor", SET_DD_TARGETMONITOR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Offset X", SET_STEPPER, L"Set.Appearance.OffsetX", 0, nullptr, &Settings::offsetX, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
+    {L"Offset Y", SET_STEPPER, L"Set.Appearance.OffsetY", 0, nullptr, &Settings::offsetY, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
+    {L"Separate expanded offset", SET_TOGGLE, L"Set.Appearance.SeparateExpandedOffsetY", 0, &Settings::separateExpandedOffsetY, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Expanded offset Y", SET_STEPPER, L"Set.Appearance.OffsetYExpanded", 0, nullptr, &Settings::offsetYExpanded, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
+    {L"Island size", SET_SLIDER, L"Set.Appearance.SizeScale", 0, nullptr, nullptr, &Settings::sizeScale, nullptr, false, 0.5f, 2.0f, 0, 0, L"x"},
+    // ── Theme ───────────────────────────────────────────────────────────
+    {L"Theme palette", SET_CHOICE, nullptr, SET_DD_THEME, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Accent colour", SET_CHOICE, L"Set.Themes.AccentColorMode", SET_DD_ACCENTMODE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Calendar accent", SET_CHOICE, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Pill transparency", SET_SLIDER, L"PillOpacityOverride", 0, nullptr, nullptr, &Settings::pillOpacity, nullptr, false, 0.35f, 1.0f, 0, 100, L"%"},
+    {L"Tint intensity", SET_SLIDER, L"Set.Themes.TintIntensity", 0, nullptr, nullptr, &Settings::tintOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
+    {L"Text size", SET_SLIDER, L"Set.Themes.TextScale", 0, nullptr, nullptr, &Settings::textScale, nullptr, false, 0.7f, 1.6f, 0, 100, L"%"},
+    {L"Accent bloom", SET_SLIDER, L"Set.Themes.AccentBloom", 0, nullptr, nullptr, &Settings::accentBloom, nullptr, false, 0.0f, 2.0f, 0, 100, L"%"},
+    {L"Album art backdrop", SET_TOGGLE, L"Set.Themes.AlbumArtBackdrop", 0, &Settings::artBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
+    {L"Backdrop blur", SET_SLIDER, L"Set.Themes.AlbumArtBlur", 0, nullptr, nullptr, &Settings::artBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
+    {L"Adaptive text", SET_TOGGLE, L"Set.Themes.AdaptiveText", 0, &Settings::adaptiveText, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Material depth", SET_TOGGLE, L"Set.Themes.MaterialDepth", 0, &Settings::materialDepth, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Drop shadow", SET_TOGGLE, L"Set.Themes.DropShadow", 0, &Settings::dropShadow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clock accent glow", SET_TOGGLE, L"Set.Themes.ClockAccentGlow", 0, &Settings::clockAccentGlow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Contour border", SET_CHOICE, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Modules ─────────────────────────────────────────────────────────
+    {L"Media", SET_TOGGLE, L"Set.Modules.Media", 0, &Settings::media, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clock in the media pill", SET_TOGGLE, L"Set.Modules.MediaPillClock", 0, &Settings::mediaPillClock, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Volume", SET_TOGGLE, L"Set.Modules.Volume", 0, &Settings::volume, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Brightness", SET_TOGGLE, L"Set.Modules.Brightness", 0, &Settings::brightness, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clipboard", SET_TOGGLE, L"Set.Modules.Clipboard", 0, &Settings::clipboard, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Ask tab", SET_TOGGLE, L"Set.Modules.AiTab", 0, &Settings::aiTab, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Timer tab", SET_TOGGLE, L"Set.Modules.TimerTab", 0, &Settings::timerTab, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Countdown in the status pill", SET_TOGGLE, L"Set.Modules.StatusCountdownProgress", 0, &Settings::statusCountdownProgress, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Battery", SET_TOGGLE, L"Set.Modules.Battery", 0, &Settings::battery, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Progress", SET_TOGGLE, L"Set.Modules.Progress", 0, &Settings::progress, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Timer", SET_TOGGLE, L"Set.Modules.TimerModule", 0, &Settings::timerEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Quick Lookup", SET_TOGGLE, L"Set.Modules.QuickLookup", 0, &Settings::quickLookup, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Bluetooth indicator", SET_TOGGLE, L"Set.Modules.BluetoothIndicator", 0, &Settings::bluetoothIndicator, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Bluetooth battery", SET_TOGGLE, L"Set.Modules.BluetoothShowBattery", 0, &Settings::bluetoothShowBattery, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Do Not Disturb", SET_TOGGLE, L"Set.Modules.DoNotDisturbIndicator", 0, &Settings::doNotDisturbIndicator, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Respect Do Not Disturb", SET_TOGGLE, L"Set.Modules.NotificationRespectDnD", 0, &Settings::notificationRespectDnD, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lyrics", SET_TOGGLE, L"Set.Modules.Lyrics", 0, &Settings::lyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lyrics visualizer", SET_TOGGLE, L"Set.Modules.LyricsVisualizer", 0, &Settings::lyricsVisualizer, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Karaoke wipe", SET_TOGGLE, L"Set.Modules.KaraokeLyrics", 0, &Settings::karaokeLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Karaoke letter glow", SET_TOGGLE, L"Set.Modules.KaraokeLetterGlow", 0, &Settings::karaokeLetterGlow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lyrics disk cache", SET_TOGGLE, L"Set.Modules.LyricsCache", 0, &Settings::lyricsCache, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Hardware monitor", SET_TOGGLE, L"Set.Modules.HardwareMonitorModule", 0, &Settings::hardwareMonitorModule, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Media & Lyrics ──────────────────────────────────────────────────
+    {L"Neighbor lyric lines", SET_TOGGLE, L"Set.Modules.LyricsNeighborLinesVisible", 0, &Settings::lyricsNeighborLinesVisible, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lyrics offset (speakers)", SET_SLIDER, L"Set.Modules.LyricsOffsetMs", 0, nullptr, &Settings::lyricsOffsetMs, nullptr, nullptr, false, -3000.0f, 3000.0f, 0, 1, L"ms"},
+    {L"Lyrics offset (Bluetooth)", SET_SLIDER, L"Set.Modules.LyricsOffsetBluetoothMs", 0, nullptr, &Settings::lyricsOffsetBtMs, nullptr, nullptr, false, -3000.0f, 3000.0f, 0, 1, L"ms"},
+    {L"Lyrics cache size", SET_STEPPER, L"Set.Modules.LyricsCacheMaxMB", 0, nullptr, &Settings::lyricsCacheMaxMB, nullptr, nullptr, false, 0.0f, 500.0f, 25.0f, 1, L"mb"},
+    {L"Lyrics in the collapsed pill", SET_TOGGLE, L"CollapsedLyrics", 0, &Settings::collapsedLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lyrics tab first", SET_TOGGLE, L"LyricsPinnedFirst", 0, &Settings::lyricsPinnedFirst, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lyrics beside the player", SET_TOGGLE, L"Set.Modules.MediaTabLyrics", 0, &Settings::mediaTabLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Clock & Date ────────────────────────────────────────────────────
+    {L"Clock format", SET_CHOICE, L"Set.Modules.ClockFormat", SET_DD_CLOCKFORMAT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Date format", SET_FIELD, L"Set.Modules.DateFormat", 0, nullptr, nullptr, nullptr, &Settings::dateFormat, false, 0, 0, 0, 0, L""},
+    {L"Show seconds", SET_TOGGLE, L"Set.Modules.ShowSeconds", 0, &Settings::showSeconds, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Day before month", SET_TOGGLE, L"Set.Modules.DateFirst", 0, &Settings::dateFirst, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Assistant ───────────────────────────────────────────────────────
+    {L"Answer source", SET_CHOICE, L"Set.Modules.LookupSource", SET_DD_LOOKUPSOURCE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Base URL", SET_FIELD, L"Set.Modules.LookupBaseUrl", 0, nullptr, nullptr, nullptr, &Settings::lookupBaseUrl, false, 0, 0, 0, 0, L""},
+    {L"API key", SET_FIELD, L"Set.Modules.LookupApiKey", 0, nullptr, nullptr, nullptr, &Settings::lookupApiKey, true, 0, 0, 0, 0, L""},
+    {L"Model", SET_CHOICE, L"Set.Modules.LookupModel", SET_DD_MODEL, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"System prompt", SET_FIELD, L"Set.Modules.LookupSystemPrompt", 0, nullptr, nullptr, nullptr, &Settings::lookupSystemPrompt, false, 0, 0, 0, 0, L""},
+    {L"Extra headers", SET_FIELD, L"Set.Modules.LookupHeaders", 0, nullptr, nullptr, nullptr, &Settings::lookupHeaders, false, 0, 0, 0, 0, L""},
+    // ── Hotkeys ─────────────────────────────────────────────────────────
+    {L"Hide/show island", SET_TOGGLE, L"Set.Shortcuts.HideShowHotkeyEnabled", 0, &Settings::hideShowHotkeyEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Hide/show modifiers", SET_CHOICE, L"Set.Shortcuts.HideShowModifiers", SET_DD_HIDESHOWMODS, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Hide/show key", SET_CHOICE, L"Set.Shortcuts.HideShowKey", SET_DD_HIDESHOWKEY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lookup modifiers", SET_CHOICE, L"Set.Shortcuts.LookupModifiers", SET_DD_LOOKUPMODS, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Lookup key", SET_CHOICE, L"Set.Shortcuts.LookupKey", SET_DD_LOOKUPKEY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clipboard hotkey", SET_TOGGLE, L"Set.Shortcuts.ClipboardHotkeyEnabled", 0, &Settings::clipboardHotkeyEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clipboard modifiers", SET_CHOICE, L"Set.Shortcuts.ClipboardModifiers", SET_DD_CLIPMODS, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clipboard key", SET_CHOICE, L"Set.Shortcuts.ClipboardKey", SET_DD_CLIPKEY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Behavior ────────────────────────────────────────────────────────
+    {L"Unhide on hover", SET_TOGGLE, L"Set.Behavior.UnhideOnHover", 0, &Settings::unhideOnHover, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Always on top", SET_TOGGLE, L"Set.Behavior.AlwaysOnTop", 0, &Settings::alwaysOnTop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Hide in fullscreen", SET_TOGGLE, L"Set.Behavior.AutoHideFullscreen", 0, &Settings::autoHideFullscreen, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Expand on hover", SET_TOGGLE, L"ExpandOnHoverOverride", 0, &Settings::expandOnHover, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Hide when idle after", SET_STEPPER, L"Set.Behavior.AutoHideIdleSeconds", 0, nullptr, &Settings::autoHideIdleSeconds, nullptr, nullptr, false, 0.0f, 120.0f, 5.0f, 1, L"s"},
+    // ── Animations ──────────────────────────────────────────────────────
+    {L"Expanded media transitions", SET_TOGGLE, L"Set.Animations.ExpandedMediaTransitions", 0, &Settings::expandedMediaAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Collapsed pill cover spin", SET_TOGGLE, L"Set.Animations.PillCoverSpin", 0, &Settings::pillCoverAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Language ────────────────────────────────────────────────────────
+    {L"Language", SET_CHOICE, L"Set.Modules.Language", SET_DD_LANGUAGE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+};
+
+struct SetCategorySpec { int firstRow; int rowCount; };
+const SetCategorySpec kSetCategories[SettingsUiLayout::kCategoryCount] = {
+    {0, 11},    // Appearance
+    {11, 15},   // Theme
+    {26, 23},   // Modules
+    {49, 7},    // Media & Lyrics
+    {56, 4},    // Clock & Date
+    {60, 6},    // Assistant
+    {66, 8},    // Hotkeys
+    {74, 5},    // Behavior
+    {79, 2},    // Animations
+    {81, 1},    // Language
+};
+
+// Dropdown options. `tag` is the stored token for string overrides; int-only
+// dropdowns (shape, theme, keys) ignore it and switch on the item index.
+struct SetChoice { const wchar_t* label; const wchar_t* tag; };
+const SetChoice kChoicesShape[] = {
+    {L"iPhone pill", L"pill"}, {L"Windows 11", L"w11"}, {L"macOS notch", L"notch"},
+};
+const SetChoice kChoicesPosition[] = {
+    {L"Top centre", L"top-center"}, {L"Top left", L"top-left"},
+    {L"Top right", L"top-right"}, {L"Bottom centre", L"bottom-center"},
+    {L"Bottom left", L"bottom-left"}, {L"Bottom right", L"bottom-right"},
+};
+const SetChoice kChoicesMonitor[] = {
+    {L"Primary", L"primary"}, {L"Display 1", L"1"}, {L"Display 2", L"2"},
+    {L"Display 3", L"3"}, {L"Display 4", L"4"}, {L"Display 5", L"5"},
+    {L"Follow mouse", L"follow"},
+};
+const SetChoice kChoicesAccentMode[] = {
+    {L"iOS blue", L"ios"}, {L"System", L"system"}, {L"Custom hex", L"custom"},
+};
+const SetChoice kChoicesCalendarAccent[] = {
+    {L"Red", L"red"}, {L"System", L"system"}, {L"Island accent", L"accent"},
+};
+const SetChoice kChoicesContour[] = {
+    {L"Default", L"default"}, {L"Borderless", L"borderless"}, {L"Auto", L"auto"},
+};
+const SetChoice kChoicesClockFormat[] = {
+    {L"Follow system", L"system"}, {L"24 hour", L"24h"}, {L"12 hour", L"12h"},
+};
+const SetChoice kChoicesFirstDay[] = {
+    {L"Follow Windows", L"system"}, {L"Monday", L"monday"}, {L"Sunday", L"sunday"},
+};
+const SetChoice kChoicesLanguage[] = {
+    {L"Auto", L"auto"}, {L"English", L"en"}, {L"Fran\u00e7ais", L"fr"},
+    {L"Espa\u00f1ol", L"es"}, {L"Deutsch", L"de"}, {L"Portugu\u00eas", L"pt"},
+    {L"Italiano", L"it"}, {L"\u0420\u0443\u0441\u0441\u043a\u0438\u0439", L"ru"},
+    {L"T\u00fcrk\u00e7e", L"tr"}, {L"\u0939\u093f\u0928\u094d\u0926\u0940", L"hi"},
+    {L"\u4e2d\u6587", L"zh"}, {L"\u65e5\u672c\u8a9e", L"ja"},
+    {L"\ud55c\uad6d\uc5b4", L"ko"},
+};
+const SetChoice kChoicesHotkeyMods[] = {
+    {L"Ctrl + Alt", L"ctrl_alt"}, {L"Ctrl + Shift", L"ctrl_shift"},
+    {L"Alt + Shift", L"alt_shift"}, {L"Win + Alt", L"win_alt"},
+    {L"Ctrl + Alt + Shift", L"ctrl_alt_shift"},
+};
+const SetChoice kChoicesClipMods[] = {
+    {L"Alt", L"alt"}, {L"Ctrl + Alt", L"ctrl_alt"}, {L"Ctrl + Shift", L"ctrl_shift"},
+    {L"Alt + Shift", L"alt_shift"}, {L"Win + Alt", L"win_alt"},
+};
+// A-Z then 0-9: every key the hotkey parsers accept.
+const SetChoice kChoicesKeys[] = {
+    {L"A", L"A"}, {L"B", L"B"}, {L"C", L"C"}, {L"D", L"D"}, {L"E", L"E"},
+    {L"F", L"F"}, {L"G", L"G"}, {L"H", L"H"}, {L"I", L"I"}, {L"J", L"J"},
+    {L"K", L"K"}, {L"L", L"L"}, {L"M", L"M"}, {L"N", L"N"}, {L"O", L"O"},
+    {L"P", L"P"}, {L"Q", L"Q"}, {L"R", L"R"}, {L"S", L"S"}, {L"T", L"T"},
+    {L"U", L"U"}, {L"V", L"V"}, {L"W", L"W"}, {L"X", L"X"}, {L"Y", L"Y"},
+    {L"Z", L"Z"}, {L"0", L"0"}, {L"1", L"1"}, {L"2", L"2"}, {L"3", L"3"},
+    {L"4", L"4"}, {L"5", L"5"}, {L"6", L"6"}, {L"7", L"7"}, {L"8", L"8"},
+    {L"9", L"9"},
+};
+
+constexpr int kChoicesLanguage_count = 13;
+std::vector<std::wstring> g_setMenuModelIds;   // model dd: label->id at draw time
+
+struct SetDdSpec { const SetChoice* items; int count; };
+const SetDdSpec kSetDds[] = {
+    {kChoicesShape, 3}, {kChoicesPosition, 6}, {kChoicesMonitor, 7},
+    {kChoicesAccentMode, 3}, {kChoicesCalendarAccent, 3}, {kChoicesContour, 3},
+    {kChoicesClockFormat, 3}, {kChoicesFirstDay, 3},
+    {nullptr, 0},              // SET_DD_THEME: built from kThemePalettes
+    {kChoicesLanguage, 13},
+    {kChoicesHotkeyMods, 5}, {kChoicesKeys, 36},
+    {kChoicesHotkeyMods, 5}, {kChoicesKeys, 36},
+    {kChoicesClipMods, 5}, {kChoicesKeys, 36},
+    {nullptr, 0},              // SET_DD_MODEL: built from the live catalog
+    {kChoicesAccentMode, 0},   // SET_DD_LOOKUPSOURCE: fixed two options below
+};
+const SetChoice kChoicesLookupSource[] = {
+    {L"AI (OpenAI-compatible)", L"ai"}, {L"Dictionary", L"dictionary"},
+};
+
+// The selected item of a dropdown, in kChoices index units.
+int SetDdCurrent(int dd) {
+    const Settings& st = g_settings;
+    switch (dd) {
+        case SET_DD_SHAPE: return st.notchStyle ? 2 : (st.w11Style ? 1 : 0);
+        case SET_DD_POSITION:
+            if (st.position == Position::TopCenter) return 0;
+            if (st.position == Position::TopLeft) return 1;
+            if (st.position == Position::TopRight) return 2;
+            if (st.position == Position::BottomCenter) return 3;
+            if (st.position == Position::BottomLeft) return 4;
+            return 5;
+        case SET_DD_TARGETMONITOR:
+            if (st.targetMonitor == 0) return 0;
+            if (st.targetMonitor == -1) return 6;
+            return ClampInt(st.targetMonitor, 1, 5);
+        case SET_DD_ACCENTMODE:
+            return st.accentMode == AccentMode::System ? 1
+                 : (st.accentMode == AccentMode::Custom ? 2 : 0);
+        case SET_DD_CALENDARACCENT:
+            return st.calendarAccent == CalendarAccentMode::System ? 1
+                 : (st.calendarAccent == CalendarAccentMode::Accent ? 2 : 0);
+        case SET_DD_CONTOUR:
+            return st.contourBorderMode == ContourBorderMode::Borderless ? 1
+                 : (st.contourBorderMode == ContourBorderMode::Auto ? 2 : 0);
+        case SET_DD_CLOCKFORMAT:
+            return st.clockFollowSystem ? 0 : (st.use24HourClock ? 1 : 2);
+        case SET_DD_FIRSTDAY:
+            return st.firstDayOfWeek == 1 ? 1 : (st.firstDayOfWeek == 0 ? 2 : 0);
+        case SET_DD_THEME:
+            return ClampInt(Wh_GetIntValue(kThemeValueName, 0),
+                            0, static_cast<int>(ARRAYSIZE(kThemePalettes)) - 1);
+        case SET_DD_LANGUAGE: {
+            for (int i = 1; i < kChoicesLanguage_count; ++i) {
+                if (EqualsNoCase(st.language.c_str(), kChoicesLanguage[i].tag)) return i;
+            }
+            return 0;
+        }
+        case SET_DD_HIDESHOWMODS:
+        case SET_DD_LOOKUPMODS:
+        case SET_DD_CLIPMODS: {
+            const UINT m = dd == SET_DD_HIDESHOWMODS ? st.hideShowModifiers
+                         : dd == SET_DD_LOOKUPMODS   ? st.lookupModifiers
+                                                     : st.clipboardModifiers;
+            const bool win = (m & MOD_WIN) != 0;
+            const bool ctrl = (m & MOD_CONTROL) != 0;
+            const bool alt = (m & MOD_ALT) != 0;
+            const bool shift = (m & MOD_SHIFT) != 0;
+            if (win && alt) return 3;
+            if (ctrl && alt && shift) return 4;
+            if (ctrl && shift) return 1;
+            if (alt && shift) return 2;
+            return 0;   // ctrl + alt (the clipboard list also holds plain Alt)
+        }
+        case SET_DD_HIDESHOWKEY: {
+            const UINT vk = st.hideShowVk;
+            if (vk >= 'A' && vk <= 'Z') return vk - 'A';
+            if (vk >= '0' && vk <= '9') return 26 + (vk - '0');
+            return 3;   // 'D' default
+        }
+        case SET_DD_LOOKUPKEY:
+        case SET_DD_CLIPKEY: {
+            const UINT vk = dd == SET_DD_LOOKUPKEY ? st.lookupVk : st.clipboardVk;
+            if (vk >= 'A' && vk <= 'Z') return vk - 'A';
+            if (vk >= '0' && vk <= '9') return 26 + (vk - '0');
+            return 21;   // V default
+        }
+        case SET_DD_LOOKUPSOURCE: return st.lookupUseAi ? 0 : 1;
+        default: return 0;
+    }
+}
+
+// Writes one dropdown choice through the same override names the right-click
+// menu uses, then reloads so every dependent setting re-derives.
+void SetDdApply(int dd, int idx) {
+    switch (dd) {
+        case SET_DD_SHAPE:
+            Wh_SetIntValue(L"W11StyleOverride", idx == 1 ? 1 : 0);
+            Wh_SetIntValue(L"NotchStyleOverride", idx == 2 ? 1 : 0);
+            break;
+        case SET_DD_POSITION: Wh_SetStringValue(L"Set.Appearance.Position", kChoicesPosition[idx].tag); break;
+        case SET_DD_TARGETMONITOR: Wh_SetStringValue(L"Set.Appearance.TargetMonitor", kChoicesMonitor[idx].tag); break;
+        case SET_DD_ACCENTMODE: Wh_SetStringValue(L"Set.Themes.AccentColorMode", kChoicesAccentMode[idx].tag); break;
+        case SET_DD_CALENDARACCENT: Wh_SetStringValue(L"Set.Themes.CalendarAccent", kChoicesCalendarAccent[idx].tag); break;
+        case SET_DD_CONTOUR: Wh_SetStringValue(L"Set.Themes.ContourBorderMode", kChoicesContour[idx].tag); break;
+        case SET_DD_CLOCKFORMAT: Wh_SetStringValue(L"Set.Modules.ClockFormat", kChoicesClockFormat[idx].tag); break;
+        case SET_DD_FIRSTDAY: Wh_SetStringValue(L"Set.Modules.FirstDayOfWeek", kChoicesFirstDay[idx].tag); break;
+        case SET_DD_LANGUAGE: Wh_SetStringValue(L"Set.Modules.Language", kChoicesLanguage[idx].tag); break;
+        case SET_DD_HIDESHOWMODS: Wh_SetStringValue(L"Set.Shortcuts.HideShowModifiers", kChoicesHotkeyMods[idx].tag); break;
+        case SET_DD_LOOKUPMODS: Wh_SetStringValue(L"Set.Shortcuts.LookupModifiers", kChoicesHotkeyMods[idx].tag); break;
+        case SET_DD_CLIPMODS: Wh_SetStringValue(L"Set.Shortcuts.ClipboardModifiers", kChoicesClipMods[idx].tag); break;
+        case SET_DD_HIDESHOWKEY: Wh_SetStringValue(L"Set.Shortcuts.HideShowKey", kChoicesKeys[idx].tag); break;
+        case SET_DD_LOOKUPKEY: Wh_SetStringValue(L"Set.Shortcuts.LookupKey", kChoicesKeys[idx].tag); break;
+        case SET_DD_CLIPKEY: Wh_SetStringValue(L"Set.Shortcuts.ClipboardKey", kChoicesKeys[idx].tag); break;
+        case SET_DD_LOOKUPSOURCE: Wh_SetStringValue(L"Set.Modules.LookupSource", kChoicesLookupSource[idx].tag); break;
+        case SET_DD_MODEL:
+            if (idx >= 0 && idx < static_cast<int>(g_setMenuModelIds.size())) {
+                Wh_SetStringValue(L"Set.Modules.LookupModel", g_setMenuModelIds[idx].c_str());
+            }
+            break;
+        case SET_DD_THEME: Wh_SetIntValue(kThemeValueName, idx); break;
+        default: return;
+    }
+    LoadSettings();
+}
+
+// Menu + drag state for the settings page.
+int g_setMenu = -1;                    // SET_DD_* while a dropdown is open
+int g_setMenuAnchorCat = -1;
+int g_setMenuAnchorRow = -1;           // row index within the category
+D2D1_RECT_F g_setMenuAnchorRect = {};  // stage-absolute, recorded while drawing
+int g_setMenuScroll = 0;
+D2D1_RECT_F g_setMenuPanel = {};       // card-relative, published while drawing
+std::vector<D2D1_RECT_F> g_setMenuItemRects;
+std::vector<int> g_setMenuItemValues;
+bool g_setDragging = false;
+int g_setDragRow = -1;                 // published row index
+float g_setDragFrac = 0.0f;
+D2D1_RECT_F g_setSliderRects[kSetMaxRows] = {};
+D2D1_RECT_F g_setStepMinusRects[kSetMaxRows] = {};
+D2D1_RECT_F g_setStepPlusRects[kSetMaxRows] = {};
+
+void SetMenuClose() {
+    g_setMenu = -1;
+    g_setMenuAnchorCat = -1;
+    g_setMenuAnchorRow = -1;
+    g_setMenuScroll = 0;
+    g_setMenuPanel = D2D1_RECT_F{};
+    g_setMenuItemRects.clear();
+    g_setMenuItemValues.clear();
+    g_setMenuModelIds.clear();
+}
+
+// Inline editor for field rows, modelled on the to-do inline edit: the island
+// drops WS_EX_NOACTIVATE, borrows the foreground, and hands it back on commit.
+struct SettingsEditState {
+    bool active = false;
+    int rowId = -1;            // index into kSetRows
+    std::wstring text;
+    int caret = 0;
+    bool selectAll = false;
+    double caretResetAt = 0.0;
+    HWND prevForeground = nullptr;
+};
+SettingsEditState g_setEdit;
+
+void EndSettingsEdit(HWND hwnd, bool restoreFocus) {
+    // The popup is activatable, so there is no WS_EX_NOACTIVATE dance here:
+    // ending an edit just clears the state (focus loss hides the popup).
+    (void)hwnd;
+    (void)restoreFocus;
+    g_setEdit = SettingsEditState{};
+    g_layoutDirty = true;
+}
+
+void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
+    if (!g_setEdit.active) return;
+    const SetRowDef& def = kSetRows[g_setEdit.rowId];
+    std::wstring text = g_setEdit.text;
+    // Trim like the loader does: a stray newline pasted into a field must not
+    // reach an HTTP header.
+    const size_t first = text.find_first_not_of(L" \t\r\n");
+    if (first == std::wstring::npos) {
+        text.clear();
+    } else {
+        text = text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
+    }
+    const int rowId = g_setEdit.rowId;
+    EndSettingsEdit(hwnd, restoreFocus);
+    Wh_SetStringValue(def.setKey, text.c_str());
+    LoadSettings();
+    g_layoutDirty = true;
+    (void)rowId;
+}
+
+void BeginSettingsEdit(HWND hwnd, int rowId) {
+    if (rowId < 0 || rowId >= static_cast<int>(ARRAYSIZE(kSetRows))) return;
+    const SetRowDef& def = kSetRows[rowId];
+    if (def.kind != SET_FIELD || !def.setKey || !def.w) return;
+    if (g_setEdit.active && g_setEdit.rowId == rowId) return;
+    CommitSettingsEdit(hwnd, true);   // an open editor commits before a new one
+    g_setEdit.active = true;
+    g_setEdit.rowId = rowId;
+    g_setEdit.text = GetSettingsCopy().*(def.w);
+    g_setEdit.caret = g_setEdit.text.size();
+    g_setEdit.selectAll = false;
+    g_setEdit.caretResetAt = NowSeconds();
+    if (hwnd && GetForegroundWindow() != hwnd) {
+        SetForegroundWindow(hwnd);
+    }
+    g_layoutDirty = true;
+}
+
+bool HandleSettingsEditChar(wchar_t ch) {
+    if (!g_setEdit.active) return false;
+    if (ch < 0x20 || ch == 0x7F) return true;   // control keys live in WM_KEYDOWN
+    if (g_setEdit.selectAll) {
+        g_setEdit.text.clear();
+        g_setEdit.caret = 0;
+        g_setEdit.selectAll = false;
+    }
+    g_setEdit.text.insert(g_setEdit.caret, 1, ch);
+    ++g_setEdit.caret;
+    g_setEdit.caretResetAt = NowSeconds();
+    g_layoutDirty = true;
+    return true;
+}
+
+bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
+    if (!g_setEdit.active) return false;
+    SettingsEditState& e = g_setEdit;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    switch (vk) {
+        case VK_RETURN:
+            CommitSettingsEdit(hwnd, true);
+            return true;
+        case VK_ESCAPE:
+            EndSettingsEdit(hwnd, true);   // cancel: the stored value stands
+            return true;
+        case VK_BACK:
+            if (e.selectAll) {
+                e.text.clear(); e.caret = 0; e.selectAll = false;
+            } else if (e.caret > 0) {
+                const size_t from = ctrl ? LookupPrevWord(e.text, e.caret)
+                                         : LookupStepBack(e.text, e.caret);
+                e.text.erase(from, e.caret - from);
+                e.caret = from;
+            }
+            e.caretResetAt = NowSeconds();
+            g_layoutDirty = true;
+            return true;
+        case VK_DELETE:
+            if (e.selectAll) {
+                e.text.clear(); e.caret = 0; e.selectAll = false;
+            } else if (static_cast<size_t>(e.caret) < e.text.size()) {
+                const size_t to = ctrl ? LookupNextWord(e.text, e.caret)
+                                       : LookupStepForward(e.text, e.caret);
+                e.text.erase(e.caret, to - e.caret);
+            }
+            e.caretResetAt = NowSeconds();
+            g_layoutDirty = true;
+            return true;
+        case VK_LEFT:
+            e.caret = e.selectAll ? 0 : (ctrl ? LookupPrevWord(e.text, e.caret)
+                                              : LookupStepBack(e.text, e.caret));
+            e.selectAll = false;
+            e.caretResetAt = NowSeconds();
+            g_layoutDirty = true;
+            return true;
+        case VK_RIGHT:
+            e.caret = e.selectAll ? e.text.size()
+                                  : (ctrl ? LookupNextWord(e.text, e.caret)
+                                          : LookupStepForward(e.text, e.caret));
+            e.selectAll = false;
+            e.caretResetAt = NowSeconds();
+            g_layoutDirty = true;
+            return true;
+        case VK_HOME: e.caret = 0; e.selectAll = false; e.caretResetAt = NowSeconds(); g_layoutDirty = true; return true;
+        case VK_END: e.caret = e.text.size(); e.selectAll = false; e.caretResetAt = NowSeconds(); g_layoutDirty = true; return true;
+        case 'A':
+            if (ctrl) { e.selectAll = !e.text.empty(); e.caretResetAt = NowSeconds(); g_layoutDirty = true; }
+            return true;
+        default:
+            // The island owns the keyboard while a field is being edited.
+            return true;
+    }
+}
+
+struct SetHit { int action = 0; int category = -1; int row = -1; };
+
+// action: 1 = sidebar category row.
+SetHit SettingsTabHitTest(int clientX, int clientY) {
+    SetHit hit;
+    // Popup-local: the settings window is the only consumer of these rects now.
+    if (!g_setPopupVisible.load(std::memory_order_relaxed)) return hit;
+    if (clientX < 0 || clientY < 0 || clientX >= g_setPopW || clientY >= g_setPopH) {
+        return hit;
+    }
+    const float px = static_cast<float>(clientX);
+    const float py = static_cast<float>(clientY);
+    if (g_setCloseRect.right > g_setCloseRect.left &&
+        px >= g_setCloseRect.left && px <= g_setCloseRect.right &&
+        py >= g_setCloseRect.top && py <= g_setCloseRect.bottom) {
+        hit.action = 3;
+        return hit;
+    }
+    for (int i = 0; i < g_setCategoryCount && i < SettingsUiLayout::kCategoryCount; ++i) {
+        const D2D1_RECT_F& r = g_setCatRows[i];
+        if (r.right > r.left && px >= r.left && px <= r.right &&
+            py >= r.top && py <= r.bottom) {
+            hit.action = 1;
+            hit.category = i;
+            return hit;
+        }
+    }
+    for (int i = 0; i < g_setRowCount && i < kSetMaxRows; ++i) {
+        const D2D1_RECT_F& r = g_setRowRects[i];
+        if (r.right > r.left && px >= r.left && px <= r.right &&
+            py >= r.top && py <= r.bottom) {
+            hit.action = 2;
+            hit.row = i;
+            return hit;
+        }
+    }
+    return hit;
+}
+
+bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
+    const SetHit hit = SettingsTabHitTest(clientX, clientY);
+    // An open text editor commits when the click lands anywhere else (the
+    // to-do inline-edit rule), including on another field row.
+    if (g_setEdit.active) {
+        const bool onEditingRow = hit.action == 2 && hit.row >= 0 &&
+                                  hit.row < g_setRowCount &&
+                                  g_setRowIds[hit.row] == g_setEdit.rowId;
+        if (!onEditingRow) {
+            CommitSettingsEdit(hwnd, true);
+        }
+    }
+    // An open dropdown is modal inside the page: the pick, and the click that
+    // dismisses it, stop here (chat-menu rule).
+    if (g_setMenu >= 0) {
+        const bool inside = g_setMenuPanel.right > g_setMenuPanel.left &&
+                            clientX >= g_setMenuPanel.left - 1 && clientX <= g_setMenuPanel.right + 1 &&
+                            clientY >= g_setMenuPanel.top - 1 && clientY <= g_setMenuPanel.bottom + 1;
+        if (inside) {
+            for (size_t i = 0; i < g_setMenuItemRects.size(); ++i) {
+                const D2D1_RECT_F& r = g_setMenuItemRects[i];
+                if (r.right > r.left && clientX >= r.left && clientX <= r.right &&
+                    clientY >= r.top && clientY <= r.bottom) {
+                    const int dd = g_setMenu;
+                    const int idx = g_setMenuItemValues[i];
+                    SetMenuClose();
+                    SetDdApply(dd, idx);
+                    g_layoutDirty = true;
+                    return true;
+                }
+            }
+        }
+        SetMenuClose();
+        g_layoutDirty = true;
+        return true;
+    }
+    if (hit.action == 3) {
+        g_setCloseClicked = true;   // the popup WndProc owns Hide()
+        return true;
+    }
+    // Header band (not the X): drag the window like a normal title bar. The
+    // HTCAPTION hand-off runs the system move loop, so the drag is native.
+    if (hit.action == 0 && clientY < SettingsUiLayout::kHeaderH) {
+        SetMenuClose();
+        if (hwnd) {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+        return true;
+    }
+    if (hit.action == 1 && hit.category >= 0 && hit.category != g_setCategory) {
+        g_setCategory = hit.category;
+        SetMenuClose();
+        if (g_setCategory == 5) {
+            // Warm the model catalog so the model dropdown opens with real
+            // choices (the chat does the same when its surface opens).
+            const Settings st = GetSettingsCopy();
+            if (ChatModelsNeedRefresh(st)) ChatFetchModelsAsync();
+        }
+        g_layoutDirty = true;
+        return true;
+    }
+    if (hit.action == 2 && hit.row >= 0 && hit.row < g_setRowCount) {
+        const SetRowDef& row = kSetRows[g_setRowIds[hit.row]];
+        if (row.kind == SET_TOGGLE) {
+            const bool on = GetSettingsCopy().*(row.b);
+            if (row.setKey && wcscmp(row.setKey, L"Set.Modules.MediaTabLyrics") == 0) {
+                // Pair write with the same override names the right-click menu
+                // uses: the loader blends MediaTabLyricsOverride with the YAML
+                // value through MediaTabLyricsOverrideBase.
+                Wh_SetIntValue(L"MediaTabLyricsOverride", on ? 0 : 1);
+                Wh_SetIntValue(L"MediaTabLyricsOverrideBase",
+                               Wh_GetIntSetting(L"Modules.MediaTabLyrics") != 0 ? 1 : 0);
+            } else {
+                Wh_SetIntValue(row.setKey, on ? 0 : 1);
+            }
+            LoadSettings();
+            g_layoutDirty = true;
+            return true;
+        }
+        if (row.kind == SET_FIELD) {
+            BeginSettingsEdit(hwnd, g_setRowIds[hit.row]);
+            return true;
+        }
+        if (row.kind == SET_CHOICE) {
+            SetMenuClose();
+            g_setMenu = row.dd;
+            g_setMenuAnchorCat = g_setCategory;
+            g_setMenuAnchorRow = hit.row;
+            g_setMenuScroll = 0;
+            g_layoutDirty = true;
+            return true;
+        }
+        if (row.kind == SET_SLIDER) {
+            const D2D1_RECT_F& tr = g_setSliderRects[hit.row];
+            if (tr.right > tr.left) {
+                g_setDragging = true;
+                g_setDragRow = hit.row;
+                g_setDragFrac = Clamp((static_cast<float>(clientX) - tr.left) /
+                                          (tr.right - tr.left), 0.0f, 1.0f);
+                if (hwnd) SetCapture(hwnd);
+                g_layoutDirty = true;
+                return true;
+            }
+            return true;
+        }
+        if (row.kind == SET_STEPPER) {
+            const bool on = GetSettingsCopy().*(row.i) != 0;
+            (void)on;
+            int v = GetSettingsCopy().*(row.i);
+            if (g_setStepMinusRects[hit.row].right > g_setStepMinusRects[hit.row].left &&
+                clientX >= g_setStepMinusRects[hit.row].left &&
+                clientX <= g_setStepMinusRects[hit.row].right &&
+                clientY >= g_setStepMinusRects[hit.row].top &&
+                clientY <= g_setStepMinusRects[hit.row].bottom) {
+                v = static_cast<int>(std::max(row.lo, v - row.stepF));
+            } else if (g_setStepPlusRects[hit.row].right > g_setStepPlusRects[hit.row].left &&
+                       clientX >= g_setStepPlusRects[hit.row].left &&
+                       clientX <= g_setStepPlusRects[hit.row].right &&
+                       clientY >= g_setStepPlusRects[hit.row].top &&
+                       clientY <= g_setStepPlusRects[hit.row].bottom) {
+                v = static_cast<int>(std::min(row.hi, v + row.stepF));
+            } else {
+                return true;   // the row belongs to the stepper; swallow
+            }
+            Wh_SetIntValue(row.setKey, static_cast<int>(v * row.scale));
+            LoadSettings();
+            g_layoutDirty = true;
+            return true;
+        }
+    }
+    return hit.action != 0;
+}
+
+
+// ── Settings popup window ──────────────────────────────────────────────────────
+// A borderless layered window hosting the settings UI (sidebar + rows). Opened
+// from the dock's gear button, positioned against the island, dismissed by an
+// outside click (focus loss), Esc or the header close. Presents with the same
+// DIB + DC-render-target + UpdateLayeredWindow technique as the island; the
+// island renderer hands the theme tokens over every frame so the popup always
+// matches the palette. Hosts its own WndProc, so all the settings hit rects
+// are popup-local with no cross-window coordinate mapping.
+class SettingsWindow {
+   public:
+    static D2D1_COLOR_F MixColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) {
+        D2D1_COLOR_F out;
+        out.r = a.r + (b.r - a.r) * t;
+        out.g = a.g + (b.g - a.g) * t;
+        out.b = a.b + (b.b - a.b) * t;
+        out.a = a.a + (b.a - a.a) * t;
+        return out;
+    }
+    static D2D1_COLOR_F WithAlpha(D2D1_COLOR_F c, float alpha) {
+        c.a = Clamp(alpha, 0.0f, 1.0f);
+        return c;
+    }
+    void EnsureFactories(ID2D1Factory* d2d, IDWriteFactory* dwrite) {
+        d2dFactory_ = d2d;
+        dwriteFactory_ = dwrite;
+    }
+
+    bool Initialize() {
+        if (!wndClass_) {
+            WNDCLASSEXW wc = {};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = WndProcThunk;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"DIWSettingsPopup";
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            if (!RegisterClassExW(&wc)) {
+                if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+            }
+            wndClass_ = true;
+        }
+        return true;
+    }
+
+    void Shutdown() {
+        Hide();
+        if (hwnd_) {
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+        target_.Reset();
+        ReleaseFonts();
+    }
+
+    bool Visible() const { return visible_; }
+
+    void Toggle() {
+        const ULONGLONG nowTick = GetTickCount64();
+        if (!visible_) {
+            // Swallow the second click of a double-click on the gear: at the
+            // system double-click interval it would open-then-instantly-close
+            // the popup, reading as "the popup never opens".
+            if (nowTick - hiddenAtMs_ < (ULONGLONG)GetDoubleClickTime()) return;
+            Show();
+        } else {
+            Hide();
+        }
+    }
+
+    void Show() {
+        if (!hwnd_) {
+            hwnd_ = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                L"DIWSettingsPopup", L"", WS_POPUP,
+                0, 0, g_setPopW, g_setPopH, nullptr, nullptr,
+                GetModuleHandleW(nullptr), nullptr);
+            if (!hwnd_) return;
+            SetWindowLongPtrW(hwnd_, GWLP_USERDATA,
+                              reinterpret_cast<LONG_PTR>(this));
+        }
+        PositionCentred();
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ForceForeground(hwnd_);
+        visible_ = true;
+        g_setPopupVisible.store(true, std::memory_order_relaxed);
+        needsPresent_ = true;
+        lastRenderAt_ = 0.0;
+        SetBothMouseLeaves();
+    }
+
+    void Hide() {
+        if (!visible_) return;
+        CommitSettingsEdit(hwnd_, false);
+        SetMenuClose();
+        g_setDragging = false;
+        g_setDragRow = -1;
+        g_setHoverCat = -1;
+        g_setHoverRow = -1;
+        if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+        visible_ = false;
+        g_setPopupVisible.store(false, std::memory_order_relaxed);
+        hiddenAtMs_ = GetTickCount64();
+    }
+
+    // Called by the island loop every frame while the popup is open. The island
+    // renderer's theme tokens ride along so the popup matches the palette.
+    void Render(const SharedState& state, const Settings& settings, double now) {
+        if (!visible_ || !hwnd_ || !d2dFactory_ || !dwriteFactory_) return;
+        material_ = materialIn_;
+        settingsOpacity_ = 1.0f;
+        EnsureFonts(settings);
+        if (!EnsureTarget()) return;
+        // Backing FIRST (DIB selected into the DC), then BindDC -- the proven
+        // harness order, so frame 1's pixels land in the DIB like every other.
+        if (!EnsureBacking(g_setPopW, g_setPopH)) return;
+        const double nowSec = NowSeconds();
+        RECT rc = {0, 0, g_setPopW, g_setPopH};
+        const HRESULT bindHr = target_->BindDC(memDc_, &rc);
+        if (FAILED(bindHr)) {
+            Wh_Log(L"Settings popup: BindDC failed hr=0x%08X", (unsigned)bindHr);
+            return;
+        }
+        target_->BeginDraw();
+        target_->Clear(D2D1::ColorF(0, 0.0f));
+        BeginFrameResources();
+        // The popup's own card: without this the surface stays alpha-0 under
+        // the rows, and a layered window shows nothing at all (the "popup
+        // doesn't open" report -- the rows were there, floating on nothing).
+        const float popW = static_cast<float>(g_setPopW);
+        const float popH = static_cast<float>(g_setPopH);
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(1.0f, 1.0f, popW - 1.0f, popH - 1.0f),
+                              14.0f, 14.0f),
+            AcquireBrush(WithAlpha(material_.base, settingsOpacity_)));
+        target_->DrawRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(1.5f, 1.5f, popW - 1.5f, popH - 1.5f),
+                              13.0f, 13.0f),
+            AcquireBrush(WithAlpha(material_.hairline,
+                                   material_.hairline.a * settingsOpacity_)),
+            1.0f);
+        DrawSettingsDashboard(state, D2D1::RectF(0.0f, 0.0f, popW, popH),
+                              settings, nowSec);
+        const HRESULT endHr = target_->EndDraw();
+        if (FAILED(endHr)) {
+            Wh_Log(L"Settings popup: EndDraw failed hr=0x%08X", (unsigned)endHr);
+            return;
+        }
+        Present();
+    }
+
+    void SetMaterial(const MaterialTokens& m) { materialIn_ = m; }
+    HWND Hwnd() const { return hwnd_; }
+
+   private:
+    // ── infra (mirrors the Renderer's layer-window technique) ───────────
+    static LRESULT CALLBACK WndProcThunk(HWND h, UINT m, WPARAM w, LPARAM l) {
+        SettingsWindow* self =
+            reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        return self ? self->WndProc(h, m, w, l) : DefWindowProcW(h, m, w, l);
+    }
+
+    void PositionCentred() {
+        // Opens centred on the anchor monitor's workarea, like a real
+        // settings app (user request).
+        const RECT wr = GetAnchorWorkRect();
+        const int px = wr.left + ((wr.right - wr.left) - g_setPopW) / 2;
+        const int py = wr.top + ((wr.bottom - wr.top) - g_setPopH) / 2;
+        SetWindowPos(hwnd_, nullptr, px, py, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    bool EnsureTarget() {
+        if (target_) return true;
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                              D2D1_ALPHA_MODE_PREMULTIPLIED),
+            0.0f, 0.0f, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE);
+        const HRESULT hr = d2dFactory_->CreateDCRenderTarget(&props, &target_);
+        if (FAILED(hr) || !target_) {
+            Wh_Log(L"Settings popup: CreateDCRenderTarget failed hr=0x%08X", (unsigned)hr);
+            return false;
+        }
+        return true;
+    }
+
+    bool EnsureBacking(int w, int h) {
+        if (dib_ && w <= bitmapCapW_ && h <= bitmapCapH_) {
+            bitmapWidth_ = w;
+            bitmapHeight_ = h;
+            return true;
+        }
+        if (oldBitmap_) {
+            SelectObject(memDc_, oldBitmap_);
+            oldBitmap_ = nullptr;
+        }
+        if (dib_) {
+            DeleteObject(dib_);
+            dib_ = nullptr;
+        }
+        if (!memDc_) {
+            HDC screen = GetDC(nullptr);
+            memDc_ = CreateCompatibleDC(screen);
+            ReleaseDC(nullptr, screen);
+            if (!memDc_) return false;
+        }
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        dib_ = CreateDIBSection(memDc_, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!dib_) return false;
+        oldBitmap_ = static_cast<HBITMAP>(SelectObject(memDc_, dib_));
+        bitmapCapW_ = w;
+        bitmapCapH_ = h;
+        bitmapWidth_ = w;
+        bitmapHeight_ = h;
+        return true;
+    }
+
+    void Present() {
+        // Present at the window's CURRENT screen position. ULW's pptDst MOVES
+        // the window when it differs, which kept snapping the popup back to
+        // its stored origin after the user dragged it. Reading the live rect
+        // makes every present a pure pixel update, never a reposition.
+        RECT wrNow = {};
+        GetWindowRect(hwnd_, &wrNow);
+        POINT src = {0, 0};
+        SIZE size = {bitmapWidth_, bitmapHeight_};
+        POINT dst = {wrNow.left, wrNow.top};
+        BLENDFUNCTION blend = {};
+        blend.BlendOp = AC_SRC_OVER;
+        blend.SourceConstantAlpha = 255;
+        blend.AlphaFormat = AC_SRC_ALPHA;
+        UPDATELAYEREDWINDOWINFO info = {};
+        info.cbSize = sizeof(info);
+        info.pptDst = &dst;
+        info.psize = &size;
+        info.hdcSrc = memDc_;
+        info.pptSrc = &src;
+        info.pblend = &blend;
+        info.dwFlags = ULW_ALPHA;
+        if (!UpdateLayeredWindowIndirect(hwnd_, &info)) {
+            static int ulwFails = 0;
+            if (ulwFails++ < 5) {
+                Wh_Log(L"Settings popup: ULW failed err=%lu", GetLastError());
+            }
+        }
+    }
+
+    void BeginFrameResources() {
+        brushPoolUsed_ = 0;
+    }
+
+    ID2D1SolidColorBrush* AcquireBrush(const D2D1_COLOR_F& color) {
+        if (brushPoolUsed_ >= brushPool_.size()) {
+            ComPtr<ID2D1SolidColorBrush> b;
+            if (FAILED(target_->CreateSolidColorBrush(color, &b)) || !b) {
+                return nullptr;
+            }
+            brushPool_.push_back(std::move(b));
+        }
+        ID2D1SolidColorBrush* brush = brushPool_[brushPoolUsed_++].Get();
+        brush->SetColor(color);
+        brush->SetOpacity(1.0f);
+        return brush;
+    }
+
+    void DrawCard(D2D1_RECT_F rect, float radius, bool active = false) {
+        const D2D1_COLOR_F c = active ? material_.raisedStrong : material_.raised;
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(rect, radius, radius),
+            AcquireBrush(WithAlpha(c, c.a * settingsOpacity_)));
+    }
+
+    float MeasureAdvance(const std::wstring& text, IDWriteTextFormat* fmt) {
+        if (!fmt || !dwriteFactory_ || text.empty()) return 0.0f;
+        ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(dwriteFactory_->CreateTextLayout(
+                text.c_str(), static_cast<UINT32>(text.size()), fmt, 2048.0f,
+                40.0f, &layout)) || !layout) {
+            return 0.0f;
+        }
+        DWRITE_TEXT_METRICS tm = {};
+        if (FAILED(layout->GetMetrics(&tm))) return 0.0f;
+        return std::max(tm.width, tm.widthIncludingTrailingWhitespace);
+    }
+
+    void EnsureFonts(const Settings& settings) {
+        const float ts = Clamp(settings.textScale, 0.7f, 1.6f);
+        const std::wstring family = settings.fontFamily;
+        if (fontsBuilt_ && fontsFamily_ == family && fontsScale_ == ts) return;
+        idleTextFormat_.Reset();
+        boldTextFormat_.Reset();
+        smallTextFormat_.Reset();
+        auto create = [&](const wchar_t* family, DWRITE_FONT_WEIGHT weight,
+                          float size, ComPtr<IDWriteTextFormat>& out) {
+            dwriteFactory_->CreateTextFormat(family, nullptr, weight,
+                                             DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, size,
+                                             L"", &out);
+            if (out) {
+                out->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                out->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+        };
+        const wchar_t* fam = family.empty() ? L"Segoe UI" : family.c_str();
+        create(fam, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0f * ts, idleTextFormat_);
+        create(fam, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0f * ts, boldTextFormat_);
+        create(fam, DWRITE_FONT_WEIGHT_NORMAL, 12.0f * ts, smallTextFormat_);
+        fontsFamily_ = family;
+        fontsScale_ = ts;
+        fontsBuilt_ = true;
+    }
+
+    void ReleaseFonts() {
+        idleTextFormat_.Reset();
+        boldTextFormat_.Reset();
+        smallTextFormat_.Reset();
+        fontsBuilt_ = false;
+    }
+
+    void SetBothMouseLeaves() {
+        TRACKMOUSEEVENT tme = {};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd_;
+        TrackMouseEvent(&tme);
+    }
+
+    // ── the moved settings draw code (popup-local coordinates) ──────────
+
+    // Settings sidebar glyphs, staged icons/ set (see ICON-LIST.txt), same
+    // 960-box normalization and WINDING fill as the dock icons.
+    void BuildSettingsIconGeometries() {
+        static const char* const kSetSvg[SettingsUiLayout::kCategoryCount] = {
+            // appearance
+            "M621.47 -156.93Q597.1 -156.93 577.04 -168.97Q556.98 -181 545.09 -201.07Q533.2 -221.13 533.2 -245.5Q533.2 -269.57 545.09 -289.78Q556.98 -309.99 577.04 -321.88Q597.1 -333.77 621.47 -333.77Q645.85 -333.77 665.91 -321.88Q685.97 -309.99 698.01 -289.78Q710.04 -269.57 710.04 -245.5Q710.04 -221.13 698.01 -201.07Q685.97 -181 665.91 -168.97Q645.85 -156.93 621.47 -156.93ZM621.47 -199.13Q641.09 -199.13 654.46 -212.66Q667.84 -226.18 667.84 -245.5Q667.84 -265.11 654.46 -278.49Q641.09 -291.86 621.47 -291.86Q602.15 -291.86 588.78 -278.49Q575.41 -265.11 575.41 -245.5Q575.41 -226.18 588.78 -212.66Q602.15 -199.13 621.47 -199.13ZM560.25 -271.95L560.25 -219.34L124.24 -219.34Q112.94 -219.34 105.36 -226.92Q97.78 -234.5 97.78 -245.5Q97.78 -256.5 105.36 -264.22Q112.94 -271.95 124.24 -271.95ZM836.95 -271.95Q847.06 -271.95 854.64 -264.22Q862.22 -256.5 862.22 -245.5Q862.22 -234.5 854.64 -226.92Q847.06 -219.34 836.95 -219.34L687.16 -219.34L687.16 -271.95ZM345.96 -391.43Q321.88 -391.43 301.67 -403.32Q281.46 -415.21 269.57 -435.27Q257.68 -455.33 257.68 -479.7Q257.68 -504.07 269.57 -524.14Q281.46 -544.2 301.67 -556.24Q321.88 -568.27 345.96 -568.27Q370.33 -568.27 390.39 -556.24Q410.45 -544.2 422.49 -524.14Q434.53 -504.07 434.53 -479.7Q434.53 -455.33 422.49 -435.27Q410.45 -415.21 390.39 -403.32Q370.33 -391.43 345.96 -391.43ZM345.96 -433.34Q365.57 -433.34 378.95 -446.86Q392.32 -460.38 392.32 -480Q392.32 -499.62 378.95 -512.99Q365.57 -526.37 345.96 -526.37Q326.64 -526.37 313.26 -512.99Q299.89 -499.62 299.89 -480Q299.89 -460.38 313.26 -446.86Q326.64 -433.34 345.96 -433.34ZM123.05 -506.15L281.16 -506.15L281.16 -453.55L123.05 -453.55Q112.64 -453.55 105.21 -461.28Q97.78 -469 97.78 -480Q97.78 -491 105.21 -498.58Q112.64 -506.15 123.05 -506.15ZM835.76 -506.15Q846.76 -506.15 854.49 -498.58Q862.22 -491 862.22 -480Q862.22 -469 854.49 -461.28Q846.76 -453.55 835.76 -453.55L407.48 -453.55L407.48 -506.15ZM621.47 -626.23Q597.1 -626.23 577.04 -638.27Q556.98 -650.3 545.09 -670.37Q533.2 -690.43 533.2 -714.8Q533.2 -738.87 545.09 -759.08Q556.98 -779.29 577.04 -791.18Q597.1 -803.07 621.47 -803.07Q645.85 -803.07 665.91 -791.18Q685.97 -779.29 698.01 -759.08Q710.04 -738.87 710.04 -714.8Q710.04 -690.43 698.01 -670.37Q685.97 -650.3 665.91 -638.27Q645.85 -626.23 621.47 -626.23ZM621.47 -668.43Q641.09 -668.43 654.46 -681.96Q667.84 -695.48 667.84 -714.8Q667.84 -734.41 654.46 -747.79Q641.09 -761.16 621.47 -761.16Q602.15 -761.16 588.78 -747.79Q575.41 -734.41 575.41 -714.8Q575.41 -695.48 588.78 -681.96Q602.15 -668.43 621.47 -668.43ZM561.14 -740.66L561.14 -688.05L124.24 -688.05Q112.94 -688.05 105.36 -695.63Q97.78 -703.21 97.78 -714.2Q97.78 -725.2 105.36 -732.93Q112.94 -740.66 124.24 -740.66ZM836.95 -740.66Q847.06 -740.66 854.64 -732.93Q862.22 -725.2 862.22 -714.2Q862.22 -703.21 854.64 -695.63Q847.06 -688.05 836.95 -688.05L683.89 -688.05L683.89 -740.66Z",
+            // theme
+            "M510.65 -142.96Q413.15 -142.96 332.82 -166.74Q252.49 -190.52 194.62 -234.38Q136.75 -278.25 105.3 -339.03Q73.86 -399.8 73.86 -474.05Q73.86 -551.21 107.02 -614.24Q140.18 -677.26 201.35 -722.71Q262.53 -768.16 347.48 -792.6Q432.44 -817.04 536.02 -817.04Q614.5 -817.04 678.98 -801.06Q743.45 -785.07 789.83 -755.21Q836.2 -725.35 861.17 -684Q886.14 -642.64 886.14 -591.64Q886.14 -561.52 875.44 -538.93Q864.74 -516.33 847.04 -499.69Q829.33 -483.04 808.19 -470.36Q787.05 -457.67 765.91 -447.5Q744.77 -437.32 727.2 -428.08Q709.63 -418.83 698.79 -408.65Q687.96 -398.48 687.96 -385.8Q687.96 -373.11 693.77 -363.2Q699.59 -353.29 708.18 -343.91Q716.76 -334.53 725.35 -323.7Q733.94 -312.87 739.88 -298.6Q745.83 -284.33 745.83 -264.51Q745.83 -228.31 716.37 -200.96Q686.9 -173.61 633.92 -158.28Q580.94 -142.96 510.65 -142.96ZM502.46 -269.79Q527.56 -269.79 548.04 -282.08Q568.52 -294.37 580.68 -314.85Q592.83 -335.33 592.83 -360.17Q592.83 -385 580.68 -405.48Q568.52 -425.96 548.04 -438.12Q527.56 -450.27 502.46 -450.27Q477.89 -450.27 457.41 -438.12Q436.93 -425.96 424.77 -405.48Q412.62 -385 412.62 -360.17Q412.62 -335.33 424.77 -314.85Q436.93 -294.37 457.41 -282.08Q477.89 -269.79 502.46 -269.79ZM232.93 -435.21Q247.99 -435.21 260.15 -442.61Q272.3 -450.01 279.7 -462.56Q287.1 -475.11 287.1 -489.91Q287.1 -512.63 271.38 -528.22Q255.66 -543.82 232.93 -543.82Q218.66 -543.82 206.24 -536.42Q193.82 -529.02 186.29 -516.73Q178.76 -504.44 178.76 -489.91Q178.76 -475.11 186.16 -462.56Q193.56 -450.01 205.85 -442.61Q218.13 -435.21 232.93 -435.21ZM361.62 -553.06Q381.17 -553.06 397.16 -562.44Q413.15 -571.82 422.66 -587.81Q432.17 -603.8 432.17 -623.88Q432.17 -643.17 422.66 -659.03Q413.15 -674.88 397.03 -684.26Q380.91 -693.64 361.62 -693.64Q341.8 -693.64 325.55 -684.39Q309.3 -675.14 299.79 -659.16Q290.27 -643.17 290.27 -623.88Q290.27 -603.8 299.79 -587.81Q309.3 -571.82 325.55 -562.44Q341.8 -553.06 361.62 -553.06ZM543.42 -606.97Q559.01 -606.97 571.56 -614.37Q584.11 -621.77 591.51 -634.45Q598.91 -647.13 598.91 -662.46Q598.91 -685.71 582.79 -701.97Q566.67 -718.22 543.42 -718.22Q528.09 -718.22 515.41 -710.69Q502.73 -703.15 495.06 -690.47Q487.4 -677.79 487.4 -662.46Q487.4 -647.13 495.06 -634.58Q502.73 -622.03 515.41 -614.5Q528.09 -606.97 543.42 -606.97ZM701.17 -577.64Q719.41 -577.64 732.22 -590.59Q745.04 -603.53 745.04 -622.3Q745.04 -634.45 739.09 -644.49Q733.15 -654.53 723.24 -660.61Q713.33 -666.69 701.17 -666.69Q682.41 -666.69 669.2 -653.61Q655.99 -640.53 655.99 -622.3Q655.99 -603.53 669.2 -590.59Q682.41 -577.64 701.17 -577.64Z",
+            // modules
+            "M201.57 -512.39Q168 -512.39 150.92 -529.18Q133.84 -545.96 133.84 -581.01L133.84 -757.4Q133.84 -792.44 150.92 -809.23Q168 -826.01 201.57 -826.01L380.02 -826.01Q413.6 -826.01 430.67 -809.23Q447.75 -792.44 447.75 -757.4L447.75 -581.01Q447.75 -545.96 430.67 -529.18Q413.6 -512.39 380.02 -512.39ZM579.98 -512.39Q546.11 -512.39 529.18 -529.18Q512.25 -545.96 512.25 -581.01L512.25 -757.4Q512.25 -792.44 529.18 -809.23Q546.11 -826.01 579.98 -826.01L758.43 -826.01Q792 -826.01 809.08 -809.23Q826.16 -792.44 826.16 -757.4L826.16 -581.01Q826.16 -545.96 809.08 -529.18Q792 -512.39 758.43 -512.39ZM201.57 -133.99Q168 -133.99 150.92 -150.77Q133.84 -167.56 133.84 -202.6L133.84 -378.99Q133.84 -414.04 150.92 -430.97Q168 -447.9 201.57 -447.9L380.02 -447.9Q413.6 -447.9 430.67 -430.97Q447.75 -414.04 447.75 -378.99L447.75 -202.6Q447.75 -167.56 430.67 -150.77Q413.6 -133.99 380.02 -133.99ZM579.98 -133.99Q546.11 -133.99 529.18 -150.77Q512.25 -167.56 512.25 -202.6L512.25 -378.99Q512.25 -414.04 529.18 -430.97Q546.11 -447.9 579.98 -447.9L758.43 -447.9Q792 -447.9 809.08 -430.97Q826.16 -414.04 826.16 -378.99L826.16 -202.6Q826.16 -167.56 809.08 -150.77Q792 -133.99 758.43 -133.99Z",
+            // media
+            "M813.57 -660.21Q813.57 -652.25 808.95 -646.85Q804.32 -641.46 796.62 -639.66L649.93 -607.55Q637.35 -604.72 633.24 -599.71Q629.12 -594.7 629.12 -580.83L629.12 -280.78Q629.12 -245.33 617.56 -220.54Q606 -195.75 587.64 -180.47Q569.27 -165.18 548.72 -158.12Q528.17 -151.05 510.18 -151.05Q483.21 -151.05 462.53 -161.71Q441.85 -172.37 430.16 -191.26Q418.47 -210.14 418.47 -234.8Q418.47 -271.79 441.85 -295.94Q465.23 -320.09 514.04 -330.1L566.7 -341.15Q578 -343.46 583.91 -351.81Q589.82 -360.16 589.05 -373.01L588.28 -738.3Q588.28 -763.99 618.34 -770.41L784.03 -806.64Q796.1 -808.95 804.84 -802.01Q813.57 -795.08 813.57 -782.75ZM165.95 -646.85Q157.99 -646.85 152.21 -652.63Q146.43 -658.41 146.43 -666.37Q146.43 -674.34 152.21 -679.99Q157.99 -685.64 165.95 -685.64L466.51 -685.64Q474.73 -685.64 480.39 -679.99Q486.04 -674.34 486.04 -666.37Q486.04 -658.41 480.39 -652.63Q474.73 -646.85 466.51 -646.85ZM165.95 -530.74Q157.73 -530.74 152.08 -536.39Q146.43 -542.04 146.43 -550.26Q146.43 -558.22 152.21 -563.75Q157.99 -569.27 165.95 -569.27L466.51 -569.27Q474.73 -569.27 480.39 -563.75Q486.04 -558.22 486.04 -550.26Q486.04 -542.04 480.39 -536.39Q474.73 -530.74 466.51 -530.74ZM165.95 -414.36Q157.73 -414.36 152.08 -420.02Q146.43 -425.67 146.43 -433.89Q146.43 -441.85 152.21 -447.5Q157.99 -453.15 165.95 -453.15L466.51 -453.15Q474.73 -453.15 480.39 -447.5Q486.04 -441.85 486.04 -433.89Q486.04 -425.67 480.39 -420.02Q474.73 -414.36 466.51 -414.36Z",
+            // clock
+            "M303.43 -446.47Q295.01 -446.47 289.4 -452.21Q283.79 -457.94 283.79 -466.36Q283.79 -474.52 289.4 -480.25Q295.01 -485.99 303.43 -485.99L459.98 -485.99L459.98 -693.8Q459.98 -701.96 465.72 -707.7Q471.46 -713.43 479.62 -713.43Q488.03 -713.43 493.77 -707.7Q499.51 -701.96 499.51 -693.8L499.51 -466.36Q499.51 -457.94 493.77 -452.21Q488.03 -446.47 479.62 -446.47ZM479.87 -147.89Q425.05 -147.89 375.2 -164.59Q325.35 -181.29 283.92 -211.89Q242.49 -242.49 211.89 -283.92Q181.29 -325.35 164.59 -375.2Q147.89 -425.05 147.89 -479.87Q147.89 -534.95 164.59 -584.67Q181.29 -634.39 211.89 -675.95Q242.49 -717.51 283.92 -747.98Q325.35 -778.45 375.2 -795.28Q425.05 -812.11 479.87 -812.11Q534.95 -812.11 584.67 -795.28Q634.39 -778.45 675.95 -747.98Q717.51 -717.51 747.98 -675.95Q778.45 -634.39 795.28 -584.67Q812.11 -534.95 812.11 -479.87Q812.11 -425.05 795.28 -375.2Q778.45 -325.35 747.98 -283.92Q717.51 -242.49 675.95 -211.89Q634.39 -181.29 584.67 -164.59Q534.95 -147.89 479.87 -147.89ZM479.87 -195.31Q527.04 -195.31 569.75 -209.72Q612.46 -224.13 648.03 -250.26Q683.6 -276.4 709.74 -311.97Q735.87 -347.54 750.15 -390.12Q764.43 -432.7 764.43 -479.87Q764.43 -527.04 750.15 -569.75Q735.87 -612.46 709.74 -648.03Q683.6 -683.6 648.03 -709.74Q612.46 -735.87 569.75 -750.15Q527.04 -764.43 479.87 -764.43Q432.7 -764.43 390.12 -750.15Q347.54 -735.87 311.97 -709.74Q276.4 -683.6 250.26 -648.03Q224.13 -612.46 209.72 -569.75Q195.31 -527.04 195.31 -479.87Q195.31 -432.7 209.72 -390.12Q224.13 -347.54 250.26 -311.97Q276.4 -276.4 311.97 -250.26Q347.54 -224.13 390.12 -209.72Q432.7 -195.31 479.87 -195.31Z",
+            // ai
+            "M519.95 -143.78Q514.69 -143.78 511.14 -147.1Q507.59 -150.42 506.67 -155.92Q501.41 -197.36 495.23 -227.46Q489.04 -257.57 480 -278.52Q470.96 -299.47 457.1 -313.21Q443.25 -326.94 422.42 -335.65Q401.58 -344.35 371.82 -350.3Q342.06 -356.25 301.3 -361.52Q295.81 -361.97 292.26 -365.64Q288.71 -369.3 288.71 -374.57Q288.71 -380.06 292.26 -383.61Q295.81 -387.16 301.3 -387.85Q342.28 -392.2 372.16 -397.58Q402.04 -402.96 422.99 -411.77Q443.94 -420.59 457.91 -434.67Q471.87 -448.75 480.8 -469.93Q489.73 -491.1 495.68 -521.44Q501.64 -551.78 506.67 -593.45Q507.59 -598.71 511.14 -602.15Q514.69 -605.58 519.95 -605.58Q525.45 -605.58 529 -602.15Q532.54 -598.71 533.23 -593.45Q538.27 -551.78 544.22 -521.44Q550.17 -491.1 559.1 -469.93Q568.03 -448.75 582.11 -434.67Q596.19 -420.59 617.14 -411.77Q638.09 -402.96 667.86 -397.58Q697.62 -392.2 738.6 -387.85Q744.33 -387.16 747.76 -383.61Q751.19 -380.06 751.19 -374.57Q751.19 -369.3 747.76 -365.64Q744.33 -361.97 738.6 -361.52Q697.62 -357.17 667.86 -351.67Q638.09 -346.18 617.14 -337.48Q596.19 -328.78 582.11 -314.7Q568.03 -300.62 559.1 -279.44Q550.17 -258.26 544.22 -227.92Q538.27 -197.59 533.23 -155.92Q532.54 -150.42 529 -147.1Q525.45 -143.78 519.95 -143.78ZM319.62 -472.1Q316.18 -472.1 313.78 -474.39Q311.38 -476.68 310.92 -480.34Q307.94 -504.15 304.97 -519.27Q301.99 -534.38 296.84 -543.53Q291.69 -552.69 282.3 -557.84Q272.91 -563 257.34 -566.54Q241.77 -570.09 217.51 -573.99Q208.81 -575.36 208.81 -582.69Q208.81 -586.35 211.09 -588.52Q213.38 -590.7 216.59 -591.39Q240.86 -595.96 256.66 -599.63Q272.45 -603.29 281.96 -608.33Q291.46 -613.37 296.61 -622.29Q301.76 -631.22 304.85 -646.33Q307.94 -661.45 310.92 -685.03Q311.38 -688.92 313.78 -691.09Q316.18 -693.27 319.62 -693.27Q323.05 -693.27 325.46 -691.09Q327.86 -688.92 328.32 -685.26Q331.52 -661.22 334.61 -645.76Q337.71 -630.31 342.86 -621.15Q348.01 -611.99 357.4 -606.84Q366.78 -601.69 382.47 -598.37Q398.15 -595.05 422.65 -591.39Q425.85 -590.93 428.14 -588.64Q430.43 -586.35 430.43 -582.69Q430.43 -579.02 428.14 -576.85Q425.85 -574.67 422.65 -573.99Q398.15 -569.41 382.47 -565.74Q366.78 -562.08 357.4 -556.93Q348.01 -551.78 342.86 -542.73Q337.71 -533.69 334.61 -518.69Q331.52 -503.7 328.32 -479.89Q327.86 -476.45 325.46 -474.28Q323.05 -472.1 319.62 -472.1ZM463.63 -673.81Q458.59 -673.81 457.45 -679.53Q454.47 -697.16 451.95 -707.58Q449.43 -718 444.28 -723.61Q439.13 -729.22 428.37 -732.42Q417.61 -735.63 397.92 -739.06Q392.43 -739.98 392.43 -745.01Q392.43 -750.28 397.92 -751.19Q417.61 -754.4 428.37 -757.61Q439.13 -760.81 444.28 -766.53Q449.43 -772.26 451.95 -782.68Q454.47 -793.09 457.45 -810.72Q458.59 -816.22 463.63 -816.22Q468.67 -816.22 469.81 -810.72Q472.79 -793.09 475.31 -782.68Q477.82 -772.26 482.98 -766.53Q488.13 -760.81 498.89 -757.61Q509.65 -754.4 529.34 -751.19Q534.83 -750.28 534.83 -745.01Q534.83 -739.98 529.34 -739.06Q509.65 -735.63 498.89 -732.42Q488.13 -729.22 482.98 -723.61Q477.82 -718 475.31 -707.58Q472.79 -697.16 469.81 -679.53Q468.67 -673.81 463.63 -673.81Z",
+            // hotkeys
+            "M177.7 -230.53Q129.68 -230.53 105.55 -254.54Q81.42 -278.55 81.42 -326.06L81.42 -633.94Q81.42 -681.45 105.55 -705.46Q129.68 -729.47 177.7 -729.47L782.3 -729.47Q830.07 -729.47 854.32 -705.34Q878.58 -681.21 878.58 -633.94L878.58 -326.06Q878.58 -278.79 854.32 -254.66Q830.07 -230.53 782.3 -230.53ZM178.69 -274.34L781.31 -274.34Q806.81 -274.34 820.79 -287.95Q834.77 -301.56 834.77 -328.29L834.77 -631.71Q834.77 -658.44 820.79 -671.93Q806.81 -685.41 781.31 -685.41L178.69 -685.41Q152.7 -685.41 138.96 -671.93Q125.23 -658.44 125.23 -631.71L125.23 -328.29Q125.23 -301.56 138.96 -287.95Q152.7 -274.34 178.69 -274.34ZM208.14 -555.48Q194.28 -555.48 194.28 -569.34L194.28 -597.31Q194.28 -611.42 208.14 -611.42L236.1 -611.42Q249.96 -611.42 249.96 -597.31L249.96 -569.34Q249.96 -555.48 236.1 -555.48ZM310.84 -555.48Q296.98 -555.48 296.98 -569.34L296.98 -597.31Q296.98 -611.42 310.84 -611.42L338.81 -611.42Q352.92 -611.42 352.92 -597.31L352.92 -569.34Q352.92 -555.48 338.81 -555.48ZM413.55 -555.48Q399.69 -555.48 399.69 -569.34L399.69 -597.31Q399.69 -611.42 413.55 -611.42L441.52 -611.42Q455.62 -611.42 455.62 -597.31L455.62 -569.34Q455.62 -555.48 441.52 -555.48ZM516.26 -555.48Q502.4 -555.48 502.4 -569.34L502.4 -597.31Q502.4 -611.42 516.26 -611.42L544.22 -611.42Q558.33 -611.42 558.33 -597.31L558.33 -569.34Q558.33 -555.48 544.22 -555.48ZM618.96 -555.48Q605.1 -555.48 605.1 -569.34L605.1 -597.31Q605.1 -611.42 618.96 -611.42L646.93 -611.42Q661.04 -611.42 661.04 -597.31L661.04 -569.34Q661.04 -555.48 646.93 -555.48ZM721.67 -555.48Q707.81 -555.48 707.81 -569.34L707.81 -597.31Q707.81 -611.42 721.67 -611.42L749.64 -611.42Q763.74 -611.42 763.74 -597.31L763.74 -569.34Q763.74 -555.48 749.64 -555.48ZM208.14 -452.78Q194.28 -452.78 194.28 -466.64L194.28 -494.6Q194.28 -508.46 208.14 -508.46L236.1 -508.46Q249.96 -508.46 249.96 -494.6L249.96 -466.64Q249.96 -452.78 236.1 -452.78ZM310.84 -452.78Q296.98 -452.78 296.98 -466.64L296.98 -494.6Q296.98 -508.46 310.84 -508.46L338.81 -508.46Q352.92 -508.46 352.92 -494.6L352.92 -466.64Q352.92 -452.78 338.81 -452.78ZM413.55 -452.78Q399.69 -452.78 399.69 -466.64L399.69 -494.6Q399.69 -508.46 413.55 -508.46L441.52 -508.46Q455.62 -508.46 455.62 -494.6L455.62 -466.64Q455.62 -452.78 441.52 -452.78ZM516.26 -452.78Q502.4 -452.78 502.4 -466.64L502.4 -494.6Q502.4 -508.46 516.26 -508.46L544.22 -508.46Q558.33 -508.46 558.33 -494.6L558.33 -466.64Q558.33 -452.78 544.22 -452.78ZM618.96 -452.78Q605.1 -452.78 605.1 -466.64L605.1 -494.6Q605.1 -508.46 618.96 -508.46L646.93 -508.46Q661.04 -508.46 661.04 -494.6L661.04 -466.64Q661.04 -452.78 646.93 -452.78ZM721.67 -452.78Q707.81 -452.78 707.81 -466.64L707.81 -494.6Q707.81 -508.46 721.67 -508.46L749.64 -508.46Q763.74 -508.46 763.74 -494.6L763.74 -466.64Q763.74 -452.78 749.64 -452.78ZM208.14 -349.82Q194.28 -349.82 194.28 -363.93L194.28 -391.89Q194.28 -405.75 208.14 -405.75L236.1 -405.75Q249.96 -405.75 249.96 -391.89L249.96 -363.93Q249.96 -349.82 236.1 -349.82ZM313.32 -349.82Q296.98 -349.82 296.98 -366.4L296.98 -389.42Q296.98 -405.75 313.32 -405.75L644.45 -405.75Q661.04 -405.75 661.04 -389.42L661.04 -366.4Q661.04 -349.82 644.45 -349.82ZM721.67 -349.82Q707.81 -349.82 707.81 -363.93L707.81 -391.89Q707.81 -405.75 721.67 -405.75L749.64 -405.75Q763.74 -405.75 763.74 -391.89L763.74 -363.93Q763.74 -349.82 749.64 -349.82Z",
+            // behavior
+            "M326.83 -837.82Q359.36 -837.82 387.92 -825.53Q416.48 -813.23 438.12 -791.59Q459.77 -769.95 472.06 -741.39Q484.35 -712.83 484.35 -680.04Q484.35 -677.23 484.35 -675.18Q484.35 -673.13 484.1 -671.59Q483.59 -663.91 477.82 -659.42Q472.06 -654.94 464.89 -654.94Q458.23 -654.94 452.59 -659.42Q446.96 -663.91 446.7 -673.38Q446.7 -675.69 446.7 -677.1Q446.7 -678.51 446.7 -680.04Q446.7 -713.34 430.57 -740.62Q414.43 -767.9 387.15 -784.03Q359.87 -800.17 326.83 -800.17Q293.28 -800.17 266 -784.03Q238.72 -767.9 222.45 -740.62Q206.19 -713.34 206.19 -680.04Q206.19 -658.01 213.49 -638.29Q220.79 -618.57 234.11 -602.95Q240 -595.77 238.98 -588.73Q237.95 -581.69 232.44 -576.95Q226.94 -572.21 220.02 -572.21Q215.67 -572.21 211.44 -574.13Q207.21 -576.05 203.63 -580.41Q186.98 -601.15 177.76 -626.64Q168.54 -652.12 168.54 -680.04Q168.54 -712.83 180.83 -741.39Q193.13 -769.95 214.9 -791.59Q236.67 -813.23 265.36 -825.53Q294.04 -837.82 326.83 -837.82ZM640.6 -139.85Q591.93 -122.18 543.14 -125.25Q494.34 -128.32 447.6 -154.83Q400.85 -181.34 358.85 -234.36L252.81 -367.81Q250.25 -371.4 247.68 -375.37Q245.12 -379.34 243.33 -384.46Q238.46 -397.78 244.1 -410.59Q249.73 -423.39 265.87 -429.28Q275.86 -432.87 285.59 -430.44Q295.33 -428 304.8 -417.76L389.07 -328.11Q393.94 -322.99 398.04 -321.58Q402.13 -320.17 405.72 -321.71Q409.82 -322.99 412 -327.34Q414.17 -331.7 411.87 -337.84L289.95 -672.61Q283.8 -690.03 289.82 -703.74Q295.84 -717.44 311.21 -723.07Q325.81 -728.45 339.25 -721.79Q352.7 -715.13 359.1 -697.72L443.63 -465.66Q446.7 -457.2 451.95 -454.39Q457.2 -451.57 462.84 -453.62Q467.96 -455.41 470.14 -461.05Q472.32 -466.68 469.24 -474.88L443.12 -546.6Q440.3 -554.28 443.5 -560.04Q446.7 -565.81 455.67 -569.14Q475.9 -576.31 494.47 -568.37Q513.04 -560.43 522.77 -533.28L535.33 -499.21Q538.4 -490.76 543.78 -487.81Q549.16 -484.87 554.54 -486.92Q559.66 -488.96 561.84 -494.47Q564.01 -499.98 560.94 -508.43L547.36 -545.57Q541.73 -561.45 559.91 -567.85Q580.66 -575.54 599.74 -566.06Q618.83 -556.58 627.53 -532.51L634.45 -514.07Q637.27 -505.61 642.65 -502.8Q648.03 -499.98 653.4 -501.77Q658.53 -503.82 660.7 -509.33Q662.88 -514.83 659.81 -523.29L649.82 -550.95Q646.23 -560.68 656.48 -564.53Q671.33 -569.9 687.98 -564.01Q704.63 -558.12 719.49 -541.47Q734.34 -524.82 744.33 -497.67L765.08 -440.81Q791.46 -368.32 785.83 -309.16Q780.19 -249.99 743.56 -207.09Q706.94 -164.18 640.6 -139.85Z",
+            // animations
+            "M409.4 -168.66Q403.05 -160.49 395.55 -158.68Q388.06 -156.86 382.05 -160.04Q376.03 -163.22 373.65 -170.25Q371.27 -177.29 374.9 -187.28L463.2 -417.91L296.81 -417.91Q288.64 -417.91 283.76 -422.79Q278.87 -427.68 278.87 -434.71Q278.87 -442.66 285.91 -451.28L550.6 -791.11Q556.95 -799.28 564.45 -801.21Q571.94 -803.14 577.95 -799.96Q583.97 -796.78 586.35 -789.63Q588.73 -782.48 585.1 -772.49L496.8 -541.86L663.42 -541.86Q671.36 -541.86 676.24 -537.09Q681.13 -532.32 681.13 -525.29Q681.13 -517.12 674.09 -508.49ZM424.84 -236.99L417.8 -240.85L618.25 -504.4L439.14 -504.4L534.93 -722.78L541.97 -718.92L341.53 -455.37L520.63 -455.37Z",
+            // language
+            "M493.39 -229.99Q482.93 -229.99 472.86 -235.73Q462.79 -241.47 456.03 -250.14Q449.27 -258.8 449.27 -267.73Q449.27 -282.77 455.78 -296.29Q462.28 -309.8 461.77 -326.12Q461.77 -332.49 456.03 -338.36Q450.29 -344.22 435.89 -354.68Q421.48 -365.13 395.47 -384.51Q370.49 -403.12 370.49 -427.6Q370.49 -436.78 374.06 -443.92Q377.63 -451.06 381.32 -457.31Q385.02 -463.55 385.02 -470.18Q385.02 -476.3 378.77 -482.17Q372.53 -488.03 361.31 -497.72L312.35 -540.56Q276.14 -572.18 258.42 -602.65Q240.7 -633.12 245.55 -660.91Q252.43 -684.37 274.1 -706.68Q295.78 -728.99 328.03 -746.96Q360.29 -764.94 399.17 -775.52Q438.06 -786.1 479.36 -786.1Q515.82 -786.1 548.59 -778.58Q581.35 -771.06 607.11 -757.29Q632.86 -743.52 647.9 -724.91Q640 -707.06 624.45 -691.38Q608.89 -675.7 590.02 -662.69Q571.16 -649.69 552.92 -639.75Q534.69 -629.8 521.94 -623.43Q529.08 -612.21 533.29 -603.67Q537.5 -595.12 537.5 -587.22Q537.5 -570.65 528.83 -560.45Q520.16 -550.25 503.84 -550.25Q494.66 -550.25 485.35 -554.45Q476.05 -558.66 467.38 -564.14Q458.71 -569.63 451.06 -573.83Q443.41 -578.04 437.55 -578.04Q430.66 -578.04 425.05 -573.83Q419.44 -569.63 419.44 -562.74Q419.44 -556.37 426.33 -547.44Q433.21 -538.52 443.41 -529.72Q453.61 -520.92 464.06 -514.93Q474.52 -508.94 481.66 -508.94Q490.84 -508.94 501.93 -514.8Q513.02 -520.67 523.73 -526.53Q534.44 -532.4 542.6 -532.4Q553.56 -532.4 567.84 -525.77Q582.12 -519.14 596.65 -508.43Q611.19 -497.72 623.43 -485.1Q635.67 -472.48 643.31 -460.11Q650.96 -447.75 650.96 -438.31Q650.96 -424.03 642.29 -403.38Q633.63 -382.73 619.35 -359.27Q605.07 -335.81 587.73 -312.86Q570.39 -289.91 552.67 -271.17Q534.95 -252.43 519.39 -241.21Q503.84 -229.99 493.39 -229.99ZM479.87 -147.89Q425.05 -147.89 375.2 -164.59Q325.35 -181.29 283.92 -211.89Q242.49 -242.49 211.89 -283.92Q181.29 -325.35 164.59 -375.2Q147.89 -425.05 147.89 -479.87Q147.89 -534.95 164.59 -584.67Q181.29 -634.39 211.89 -675.95Q242.49 -717.51 283.92 -747.98Q325.35 -778.45 375.2 -795.28Q425.05 -812.11 479.87 -812.11Q534.95 -812.11 584.67 -795.28Q634.39 -778.45 675.95 -747.98Q717.51 -717.51 747.98 -675.95Q778.45 -634.39 795.28 -584.67Q812.11 -534.95 812.11 -479.87Q812.11 -425.05 795.28 -375.2Q778.45 -325.35 747.98 -283.92Q717.51 -242.49 675.95 -211.89Q634.39 -181.29 584.67 -164.59Q534.95 -147.89 479.87 -147.89ZM479.87 -186.65Q528.57 -186.65 572.56 -201.43Q616.54 -216.22 653.13 -243.12Q689.72 -270.02 716.75 -306.74Q743.78 -343.46 758.57 -387.44Q773.35 -431.43 773.35 -479.87Q773.35 -528.57 758.57 -572.56Q743.78 -616.54 716.75 -653.13Q689.72 -689.72 653.13 -716.75Q616.54 -743.78 572.56 -758.57Q528.57 -773.35 479.87 -773.35Q431.43 -773.35 387.44 -758.57Q343.46 -743.78 306.74 -716.75Q270.02 -689.72 243.12 -653.13Q216.22 -616.54 201.43 -572.56Q186.65 -528.57 186.65 -479.87Q186.65 -431.43 201.43 -387.44Q216.22 -343.46 243.12 -306.74Q270.02 -270.02 306.74 -243.12Q343.46 -216.22 387.44 -201.43Q431.43 -186.65 479.87 -186.65Z",
+        };
+        if (!d2dFactory_) return;
+        for (int idx = 0; idx < SettingsUiLayout::kCategoryCount; ++idx) {
+            const int slot = idx;
+            ComPtr<ID2D1PathGeometry> g;
+            if (FAILED(d2dFactory_->CreatePathGeometry(&g)) || !g) continue;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(g->Open(&sink)) || !sink) continue;
+            sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+            const char* p = kSetSvg[idx];
+            float cx = 0, cy = 0, sx = 0, sy = 0, lcx = 0, lcy = 0, lqx = 0, lqy = 0;
+            char cmd = 0, prevC = 0;
+            bool fig = false;
+            auto skip = [&]() { while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n') ++p; };
+            auto num = [&](float& v) -> bool {
+                skip();
+                char* e = nullptr;
+                double d = strtod(p, &e);
+                if (e == p) return false;
+                v = static_cast<float>(d); p = e; return true;
+            };
+            auto isCmd = [](char ch) -> bool {
+                return ch != '\0' && strchr("MmLlHhVvCcSsQqTtZz", ch) != nullptr;
+            };
+            auto closeFig = [&]() { if (fig) { sink->EndFigure(D2D1_FIGURE_END_CLOSED); fig = false; } };
+            while (*p) {
+                skip();
+                if (!*p) break;
+                if (isCmd(*p)) { cmd = *p; ++p; }
+                if (!cmd) break;
+                const bool rel = (cmd >= 'a' && cmd <= 'z');
+                const char C = rel ? static_cast<char>(cmd - 32) : cmd;
+                if (C == 'M') {
+                    float x, y; if (!(num(x) && num(y))) break;
+                    if (rel) { x += cx; y += cy; }
+                    closeFig();
+                    sink->BeginFigure(D2D1::Point2F(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                    fig = true; cx = x; cy = y; sx = x; sy = y;
+                    cmd = rel ? 'l' : 'L';
+                } else if (C == 'L') {
+                    float x, y; if (!(num(x) && num(y))) break;
+                    if (rel) { x += cx; y += cy; }
+                    sink->AddLine(D2D1::Point2F(x, y)); cx = x; cy = y;
+                } else if (C == 'H') {
+                    float x; if (!num(x)) break; if (rel) x += cx;
+                    sink->AddLine(D2D1::Point2F(x, cy)); cx = x;
+                } else if (C == 'V') {
+                    float y; if (!num(y)) break; if (rel) y += cy;
+                    sink->AddLine(D2D1::Point2F(cx, y)); cy = y;
+                } else if (C == 'C') {
+                    float x1, y1, x2, y2, x, y;
+                    if (!(num(x1) && num(y1) && num(x2) && num(y2) && num(x) && num(y))) break;
+                    if (rel) { x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy; }
+                    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2),
+                                                        D2D1::Point2F(x, y)));
+                    lcx = x2; lcy = y2; cx = x; cy = y;
+                } else if (C == 'S') {
+                    float x2, y2, x, y;
+                    if (!(num(x2) && num(y2) && num(x) && num(y))) break;
+                    if (rel) { x2 += cx; y2 += cy; x += cx; y += cy; }
+                    const bool sm = (prevC == 'C' || prevC == 'S');
+                    const float x1 = sm ? 2 * cx - lcx : cx;
+                    const float y1 = sm ? 2 * cy - lcy : cy;
+                    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2),
+                                                        D2D1::Point2F(x, y)));
+                    lcx = x2; lcy = y2; cx = x; cy = y;
+                } else if (C == 'Q') {
+                    float x1, y1, x, y;
+                    if (!(num(x1) && num(y1) && num(x) && num(y))) break;
+                    if (rel) { x1 += cx; y1 += cy; x += cx; y += cy; }
+                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(x1, y1),
+                                                          D2D1::Point2F(x, y)));
+                    lqx = x1; lqy = y1; cx = x; cy = y;
+                } else if (C == 'T') {
+                    float x, y; if (!(num(x) && num(y))) break;
+                    if (rel) { x += cx; y += cy; }
+                    const bool sm = (prevC == 'Q' || prevC == 'T');
+                    const float x1 = sm ? 2 * cx - lqx : cx;
+                    const float y1 = sm ? 2 * cy - lqy : cy;
+                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(x1, y1),
+                                                          D2D1::Point2F(x, y)));
+                    lqx = x1; lqy = y1; cx = x; cy = y;
+                } else if (C == 'Z') {
+                    closeFig(); cx = sx; cy = sy;
+                } else {
+                    break;  // unsupported command: stop parsing this path
+                }
+                prevC = C;
+            }
+            closeFig();
+            if (FAILED(sink->Close())) { setCatGeom_[slot].Reset(); continue; }
+            setCatGeom_[slot] = g;
+        }
+    }
+
+    void DrawSetCategoryIcon(D2D1_POINT_2F c, float s, int idx, ID2D1Brush* brush) {
+        if (!brush) return;
+        const int i = (idx >= 0 && idx < SettingsUiLayout::kCategoryCount) ? idx : 0;
+        ID2D1Geometry* g = setCatGeom_[i].Get();
+        if (!g) return;
+        const float sc = s / 960.0f;
+        D2D1_MATRIX_3X2_F old;
+        target_->GetTransform(&old);
+        const D2D1_MATRIX_3X2_F m =
+            D2D1::Matrix3x2F::Scale(sc, sc) *
+            D2D1::Matrix3x2F::Translation(c.x - 480.0f * sc, c.y + 480.0f * sc);
+        target_->SetTransform(m * old);
+        target_->FillGeometry(g, brush);
+        target_->SetTransform(old);
+    }
+
+
+    // iOS-style switch, 42x24. White track when ON (the page's accent), a
+    // dim tertiary track when off; the knob flips to dark ink on the white
+    // track so it never disappears.
+    void DrawSetToggle(D2D1_RECT_F track, bool on) {
+        const float h = track.bottom - track.top;
+        const float r = h * 0.5f;
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(track, r, r),
+            AcquireBrush(on ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f * settingsOpacity_)
+                            : WithAlpha(material_.textTertiary, 0.22f * settingsOpacity_)));
+        const float knobD = h - 6.0f;
+        const float kx = on ? track.right - 3.0f - knobD : track.left + 3.0f;
+        target_->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(kx + knobD * 0.5f,
+                                        (track.top + track.bottom) * 0.5f),
+                          knobD * 0.5f, knobD * 0.5f),
+            AcquireBrush(on ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.95f * settingsOpacity_)
+                            : WithAlpha(material_.textSecondary, 0.85f * settingsOpacity_)));
+    }
+
+    // Slider: white fill + white thumb on a dim tertiary track.
+    void DrawSetSlider(D2D1_RECT_F track, float frac) {
+        frac = Clamp(frac, 0.0f, 1.0f);
+        const float cy = (track.top + track.bottom) * 0.5f;
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(track.left, cy - 2.0f, track.right, cy + 2.0f),
+                              2.0f, 2.0f),
+            AcquireBrush(WithAlpha(material_.textTertiary, 0.25f * settingsOpacity_)));
+        const float tx = track.left + frac * (track.right - track.left);
+        if (frac > 0.004f) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(track.left, cy - 2.0f, tx, cy + 2.0f),
+                                  2.0f, 2.0f),
+                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f * settingsOpacity_)));
+        }
+        target_->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(tx, cy), 8.0f, 8.0f),
+            AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f * settingsOpacity_)));
+    }
+
+    static std::wstring SetFormatValue(const SetRowDef& def, float v) {
+        wchar_t buf[40] = {};
+        if (def.kind == SET_STEPPER) {
+            if (wcscmp(def.unit, L"mb") == 0 && v <= 0.0f) return L"Off";
+            if (wcscmp(def.unit, L"s") == 0) {
+                if (v <= 0.0f) return L"Never";
+                swprintf_s(buf, L"%d s", static_cast<int>(v));
+                return buf;
+            }
+            swprintf_s(buf, L"%d", static_cast<int>(v));
+            return buf;
+        }
+        if (wcscmp(def.unit, L"%") == 0) {
+            swprintf_s(buf, L"%.0f%%", v);
+        } else if (wcscmp(def.unit, L"px") == 0) {
+            swprintf_s(buf, L"%.0f px", v);
+        } else if (wcscmp(def.unit, L"x") == 0) {
+            swprintf_s(buf, L"%.2fx", v);
+        } else if (wcscmp(def.unit, L"ms") == 0) {
+            swprintf_s(buf, L"%+.0f ms", v);
+        } else {
+            swprintf_s(buf, L"%.0f", v);
+        }
+        return buf;
+    }
+
+    // Dropdown panel for a settings choice; hangs off the anchor row, clamped
+    // to the card, wheel-scrollable, white dot on the selected item.
+    void DrawSetMenu(D2D1_RECT_F card) {
+        if (g_setMenu < 0) return;
+        const int dd = g_setMenu;
+        const SetChoice* items = nullptr;
+        int count = 0;
+        std::vector<ChatModelEntry> modelCatalog;
+        if (dd == SET_DD_THEME) {
+            count = static_cast<int>(ARRAYSIZE(kThemePalettes));
+        } else if (dd == SET_DD_MODEL) {
+            // Live catalog: whatever the endpoint serves, with the configured
+            // model guaranteed first so the chip can never offer an empty list.
+            modelCatalog = ChatModelsSnapshot(g_settings);
+            count = static_cast<int>(modelCatalog.size());
+            g_setMenuModelIds.clear();
+            for (const ChatModelEntry& e : modelCatalog) {
+                g_setMenuModelIds.push_back(e.id);
+            }
+        } else if (dd >= 0 && dd < static_cast<int>(ARRAYSIZE(kSetDds))) {
+            items = kSetDds[dd].items;
+            count = kSetDds[dd].count;
+        }
+        if (count <= 0) { SetMenuClose(); return; }
+        const D2D1_RECT_F& a = g_setMenuAnchorRect;
+        if (a.right <= a.left) { SetMenuClose(); return; }
+        const int cur = SetDdCurrent(dd);
+        const float panelW = 190.0f;
+        const float itemH = 26.0f;
+        const int visible = std::min(count, 8);
+        const float panelH = visible * itemH + 12.0f;
+        float px = a.right - panelW;
+        float py = a.bottom + 3.0f;
+        if (py + panelH > card.bottom - 8.0f) py = a.top - panelH - 3.0f;
+        px = std::max(card.left + 8.0f, std::min(px, card.right - panelW - 8.0f));
+        py = std::max(card.top + 8.0f, py);
+        const D2D1_RECT_F panel = D2D1::RectF(px, py, px + panelW, py + panelH);
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(panel, 10.0f, 10.0f),
+            AcquireBrush(WithAlpha(MixColor(material_.base, material_.textPrimary, 0.06f),
+                                   settingsOpacity_)));
+        const int maxMenuScroll = std::max(0, count - visible);
+        g_setMenuScroll = Clamp(g_setMenuScroll, 0, maxMenuScroll);
+        g_setMenuPanel = ChatHitRect(panel, card);
+        g_setMenuItemRects.clear();
+        g_setMenuItemValues.clear();
+        target_->PushAxisAlignedClip(panel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (int i = 0; i < count; ++i) {
+            const float it = panel.top + 6.0f + (i - g_setMenuScroll) * itemH;
+            if (it + itemH < panel.top - 0.5f || it > panel.bottom + 0.5f) continue;
+            const D2D1_RECT_F ir =
+                D2D1::RectF(panel.left + 4.0f, it, panel.right - 4.0f, it + itemH);
+            const wchar_t* text = nullptr;
+            if (dd == SET_DD_THEME) {
+                text = kThemePalettes[i].label;
+            } else if (dd == SET_DD_MODEL) {
+                text = modelCatalog[static_cast<size_t>(i)].label.c_str();
+            } else {
+                text = items[i].label;
+            }
+            const bool selected = dd == SET_DD_MODEL
+                ? modelCatalog[static_cast<size_t>(i)].configured
+                : (i == cur);
+            if (selected) {
+                target_->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(ir.left + 12.0f,
+                                                (ir.top + ir.bottom) * 0.5f),
+                                  2.6f, 2.6f),
+                    AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f,
+                                              0.95f * settingsOpacity_)));
+            }
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(text, static_cast<UINT32>(wcslen(text)), tf,
+                                   D2D1::RectF(ir.left + 22.0f, ir.top, ir.right, ir.bottom),
+                                   AcquireBrush(selected
+                                       ? D2D1::ColorF(1.0f, 1.0f, 1.0f,
+                                                      0.96f * settingsOpacity_)
+                                       : WithAlpha(material_.textPrimary,
+                                                   0.86f * settingsOpacity_)),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+            g_setMenuItemRects.push_back(ChatHitRect(ir, card));
+            g_setMenuItemValues.push_back(i);
+        }
+        target_->PopAxisAlignedClip();
+        if (maxMenuScroll > 0) {
+            const float trackH = panelH - 12.0f;
+            const float thumbH = std::max(14.0f, trackH * (float)visible / count);
+            const float t = (float)g_setMenuScroll / maxMenuScroll;
+            const float ty = panel.top + 6.0f + t * (trackH - thumbH);
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(panel.right - 3.0f, ty, panel.right - 1.0f,
+                                              ty + thumbH), 1.0f, 1.0f),
+                AcquireBrush(WithAlpha(material_.textSecondary,
+                                       0.30f * settingsOpacity_)));
+        }
+    }
+
+    // ── Settings page (tab 8) ────────────────────────────────────────────────
+    void DrawSettingsDashboard(const SharedState& state, D2D1_RECT_F rect,
+                               const Settings& settings, double now) {
+        (void)state;
+
+        const float L = rect.left, T = rect.top, R = rect.right, B = rect.bottom;
+        const float W = R - L, H = B - T;
+        using namespace SettingsUiLayout;
+        const Frame f = MakeFrame(W, H);
+
+        if (!setCatBuilt_) { BuildSettingsIconGeometries(); setCatBuilt_ = true; }
+        static const wchar_t* const kCatLabels[kCategoryCount] = {
+            L"Appearance", L"Theme", L"Modules", L"Media & Lyrics", L"Clock & Date",
+            L"Assistant", L"Hotkeys", L"Behavior", L"Animations", L"Language",
+        };
+
+        // ── Header: window title + close X; the band is the drag handle ────
+        g_setCloseRect = D2D1::RectF(R - kPadX - kCloseBtn,
+                                     T + (kHeaderH - kCloseBtn) * 0.5f,
+                                     R - kPadX,
+                                     T + (kHeaderH + kCloseBtn) * 0.5f);
+        if (g_setCloseHover) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(g_setCloseRect, 8.0f, 8.0f),
+                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                       0.09f * settingsOpacity_)));
+        }
+        if (ID2D1SolidColorBrush* xink = AcquireBrush(
+                WithAlpha(material_.textSecondary,
+                          (g_setCloseHover ? 0.95f : 0.7f) * settingsOpacity_))) {
+            const float cxm = (g_setCloseRect.left + g_setCloseRect.right) * 0.5f;
+            const float cym = (g_setCloseRect.top + g_setCloseRect.bottom) * 0.5f;
+            const float xr = 6.0f;
+            target_->DrawLine(D2D1::Point2F(cxm - xr, cym - xr),
+                              D2D1::Point2F(cxm + xr, cym + xr), xink, 1.8f);
+            target_->DrawLine(D2D1::Point2F(cxm - xr, cym + xr),
+                              D2D1::Point2F(cxm + xr, cym - xr), xink, 1.8f);
+        }
+        if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const std::wstring headerTitle = Loc(L"Settings");
+            target_->DrawTextW(headerTitle.c_str(),
+                               static_cast<UINT32>(headerTitle.size()), tf,
+                               D2D1::RectF(L + kPadX, T, L + kPadX + 200.0f,
+                                           T + kHeaderH),
+                               AcquireBrush(WithAlpha(material_.textPrimary,
+                                                      0.95f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        target_->FillRectangle(
+            D2D1::RectF(L, T + kHeaderH, R, T + kHeaderH + 1.0f),
+            AcquireBrush(WithAlpha(material_.textTertiary,
+                                   0.22f * settingsOpacity_)));
+
+        // ── Sidebar: white selection pill is this page's accent ─────────────
+        g_setCategoryCount = 0;
+        g_setCategory = ClampInt(g_setCategory, 0, kCategoryCount - 1);
+        for (int i = 0; i < kCategoryCount; ++i) {
+            const float rowT = T + kHeaderH + 4.0f + i * (kCatRowH + kCatGap);
+            const D2D1_RECT_F row = D2D1::RectF(f.sidebarL, rowT, f.sidebarR, rowT + kCatRowH);
+            const bool selected = (i == g_setCategory);
+            const bool hovered = (i == g_setHoverCat);
+            const float washA = selected ? 0.14f : (hovered ? 0.06f : 0.0f);
+            if (washA > 0.001f) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(row, 10.0f, 10.0f),
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                           washA * settingsOpacity_)));
+            }
+            // The icon uses the SAME ink as its label and scales with it:
+            // 19px beside a 15px label reads as one optically-matched item.
+            const D2D1_COLOR_F ink = selected
+                ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f * settingsOpacity_)
+                : WithAlpha(material_.textPrimary,
+                            (hovered ? 0.96f : 0.86f) * settingsOpacity_);
+            const float midY = (row.top + row.bottom) * 0.5f;
+            DrawSetCategoryIcon(D2D1::Point2F(row.left + 21.0f, midY), 19.0f, i,
+                                AcquireBrush(ink));
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(kCatLabels[i],
+                                   static_cast<UINT32>(wcslen(kCatLabels[i])), tf,
+                                   D2D1::RectF(row.left + 42.0f, row.top, row.right - 6.0f,
+                                               row.bottom),
+                                   AcquireBrush(ink), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+            g_setCatRows[g_setCategoryCount] = ChatHitRect(row, rect);
+            ++g_setCategoryCount;
+        }
+
+        // ── Content pane: title + hairline + the category's rows ────────────
+        const wchar_t* title = kCatLabels[g_setCategory];
+        if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            target_->DrawTextW(title, static_cast<UINT32>(wcslen(title)), tf,
+                               D2D1::RectF(f.contentL, T + f.titleTop, f.contentR,
+                                           T + f.titleTop + kTitleH),
+                               AcquireBrush(WithAlpha(material_.textPrimary,
+                                                      0.95f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        target_->FillRectangle(
+            D2D1::RectF(f.contentL, T + f.titleTop + kTitleH + 4.0f, f.contentR,
+                        T + f.titleTop + kTitleH + 5.0f),
+            AcquireBrush(WithAlpha(material_.textTertiary, 0.22f * settingsOpacity_)));
+
+        const SetCategorySpec& spec = kSetCategories[g_setCategory];
+        const D2D1_RECT_F pane = D2D1::RectF(f.contentL, T + f.listTop, f.contentR,
+                                             B - kPadY);
+        if (spec.firstRow < 0 || spec.rowCount <= 0 || pane.bottom - pane.top < 24.0f) {
+            g_setRowCount = 0;
+            return;   // categories fill in as their widgets land
+        }
+
+        const float contentH = spec.rowCount * (kRowH + kRowGap);
+        const float viewH = std::max(0.0f, pane.bottom - pane.top);
+        const float maxScroll = std::max(0.0f, contentH - viewH);
+        g_setScroll[g_setCategory] =
+            Clamp(g_setScroll[g_setCategory], 0, static_cast<int>(maxScroll));
+        const float scroll = static_cast<float>(g_setScroll[g_setCategory]);
+
+        g_setRowCount = 0;
+        g_setMenuAnchorRect = D2D1_RECT_F{};
+        target_->PushAxisAlignedClip(pane, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (int i = 0; i < spec.rowCount; ++i) {
+            const float rowT = pane.top + i * (kRowH + kRowGap) - scroll;
+            if (rowT + kRowH < pane.top - 0.5f || rowT > pane.bottom + 0.5f) continue;
+            const SetRowDef& def = kSetRows[spec.firstRow + i];
+            const bool hovered = (g_setHoverRow == i);
+            const D2D1_RECT_F row =
+                D2D1::RectF(pane.left, rowT,
+                            pane.right - (maxScroll > 0.5f ? 14.0f : 0.0f),
+                            rowT + kRowH);
+            if (hovered) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(row, 9.0f, 9.0f),
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                           0.05f * settingsOpacity_)));
+            }
+            const float midY = (row.top + row.bottom) * 0.5f;
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(def.label, static_cast<UINT32>(wcslen(def.label)),
+                                   tf,
+                                   D2D1::RectF(row.left + 6.0f, row.top,
+                                               row.right - 170.0f, row.bottom),
+                                   AcquireBrush(WithAlpha(material_.textPrimary,
+                                                          (hovered ? 0.96f : 0.88f) *
+                                                              settingsOpacity_)),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+
+            if (def.kind == SET_TOGGLE) {
+                const bool on = settings.*(def.b);
+                DrawSetToggle(D2D1::RectF(row.right - 50.0f, midY - 13.0f,
+                                          row.right - 4.0f, midY + 13.0f), on);
+            } else if (def.kind == SET_FIELD) {
+                // Single-line text box: card fill, caret while editing, dots
+                // for a masked value at rest, placeholder when empty.
+                const bool editing = g_setEdit.active &&
+                                     g_setEdit.rowId == spec.firstRow + i;
+                const D2D1_RECT_F box = D2D1::RectF(row.right - 310.0f, midY - 13.0f,
+                                                    row.right - 4.0f, midY + 13.0f);
+                DrawCard(box, 8.0f, editing);
+                std::wstring text = editing ? g_setEdit.text : settings.*(def.w);
+                const bool masked = def.masked && !editing;
+                std::wstring shown;
+                if (masked && !text.empty()) {
+                    shown.assign(std::min<size_t>(text.size(), 14), L'\u2022');
+                } else {
+                    shown = text;
+                }
+                if (editing && g_setEdit.selectAll && !text.empty()) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(box.left + 4.0f, box.top + 3.0f,
+                                                      box.right - 4.0f, box.bottom - 3.0f),
+                                          6.0f, 6.0f),
+                        AcquireBrush(WithAlpha(material_.textTertiary,
+                                               0.30f * settingsOpacity_)));
+                }
+                if (!editing && text.empty()) {
+                    if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                        tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        target_->DrawTextW(L"Not set", 7, tf,
+                                           D2D1::RectF(box.left + 8.0f, box.top,
+                                                       box.right - 6.0f, box.bottom),
+                                           AcquireBrush(WithAlpha(material_.textTertiary,
+                                                                  0.7f * settingsOpacity_)),
+                                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    }
+                } else if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(shown.c_str(), static_cast<UINT32>(shown.size()),
+                                       tf,
+                                       D2D1::RectF(box.left + 8.0f, box.top,
+                                                   box.right - 6.0f, box.bottom),
+                                       AcquireBrush(WithAlpha(material_.textPrimary,
+                                                              0.95f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    // Caret: only while editing, positioned from the prefix width.
+                    if (editing) {
+                        const bool caretOn =
+                            std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55;
+                        if (caretOn) {
+                            const int upTo = std::min(g_setEdit.caret,
+                                                      static_cast<int>(shown.size()));
+                            const float cx = box.left + 8.0f +
+                                std::min(MeasureAdvance(shown.substr(0, upTo), tf),
+                                         box.right - box.left - 14.0f);
+                            target_->DrawLine(
+                                D2D1::Point2F(cx, box.top + 4.0f),
+                                D2D1::Point2F(cx, box.bottom - 4.0f),
+                                AcquireBrush(WithAlpha(material_.textPrimary,
+                                                       0.9f * settingsOpacity_)),
+                                1.5f);
+                        }
+                    }
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                paintAnimUntil_ = now + 0.05;   // keep the caret ticking
+            } else if (def.kind == SET_CHOICE) {
+                const int cur = SetDdCurrent(def.dd);
+                const wchar_t* val =
+                    def.dd == SET_DD_THEME
+                        ? kThemePalettes[ClampInt(cur, 0,
+                                                  static_cast<int>(ARRAYSIZE(kThemePalettes)) - 1)].label
+                        : def.dd == SET_DD_MODEL
+                            ? settings.lookupModel.c_str()
+                            : kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
+                const D2D1_RECT_F chip = D2D1::RectF(row.right - 150.0f, midY - 11.0f,
+                                                     row.right - 4.0f, midY + 11.0f);
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(chip, 10.0f, 10.0f),
+                    AcquireBrush(WithAlpha(material_.textTertiary,
+                                           0.14f * settingsOpacity_)));
+                if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(val, static_cast<UINT32>(wcslen(val)), tf, chip,
+                                       AcquireBrush(WithAlpha(material_.textSecondary,
+                                                              0.92f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+            } else if (def.kind == SET_SLIDER) {
+                float v = def.i ? static_cast<float>(settings.*(def.i))
+                                : settings.*(def.f);
+                if (g_setDragging && g_setDragRow == g_setRowCount) {
+                    v = def.lo + g_setDragFrac * (def.hi - def.lo);
+                }
+                const float frac = Clamp((v - def.lo) / std::max(0.001f, def.hi - def.lo),
+                                         0.0f, 1.0f);
+                const std::wstring vs = SetFormatValue(def, v);
+                const D2D1_RECT_F track = D2D1::RectF(row.right - kSetSliderW - 58.0f,
+                                                      midY - 10.0f,
+                                                      row.right - 58.0f, midY + 10.0f);
+                DrawSetSlider(track, frac);
+                if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(vs.c_str(), static_cast<UINT32>(vs.size()), tf,
+                                       D2D1::RectF(row.right - 56.0f, row.top,
+                                                   row.right - 4.0f, row.bottom),
+                                       AcquireBrush(WithAlpha(material_.textSecondary,
+                                                              0.9f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                if (g_setRowCount < kSetMaxRows) {
+                    g_setSliderRects[g_setRowCount] =
+                        ChatHitRect(D2D1::RectF(std::max(track.left, pane.left),
+                                                std::max(track.top, pane.top),
+                                                std::min(track.right, pane.right),
+                                                std::min(track.bottom, pane.bottom)),
+                                    rect);
+                }
+            } else if (def.kind == SET_STEPPER) {
+                const int v = settings.*(def.i);
+                const std::wstring vs = SetFormatValue(def, static_cast<float>(v));
+                const D2D1_RECT_F minus = D2D1::RectF(row.right - 116.0f, midY - 11.0f,
+                                                      row.right - 92.0f, midY + 11.0f);
+                const D2D1_RECT_F plus = D2D1::RectF(row.right - 28.0f, midY - 11.0f,
+                                                     row.right - 4.0f, midY + 11.0f);
+                if (ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
+                        material_.textSecondary, 0.85f * settingsOpacity_))) {
+                    // minus: a rounded bar (no SymMinus in the set)
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(minus.left + 5.0f, midY - 1.3f,
+                                                      minus.right - 5.0f, midY + 1.3f),
+                                          1.3f, 1.3f), ink);
+                    const float pcx = (plus.left + plus.right) * 0.5f;
+                    const float ph = 5.5f;
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(pcx - ph, midY - 1.3f,
+                                                      pcx + ph, midY + 1.3f),
+                                          1.3f, 1.3f), ink);
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(pcx - 1.3f, midY - ph,
+                                                      pcx + 1.3f, midY + ph),
+                                          1.3f, 1.3f), ink);
+                }
+                if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(vs.c_str(), static_cast<UINT32>(vs.size()), tf,
+                                       D2D1::RectF(row.right - 88.0f, row.top,
+                                                   row.right - 32.0f, row.bottom),
+                                       AcquireBrush(WithAlpha(material_.textPrimary,
+                                                              0.9f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                if (g_setRowCount < kSetMaxRows) {
+                    g_setStepMinusRects[g_setRowCount] =
+                        ChatHitRect(D2D1::RectF(std::max(minus.left, pane.left),
+                                                std::max(minus.top, pane.top),
+                                                std::min(minus.right, pane.right),
+                                                std::min(minus.bottom, pane.bottom)),
+                                    rect);
+                    g_setStepPlusRects[g_setRowCount] =
+                        ChatHitRect(D2D1::RectF(std::max(plus.left, pane.left),
+                                                std::max(plus.top, pane.top),
+                                                std::min(plus.right, pane.right),
+                                                std::min(plus.bottom, pane.bottom)),
+                                    rect);
+                }
+            }
+
+            // Publish the visible part only: a half-scrolled row must not
+            // extend its click target past the pane (history-row rule).
+            const D2D1_RECT_F clipped = D2D1::RectF(
+                std::max(row.left, pane.left), std::max(row.top, pane.top),
+                std::min(row.right, pane.right), std::min(row.bottom, pane.bottom));
+            if (g_setRowCount < kSetMaxRows) {
+                g_setRowRects[g_setRowCount] = ChatHitRect(clipped, rect);
+                g_setRowIds[g_setRowCount] = spec.firstRow + i;
+                if (g_setMenu >= 0 && g_setMenuAnchorCat == g_setCategory &&
+                    g_setMenuAnchorRow == i) {
+                    g_setMenuAnchorRect = row;
+                }
+                ++g_setRowCount;
+            }
+        }
+        target_->PopAxisAlignedClip();
+
+        if (maxScroll > 0.5f) {
+            const float thumbH = std::max(18.0f, viewH * (viewH / contentH));
+            const float t = static_cast<float>(g_setScroll[g_setCategory]) / maxScroll;
+            const float thumbTop = pane.top + t * (viewH - thumbH);
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(
+                    D2D1::RectF(pane.right - 4.0f, thumbTop, pane.right,
+                                thumbTop + thumbH), 2.0f, 2.0f),
+                AcquireBrush(WithAlpha(material_.textSecondary,
+                                       0.30f * settingsOpacity_)));
+        }
+
+        // The dropdown draws above everything in the pane (it was clipped out
+        // of the row pass).
+        if (g_setMenu >= 0) {
+            if (g_setMenuAnchorCat != g_setCategory || g_setMenuAnchorRect.right <= g_setMenuAnchorRect.left) {
+                SetMenuClose();
+            } else {
+                DrawSetMenu(rect);
+            }
+        }
+    }
+
+
+    // ── popup message handling ──────────────────────────────────────────
+    LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+            case WM_MOUSEMOVE: {
+                SetBothMouseLeaves();
+                const int x = GET_X_LPARAM(lParam);
+                const int y = GET_Y_LPARAM(lParam);
+                if (g_setDragging) {
+                    if (g_setDragRow >= 0 && g_setDragRow < g_setRowCount &&
+                        g_setSliderRects[g_setDragRow].right >
+                            g_setSliderRects[g_setDragRow].left) {
+                        const D2D1_RECT_F& tr = g_setSliderRects[g_setDragRow];
+                        g_setDragFrac =
+                            Clamp((static_cast<float>(x) - tr.left) /
+                                      (tr.right - tr.left), 0.0f, 1.0f);
+                        g_layoutDirty = true;
+                    }
+                    return 0;
+                }
+                const SetHit h = SettingsTabHitTest(x, y);
+                const int nc = h.action == 1 ? h.category : -1;
+                const int nr = h.action == 2 ? h.row : -1;
+                const bool ch = h.action == 3;
+                if (nc != g_setHoverCat || nr != g_setHoverRow) {
+                    g_setHoverCat = nc;
+                    g_setHoverRow = nr;
+                }
+                if (g_setCloseHover != ch) {
+                    g_setCloseHover = ch;
+                }
+                return 0;
+            }
+            case WM_MOUSELEAVE:
+                g_setHoverCat = -1;
+                g_setHoverRow = -1;
+                g_setCloseHover = false;
+                return 0;
+            case WM_LBUTTONDOWN: {
+                const int x = GET_X_LPARAM(lParam);
+                const int y = GET_Y_LPARAM(lParam);
+                g_setCloseClicked = false;
+                HandleSettingsClick(hwnd, x, y);
+                if (g_setCloseClicked) Hide();
+                return 0;
+            }
+            case WM_LBUTTONUP: {
+                if (g_setDragging) {
+                    if (g_setDragRow >= 0 && g_setDragRow < g_setRowCount) {
+                        const SetRowDef& def = kSetRows[g_setRowIds[g_setDragRow]];
+                        const float v = def.lo + g_setDragFrac * (def.hi - def.lo);
+                        if (def.scale == 0.0f) {
+                            wchar_t buf[32] = {};
+                            swprintf_s(buf, L"%.2f", v);
+                            Wh_SetStringValue(def.setKey, buf);
+                        } else {
+                            Wh_SetIntValue(def.setKey,
+                                           static_cast<int>(v * def.scale + 0.5f));
+                        }
+                        LoadSettings();
+                    }
+                    g_setDragging = false;
+                    g_setDragRow = -1;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    return 0;
+                }
+                return 0;
+            }
+            case WM_MOUSEWHEEL: {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                if (delta == 0) return 0;
+                int notches = delta / WHEEL_DELTA;
+                if (notches == 0) notches = (delta > 0) ? 1 : -1;
+                if (g_setMenu >= 0) {
+                    g_setMenuScroll = std::max(0, g_setMenuScroll - notches * 2);
+                    return 0;
+                }
+                const int cat = g_setCategory;
+                if (cat >= 0 && cat < SettingsUiLayout::kCategoryCount &&
+                    kSetCategories[cat].firstRow >= 0) {
+                    using namespace SettingsUiLayout;
+                    const float contentH =
+                        kSetCategories[cat].rowCount * (kRowH + kRowGap);
+                    const float viewH = std::max(
+                        0.0f, static_cast<float>(g_setPopH) - kListTopAbs() - kPadY);
+                    const float maxScroll = std::max(0.0f, contentH - viewH);
+                    if (maxScroll > 0.5f) {
+                        g_setScroll[cat] = Clamp(g_setScroll[cat] - notches * 44, 0,
+                                                 static_cast<int>(maxScroll));
+                    }
+                }
+                return 0;
+            }
+            case WM_CHAR:
+                if (HandleSettingsEditChar(static_cast<wchar_t>(wParam))) return 0;
+                return 0;
+            case WM_KEYDOWN:
+                if (HandleSettingsEditKeyDown(hwnd, wParam)) return 0;
+                if (wParam == VK_ESCAPE) Hide();
+                return 0;
+            case WM_KILLFOCUS:
+                // Outside click / Alt-Tab: commit and dismiss, like a menu.
+                Hide();
+                return 0;
+            case WM_SETCURSOR: {
+                if (LOWORD(lParam) == HTCLIENT) {
+                    POINT pt;
+                    GetCursorPos(&pt);
+                    ScreenToClient(hwnd, &pt);
+                    const SetHit h = SettingsTabHitTest(pt.x, pt.y);
+                    if (h.action == 2 && h.row >= 0 && h.row < g_setRowCount &&
+                        kSetRows[g_setRowIds[h.row]].kind == SET_FIELD) {
+                        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                        return TRUE;
+                    }
+                    if (h.action != 0) {
+                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
+                }
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
+            case WM_DESTROY:
+                hwnd_ = nullptr;
+                return 0;
+            default:
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+    }
+
+    // ── members (names mirror the Renderer so the moved code compiles) ──
+    HWND hwnd_ = nullptr;
+    bool visible_ = false;
+    bool wndClass_ = false;
+    ULONGLONG hiddenAtMs_ = 0;
+    ID2D1Factory* d2dFactory_ = nullptr;      // non-owning: the island owns both
+    IDWriteFactory* dwriteFactory_ = nullptr;
+    ComPtr<ID2D1DCRenderTarget> target_;
+    HDC memDc_ = nullptr;
+    HBITMAP dib_ = nullptr;
+    HBITMAP oldBitmap_ = nullptr;
+    int bitmapCapW_ = 0, bitmapCapH_ = 0;
+    int bitmapWidth_ = 0, bitmapHeight_ = 0;
+    MaterialTokens material_{};
+    MaterialTokens materialIn_{};
+    float settingsOpacity_ = 1.0f;
+    std::vector<ComPtr<ID2D1SolidColorBrush>> brushPool_;
+    size_t brushPoolUsed_ = 0;
+    ComPtr<IDWriteTextFormat> idleTextFormat_;
+    ComPtr<IDWriteTextFormat> boldTextFormat_;
+    ComPtr<IDWriteTextFormat> smallTextFormat_;
+    std::wstring fontsFamily_;
+    float fontsScale_ = 0.0f;
+    bool fontsBuilt_ = false;
+    ComPtr<ID2D1PathGeometry> setCatGeom_[SettingsUiLayout::kCategoryCount];
+    bool setCatBuilt_ = false;
+    double paintAnimUntil_ = 0.0;
+    bool needsPresent_ = true;
+    double lastRenderAt_ = 0.0;
+};
+
+SettingsWindow g_settingsWindow;
 
 void ToggleEndpointMute() {
     ComPtr<IMMDeviceEnumerator> enumerator;
@@ -15893,6 +17975,9 @@ class Renderer {
 
     // Paint-time animations ask the render loop for frames through this horizon.
     double PaintAnimUntil() const { return paintAnimUntil_; }
+    const MaterialTokens& CurrentMaterial() const { return material_; }
+    ID2D1Factory* D2DFactory() const { return d2dFactory_.Get(); }
+    IDWriteFactory* DWriteFactory() const { return dwriteFactory_.Get(); }
 
     bool Render(const SharedState& state, const Settings& settings, const Activity& primary,
                 const std::optional<Activity>& secondary, float width, float height,
@@ -16088,6 +18173,7 @@ class Renderer {
         clipboardImageBitmap_.Reset();
         clipThumbs_.clear();
         clipItems_.clear();
+        thumbTriedIds_.clear();
         clipItemsRevision_ = 0;
         accentBrush_.Reset();
         redBrush_.Reset();
@@ -16099,6 +18185,8 @@ class Renderer {
         micGlowBrush_.Reset();
         camDotBrush_.Reset();
         camGlowBrush_.Reset();
+        privacyBadgeBgBrush_.Reset();
+        privacyBadgeDotBrush_.Reset();
         target_.Reset();
         textFormat_.Reset();
         smallTextFormat_.Reset();
@@ -16722,21 +18810,7 @@ class Renderer {
     // UI shares a single visual language. Tokens are recomputed once per frame
     // from the resolved theme, and adapt to background luminance so a light
     // custom background gets dark separators instead of washed-out white ones.
-    struct MaterialTokens {
-        D2D1_COLOR_F base{};          // the pill's own fill
-        D2D1_COLOR_F raised{};        // inner cards, chips, wells
-        D2D1_COLOR_F raisedStrong{};  // pressed / active chips
-        D2D1_COLOR_F hairline{};      // 1px separators between content
-        D2D1_COLOR_F stroke{};        // outer contour
-        D2D1_COLOR_F shadow{};        // drop shadow tint
-        D2D1_COLOR_F textPrimary{};
-        D2D1_COLOR_F textSecondary{};
-        D2D1_COLOR_F textTertiary{};
-        D2D1_COLOR_F accent{};
-        D2D1_COLOR_F accentSoft{};
-        bool onDark = true;
-        float opacity = 1.0f;
-    };
+
 
     static D2D1_COLOR_F MixColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) {
         return D2D1::ColorF(a.r + (b.r - a.r) * t,
@@ -19122,22 +21196,24 @@ class Renderer {
                     const float pillX = cx - pillW * 0.5f;
                     const float pillY = rect.bottom - 18.0f * scale - pillH;
 
-                    ComPtr<ID2D1SolidColorBrush> badgeBg;
-                    target_->CreateSolidColorBrush(WithAlpha(material_.raised, material_.raised.a * settingsOpacity_), &badgeBg);
-                    if (badgeBg) {
+                    // Persistent brushes: both were re-created every frame the
+                    // privacy pill was shown. SetPersistentBrush builds them once
+                    // and recolours in place, matching accentBrush_/micDotBrush_.
+                    SetPersistentBrush(privacyBadgeBgBrush_,
+                                       WithAlpha(material_.raised, material_.raised.a * settingsOpacity_));
+                    if (privacyBadgeBgBrush_) {
                         target_->FillRoundedRectangle(
                             D2D1::RoundedRect(D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH), pillH * 0.5f, pillH * 0.5f),
-                            badgeBg.Get());
+                            privacyBadgeBgBrush_.Get());
                     }
 
-                    ComPtr<ID2D1SolidColorBrush> dotBrush;
                     dotColor.a = settingsOpacity_;
-                    target_->CreateSolidColorBrush(dotColor, &dotBrush);
-                    if (dotBrush) {
+                    SetPersistentBrush(privacyBadgeDotBrush_, dotColor);
+                    if (privacyBadgeDotBrush_) {
                         const float badgeDotR = 3.5f * scale;
                         target_->FillEllipse(
                             D2D1::Ellipse(D2D1::Point2F(pillX + 10.0f * scale, pillY + pillH * 0.5f), badgeDotR, badgeDotR),
-                            dotBrush.Get());
+                            privacyBadgeDotBrush_.Get());
                     }
 
                     mutedBrush_->SetOpacity(0.90f);
@@ -19546,7 +21622,7 @@ class Renderer {
     // ICON-LIST.txt), into cached geometries in the 960-box space (y-down).
     void BuildDockIconGeometries() {
         // Path data pre-normalized to this box by mkicons_dock.py.
-        static const char* const kSvg[8] = {
+        static const char* const kSvg[9] = {
             // home
             "M 387.06 -171.21L 572.94 -171.21L 572.94 -376.19Q 572.94 -387.32 566.31 -393.95Q 559.68 -400.58 548.55 -400.58L 411.71 -400.58Q 400.58 -400.58 393.82 -393.95Q 387.06 -387.32 387.06 -376.19ZM 181.29 -195.87L 181.29 -481.72L 458.92 -714.27Q 468.73 -722.76 479.6 -722.89Q 490.47 -723.02 500.82 -714.27L 778.71 -481.19L 778.71 -195.87Q 778.71 -161.93 759.49 -143.11Q 740.27 -124.27 706.05 -124.27L 253.95 -124.27Q 219.73 -124.27 200.51 -143.11Q 181.29 -161.93 181.29 -195.87ZM 105.19 -482.25Q 93.26 -482.25 86.63 -489.41Q 80 -496.57 80 -505.32Q 80 -510.63 82.25 -515.66Q 84.51 -520.7 89.54 -524.95L 441.68 -820.35Q 459.71 -835.73 479.87 -835.73Q 500.29 -835.73 518.32 -820.35L 870.46 -524.95Q 875.49 -520.7 877.75 -515.66Q 880 -510.63 880 -505.32Q 880 -496.57 873.37 -489.41Q 866.74 -482.25 854.81 -482.25Q 848.71 -482.25 843.8 -485.04Q 838.9 -487.82 834.39 -491.53L 492.86 -778.18Q 486.76 -783.22 479.87 -783.22Q 473.24 -783.22 467.14 -778.18L 125.61 -491.53Q 121.1 -487.82 116.2 -485.04Q 111.29 -482.25 105.19 -482.25ZM 706.05 -648.25L 706.05 -733.37Q 706.05 -743.18 712.29 -749.15Q 718.52 -755.11 728.33 -755.11L 762 -755.11Q 772.09 -755.11 778.05 -749.15Q 784.01 -743.18 784.01 -733.37L 784.01 -582.49Z",
             // music_note
@@ -19563,9 +21639,11 @@ class Renderer {
             "M 480.15 -80.32Q 469.34 -80.32 461.53 -87.32Q 453.74 -94.33 451.83 -105.79Q 442.6 -176.46 432.41 -227.39Q 422.22 -278.33 407.25 -313.34Q 392.29 -348.36 368.89 -371.44Q 345.5 -394.52 310.48 -409.01Q 275.46 -423.49 225.48 -433.36Q 175.5 -443.23 106.74 -451.83Q 94.96 -453.42 87.48 -461.06Q 80 -468.7 80 -479.85Q 80 -490.98 87.48 -498.94Q 94.96 -506.9 106.74 -507.85Q 175.5 -515.18 225.8 -524.26Q 276.1 -533.32 311.28 -547.81Q 346.45 -562.3 370.01 -585.85Q 393.56 -609.41 408.53 -645.22Q 423.49 -681.03 433.36 -732.29Q 443.23 -783.54 451.83 -853.89Q 453.74 -865.36 461.53 -872.52Q 469.34 -879.68 480.15 -879.68Q 490.98 -879.68 498.78 -872.52Q 506.58 -865.36 508.17 -853.89Q 516.77 -783.54 526.64 -732.29Q 536.51 -681.03 551.63 -645.22Q 566.74 -609.41 590.15 -585.85Q 613.55 -562.3 648.72 -547.81Q 683.9 -533.32 734.2 -524.26Q 784.5 -515.18 853.58 -507.85Q 865.04 -506.9 872.52 -498.94Q 880 -490.98 880 -479.85Q 880 -468.7 872.52 -460.9Q 865.04 -453.1 853.58 -451.83Q 784.5 -444.82 734.2 -435.74Q 683.9 -426.68 648.72 -412.03Q 613.55 -397.4 590.15 -373.99Q 566.74 -350.59 551.63 -314.78Q 536.51 -278.97 526.64 -227.71Q 516.77 -176.46 508.17 -105.79Q 506.58 -94.33 498.78 -87.32Q 490.98 -80.32 480.15 -80.32Z",
             // timer
             "M 787.42 -604C 787.42 -629.28 807.92 -649.77 833.19 -649.77C 858.46 -649.77 878.96 -629.28 878.96 -604C 878.96 -578.73 858.46 -558.24 833.19 -558.24C 807.92 -558.24 787.42 -578.73 787.42 -604ZM 741.66 -695.54C 766.93 -695.54 787.42 -716.03 787.42 -741.31C 787.42 -766.58 766.93 -787.07 741.66 -787.07C 716.38 -787.07 695.89 -766.58 695.89 -741.31C 695.89 -716.03 716.38 -695.54 741.66 -695.54ZM 850.96 -481.96C 834.18 -483.34 819.44 -470.86 818.05 -454.08C 802.85 -276.56 651.78 -141.76 473.69 -146.79C 295.61 -151.82 152.39 -294.95 147.24 -473.04C 142.11 -651.12 276.81 -802.28 454.32 -817.58C 471.16 -818.98 483.7 -833.76 482.31 -850.62C 480.92 -867.46 466.13 -880 449.27 -878.61C 239.56 -860.56 80.35 -682.01 86.37 -471.6C 92.38 -261.2 261.55 -92.03 471.96 -86.02C 682.36 -80 860.92 -239.21 878.96 -448.93C 879.65 -457.03 877.09 -465.06 871.84 -471.27C 866.58 -477.47 859.06 -481.32 850.96 -481.96ZM 482.31 -756.56C 633.97 -756.56 756.91 -633.62 756.91 -481.96C 756.91 -330.3 633.97 -207.35 482.31 -207.35C 330.65 -207.35 207.71 -330.3 207.71 -481.96C 207.88 -633.55 330.72 -756.39 482.31 -756.56ZM 451.8 -481.96C 451.8 -465.11 465.46 -451.45 482.31 -451.45L 665.38 -451.45C 682.23 -451.45 695.89 -465.11 695.89 -481.96C 695.89 -498.81 682.23 -512.47 665.38 -512.47L 512.82 -512.47L 512.82 -665.03C 512.82 -681.88 499.16 -695.54 482.31 -695.54C 465.46 -695.54 451.8 -681.88 451.8 -665.03ZM 604.35 -787.07C 629.63 -787.07 650.12 -807.57 650.12 -832.84C 650.12 -858.11 629.63 -878.61 604.35 -878.61C 579.08 -878.61 558.59 -858.11 558.59 -832.84C 558.59 -807.57 579.08 -787.07 604.35 -787.07Z",
+            // settings gear
+            "M450.39 -151.72Q437.67 -151.72 429.22 -158.69Q420.78 -165.67 417.84 -178.39L401.69 -246.67Q393.13 -249.6 384.93 -252.91Q376.73 -256.21 369.15 -259.64L309.44 -222.69Q298.67 -215.83 287.66 -216.94Q276.65 -218.04 268.08 -226.85L226.48 -268.2Q217.67 -277.01 216.57 -288.27Q215.47 -299.53 222.56 -310.29L259.27 -369.51Q255.85 -377.34 252.66 -385.42Q249.48 -393.49 246.79 -401.57L178.03 -417.72Q165.55 -420.66 158.69 -429.1Q151.84 -437.54 151.84 -450.27L151.84 -508.75Q151.84 -521.23 158.69 -529.55Q165.55 -537.87 178.03 -541.06L246.3 -557.45Q249.24 -566.26 252.54 -574.34Q255.85 -582.41 258.78 -589.51L222.07 -649.71Q215.22 -660.47 216.08 -671.24Q216.94 -682.01 225.99 -691.06L268.08 -732.66Q276.65 -741.47 287.29 -742.7Q297.94 -743.92 308.7 -737.07L368.9 -699.87Q376.49 -703.79 384.81 -706.97Q393.13 -710.15 401.69 -713.09L417.84 -781.61Q420.78 -794.33 429.22 -801.31Q437.67 -808.28 450.39 -808.28L509.61 -808.28Q522.33 -808.28 530.78 -801.31Q539.22 -794.33 542.16 -781.61L558.31 -712.6Q567.12 -709.66 575.31 -706.48Q583.51 -703.3 590.85 -699.63L651.3 -737.07Q661.82 -743.92 672.46 -742.45Q683.11 -740.98 691.92 -732.66L734.01 -691.06Q743.06 -682.01 743.8 -671.24Q744.53 -660.47 737.93 -649.71L701.22 -589.51Q704.15 -582.41 707.46 -574.34Q710.76 -566.26 713.7 -557.45L781.97 -541.06Q794.7 -537.87 801.43 -529.55Q808.16 -521.23 808.16 -508.75L808.16 -450.27Q808.16 -437.54 801.43 -429.1Q794.7 -420.66 781.97 -417.72L713.21 -401.57Q710.52 -393.49 707.34 -385.42Q704.15 -377.34 700.73 -369.51L737.44 -310.29Q744.53 -299.53 743.43 -288.27Q742.33 -277.01 733.52 -268.2L691.92 -226.85Q683.11 -218.04 672.1 -216.94Q661.09 -215.83 650.56 -222.69L590.85 -259.64Q583.27 -256.21 575.07 -252.91Q566.87 -249.6 558.31 -246.67L542.16 -178.39Q539.22 -165.67 530.78 -158.69Q522.33 -151.72 509.61 -151.72ZM480 -367.8Q511.08 -367.8 536.53 -382.97Q561.98 -398.14 577.15 -423.72Q592.32 -449.29 592.32 -480.12Q592.32 -511.2 577.15 -536.65Q561.98 -562.1 536.53 -577.27Q511.08 -592.44 480 -592.44Q449.17 -592.44 423.59 -577.27Q398.02 -562.1 382.85 -536.65Q367.68 -511.2 367.68 -480.12Q367.68 -449.29 382.85 -423.72Q398.02 -398.14 423.59 -382.97Q449.17 -367.8 480 -367.8Z",
         };
         if (!d2dFactory_) return;
-        for (int idx = 0; idx < 8; ++idx) {
+        for (int idx = 0; idx < 9; ++idx) {
             const int slot = idx;
             ComPtr<ID2D1PathGeometry> g;
             if (FAILED(d2dFactory_->CreatePathGeometry(&g)) || !g) continue;
@@ -19663,7 +21741,7 @@ class Renderer {
     void DrawDockIcon(D2D1_POINT_2F c, float s, int tabId, ID2D1Brush* brush) {
         if (!brush) return;
         if (!dockIconsBuilt_) { BuildDockIconGeometries(); dockIconsBuilt_ = true; }
-        const int idx = (tabId >= 0 && tabId < 8) ? tabId : 0;
+        const int idx = (tabId >= 0 && tabId < 9) ? tabId : 0;
         ID2D1Geometry* g = dockIconGeom_[idx].Get();
         if (!g) return;
         const float sc = s / 960.0f;   // Material Symbols use a 960-unit box
@@ -19983,6 +22061,8 @@ class Renderer {
         for (int t : DockLayout::kDockTabs) {
             if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
         }
+        // The gear rides after the tabs as a BUTTON (opens the settings popup).
+        if (n < 8) ids[n++] = kDockSettingsHit;
 
         // The timer chip rides in the pill, so its presence has to be known before
         // the pill width and the published hit geometry are computed.
@@ -20175,7 +22255,8 @@ class Renderer {
                                       0.0f, 1.0f) * dockAlpha;
             const float iconSize = DockLayout::kIconSize * (1.0f + 0.035f * hover - 0.10f * press);
             if (ID2D1SolidColorBrush* icon = AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, iconA))) {
-                DrawDockIcon(D2D1::Point2F(bcx, btnCy), iconSize, ids[i], icon);
+                DrawDockIcon(D2D1::Point2F(bcx, btnCy), iconSize,
+                             ids[i] == kDockSettingsHit ? 8 : ids[i], icon);
             }
         }
         if (dockAnimating) {
@@ -22246,6 +24327,33 @@ class Renderer {
 
             // Images fill the card edge to edge, so they are painted before the
             // label; the text chip then sits on a scrim above them.
+            if (imageCard && !it.thumb && !it.thumbFile.empty() &&
+                !thumbTriedIds_.count(it.id)) {
+                // Lazy decode, once per entry per session: the thumb loads the
+                // first time its card is actually drawn instead of at startup.
+                // It is written back into the live history entry so the next
+                // revision sync keeps it; a failed read is never retried.
+                thumbTriedIds_.insert(it.id);
+                BitmapPixels px;
+                if (LyricsCache::LoadClipThumb(it.thumbFile, &px)) {
+                    PixelsRef ref(std::move(px));
+                    {
+                        std::lock_guard<std::mutex> lock(g_panelDataMutex);
+                        for (ClipItem& live : g_clipHistory) {
+                            if (live.id == it.id) {
+                                live.thumb = ref;
+                                break;
+                            }
+                        }
+                    }
+                    for (ClipItem& local : clipItems_) {
+                        if (local.id == it.id) {
+                            local.thumb = ref;
+                            break;
+                        }
+                    }
+                }
+            }
             if (imageCard && it.thumb) {
                 auto found = clipThumbs_.find(it.thumb->generation);
                 if (found == clipThumbs_.end()) {
@@ -26919,6 +29027,8 @@ class Renderer {
     ComPtr<ID2D1SolidColorBrush> mutedBrush_;
     ComPtr<ID2D1SolidColorBrush> tintBrush_;
     ComPtr<ID2D1SolidColorBrush> shadowBrush_;
+    ComPtr<ID2D1SolidColorBrush> privacyBadgeBgBrush_;
+    ComPtr<ID2D1SolidColorBrush> privacyBadgeDotBrush_;
     ComPtr<ID2D1SolidColorBrush> micDotBrush_;
     ComPtr<ID2D1SolidColorBrush> micGlowBrush_;
     ComPtr<ID2D1SolidColorBrush> camDotBrush_;
@@ -26995,6 +29105,9 @@ class Renderer {
         uint64_t generation = 0;
     };
     std::unordered_map<uint64_t, ClipThumbBitmap> clipThumbs_;
+    // Clipboard entries whose stored thumbnail already failed to decode once —
+    // never hit the disk for them again this session.
+    std::set<int> thumbTriedIds_;
     double clipScrollLastNow_ = 0.0;
     uint64_t artGeneration_ = 0;
     SYSTEMTIME calendarCachedDate_{};
@@ -27203,7 +29316,7 @@ class Renderer {
 
     // Material Design dock icons, parsed once from SVG path data into cached
     // geometries (0..24 viewBox space), filled with nonzero winding.
-    ComPtr<ID2D1PathGeometry> dockIconGeom_[8];
+    ComPtr<ID2D1PathGeometry> dockIconGeom_[9];
     bool         dockIconsBuilt_ = false;
 
     // ── Cached resources (see "Cached Direct2D resources") ──────────────────
@@ -28216,7 +30329,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 const int currentTab = NormalizedTabIndex(g_settings);
                 {
                     const int dockHit = DockHitTest(pt.x, pt.y, g_settings);
-                    if (dockHit >= 0 || dockHit == kDockTimerHit) {
+                    if (dockHit >= 0 || dockHit == kDockTimerHit ||
+                        dockHit == kDockSettingsHit) {
                         SetCursor(LoadCursorW(nullptr, IDC_HAND));
                         return TRUE;
                     }
@@ -28438,6 +30552,18 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
 
+            if (g_setDragging) {
+                const MediaContentPoint sp = PanelContentFromClient(xPos, yPos, 8);
+                if (sp.valid && g_setDragRow >= 0 && g_setDragRow < g_setRowCount &&
+                    g_setSliderRects[g_setDragRow].right > g_setSliderRects[g_setDragRow].left) {
+                    const D2D1_RECT_F& tr = g_setSliderRects[g_setDragRow];
+                    g_setDragFrac = Clamp((sp.x - tr.left) / (tr.right - tr.left),
+                                          0.0f, 1.0f);
+                    g_layoutDirty = true;
+                }
+                return 0;
+            }
+
             int hovered = -1;
             bool mediaActive = false;
             {
@@ -28495,7 +30621,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 int dockHover = -1;
                 if (!ChatMiniMode()) {
                     const int hit = DockHitTest(xPos, yPos, g_settings);
-                    if (hit >= 0 || hit == kDockTimerHit) dockHover = hit;
+                    if (hit >= 0 || hit == kDockTimerHit || hit == kDockSettingsHit) {
+                        dockHover = hit;
+                    }
                 }
                 if (g_hoveredDockTab.exchange(dockHover) != dockHover) {
                     g_layoutDirty = true;
@@ -28545,6 +30673,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_chatHistoryHover = -1;
                 g_layoutDirty = true;
             }
+
             // The clipboard card highlight used to stay stuck on the last card
             // after the pointer left the island entirely.
             if (g_clipHover != 0) {
@@ -28558,6 +30687,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (g_scrubbing.exchange(false)) {
                     g_layoutDirty = true;
                 }
+                if (g_setDragging) {
+                    g_setDragging = false;
+                    g_setDragRow = -1;
+                    g_layoutDirty = true;
+                }
                 if (g_pressedMediaButton.exchange(-1) != -1) {
                     g_layoutDirty = true;
                 }
@@ -28569,6 +30703,27 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_LBUTTONUP:
             {
+                if (g_setDragging) {
+                    if (g_setDragRow >= 0 && g_setDragRow < g_setRowCount) {
+                        const SetRowDef& def = kSetRows[g_setRowIds[g_setDragRow]];
+                        const float v = def.lo + g_setDragFrac * (def.hi - def.lo);
+                        if (def.scale == 0.0f) {
+                            wchar_t buf[32] = {};
+                            swprintf_s(buf, L"%.2f", v);
+                            Wh_SetStringValue(def.setKey, buf);
+                        } else {
+                            Wh_SetIntValue(def.setKey,
+                                           static_cast<int>(v * def.scale + 0.5f));
+                        }
+                        LoadSettings();
+                    }
+                    g_setDragging = false;
+                    g_setDragRow = -1;
+                    ReleaseCapture();
+                    g_layoutDirty = true;
+                    return 0;
+                }
+
                 if (g_scrubbing.load()) {
                     g_scrubbing = false;
                     ReleaseCapture();
@@ -28725,6 +30880,14 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 // swallow clicks near the bottom of the small card.
                 if (!ChatMiniMode()) {
                     const int dockTab = DockHitTest(xPos, yPos, g_settings);
+                    if (dockTab == kDockSettingsHit) {
+                        // The gear opens the settings popup window.
+                        g_pressedDockTab.store(kDockSettingsHit, std::memory_order_relaxed);
+                        g_dockPressedAtMs.store(GetTickCount64(), std::memory_order_relaxed);
+                        g_settingsWindow.Toggle();
+                        g_layoutDirty = true;
+                        return 0;
+                    }
                     if (dockTab == kDockTimerHit) {
                         g_pressedDockTab.store(kDockTimerHit, std::memory_order_relaxed);
                         g_dockPressedAtMs.store(GetTickCount64(), std::memory_order_relaxed);
@@ -29246,7 +31409,6 @@ DWORD WINAPI RenderThreadProc(void*) {
     double nextProgressPoll = 0.0;
     double nextSystemPoll = 0.0;
     double nextBrightnessPoll = 0.0;
-    double nextPrivacyPoll = 0.0;
     bool wasManuallyHidden = false;
     bool wasAutoHiddenParked = false;
     bool parkedForFullscreen = false;
@@ -29369,9 +31531,11 @@ DWORD WINAPI RenderThreadProc(void*) {
         }
 
         const double now = NowSeconds();
-        // True while a tab transition is genuinely being painted. The registry /
-        // device polls below run on this thread and can take several ms, which
-        // shows up as a hitch mid-animation, so they wait for the spring to settle.
+        // True while a tab transition is genuinely being painted. The device
+        // polls below run on this thread and can take several ms, which shows
+        // up as a hitch mid-animation, so they wait for the spring to settle.
+        // (The privacy registry walk moved to PrivacyThreadProc — same reason,
+        // permanently off this thread.)
         const bool tabBusy = g_tabAnimating.load(std::memory_order_relaxed) &&
                              (now - g_tabLastPaintAt.load(std::memory_order_relaxed)) < 0.25;
         // The island itself is resizing (spring state from the previous frame).
@@ -29388,10 +31552,6 @@ DWORD WINAPI RenderThreadProc(void*) {
         if (now >= nextProgressPoll) {
             UpdateProgressSnapshot();
             nextProgressPoll = now + 0.25;
-        }
-        if (!pollBusy && now >= nextPrivacyPoll) {
-            UpdatePrivacyIndicators();
-            nextPrivacyPoll = now + 2.0;  // poll every 2 s
         }
 
         bool timerJustCompleted = false;
@@ -29723,6 +31883,9 @@ DWORD WINAPI RenderThreadProc(void*) {
             }
         }
         if (chatOpen) isHidden = false;
+        if (g_setPopupVisible.load(std::memory_order_relaxed)) {
+            isHidden = false;   // the popup keeps the island (and its dock) up
+        }
 
         // A conversation that is finished should not keep a big card pinned over the
         // desktop for ever. Once the answer is in, nothing has been typed for a few
@@ -29775,6 +31938,9 @@ DWORD WINAPI RenderThreadProc(void*) {
             isFullscreen = newFullscreen;
             g_isFullscreen.store(isFullscreen, std::memory_order_relaxed);
             lastFullscreenCheck = now;
+            if (isFullscreen && g_setPopupVisible.load(std::memory_order_relaxed)) {
+                g_settingsWindow.Hide();   // a fullscreen game out-ranks the popup
+            }
         }
 
         // Reclaim the top of the z-order if another always-on-top window has
@@ -29812,8 +31978,9 @@ DWORD WINAPI RenderThreadProc(void*) {
         if (!pollBusy && now >= nextSystemPoll) {
             const bool needGpuStats = hwMonitorVisible;
             const bool needNetStats = hwMonitorVisible;  // net is only ever drawn in the HW dashboard
+            const bool needDiskAndForeground = hwMonitorVisible;
 
-            UpdateSystemSnapshot(needGpuStats, needNetStats);
+            UpdateSystemSnapshot(needGpuStats, needNetStats, needDiskAndForeground);
             if (!g_endpointVolume) {
                 g_volumeEndpointStale = true;  // no audio device yet, or binding failed
             }
@@ -30264,6 +32431,17 @@ DWORD WINAPI RenderThreadProc(void*) {
             renderer.Render(snapshot, renderSettings, primary, secondary,
                             widthSpring.value, heightSpring.value, nudgeSpring.value,
                             hover, pinned, now);
+            if (g_setPopupVisible.load(std::memory_order_relaxed)) {
+                g_settingsWindow.SetMaterial(renderer.CurrentMaterial());
+            }
+        }
+        // The settings popup presents every frame while open (hover, caret
+        // blink, slider drag); the island renderer's tokens ride along so the
+        // popup matches the palette.
+        if (g_setPopupVisible.load(std::memory_order_relaxed)) {
+            g_settingsWindow.EnsureFactories(renderer.D2DFactory(),
+                                             renderer.DWriteFactory());
+            g_settingsWindow.Render(snapshot, GetSettingsCopy(), now);
         }
 
         // --- Zero-CPU parking for auto-hidden states (idle timeout / fullscreen) ---
@@ -30271,7 +32449,8 @@ DWORD WINAPI RenderThreadProc(void*) {
         // so the shrink still animates before we cut over to OS-hidden.
         const bool wantsAutoHiddenPark =
             !g_manuallyHidden.load() && !pinned && !isHoverExpanded && !isTransientAlert &&
-            !privacyActive && !chatOpen && (isHidden || fullscreenSuppressed) &&
+            !privacyActive && !chatOpen && !g_setPopupVisible.load(std::memory_order_relaxed) &&
+            (isHidden || fullscreenSuppressed) &&
             widthSpring.value < 0.5f && heightSpring.value < 0.5f &&
             std::fabs(widthSpring.velocity) < 0.5f && std::fabs(heightSpring.velocity) < 0.5f;
 
@@ -30428,6 +32607,7 @@ bool StartThreads() {
     g_notificationThread = CreateThread(nullptr, 0, NotificationThreadProc, nullptr, 0, nullptr);
 #endif
     g_bluetoothThread = CreateThread(nullptr, 0, BluetoothThreadProc, nullptr, 0, nullptr);
+    g_privacyThread = CreateThread(nullptr, 0, PrivacyThreadProc, nullptr, 0, nullptr);
     SubscribeDndNotification();
     ChatStartWorker();
 
@@ -30444,7 +32624,7 @@ void StopThreads() {
         SetEvent(g_stopEvent);
     }
 
-    HANDLE handles[] = {g_renderThread, g_mediaThread, g_audioThread, g_lyricsThread, g_notificationThread, g_mouseThread, g_bluetoothThread};
+    HANDLE handles[] = {g_renderThread, g_mediaThread, g_audioThread, g_lyricsThread, g_notificationThread, g_mouseThread, g_bluetoothThread, g_privacyThread};
     for (HANDLE handle : handles) {
         if (handle) {
             WaitForSingleObject(handle, 3000);
@@ -30460,6 +32640,7 @@ void StopThreads() {
     g_mouseThread = nullptr;
     g_mouseThreadId = 0;
     g_bluetoothThread = nullptr;
+    g_privacyThread = nullptr;
 
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
@@ -30493,6 +32674,7 @@ BOOL WhTool_ModInit() {
         }
     }
     EnsureCalSelInit();
+    g_settingsWindow.Initialize();
     LoadTodos();
     LoadClipHistory();
     LoadChatHistoryFromDisk();
@@ -30513,6 +32695,7 @@ void WhTool_ModSettingsChanged() {
 }
 
 void WhTool_ModUninit() {
+    g_settingsWindow.Shutdown();
     if (g_hwnd) {
         PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
     }
