@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **33,170 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **32,749 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**
 (`python verify.py` runs the whole gate).
 
@@ -443,50 +443,16 @@ files load in `WhTool_ModInit` next to `LoadTodos()` / `LoadClipHistory()`.
 
 ---
 
-## 9. Assistant actions (chat → island control)
+## 9. Assistant actions (chat → island control) — REMOVED 2026-11-28
 
-The model cannot call into the mod, so it **asks**: one marker on its own line,
-`[[act: verb.arg]]`. Plain text, provider-agnostic, works with local models.
-
-```
-answer text ──► ChatExtractActions ──► clean text (bubble)  +  std::vector<command>
-                                        │
-                           on answer done, render thread: ChatRunAction(cmd) → label
-                                        │
-                    tail.note = label (accent, ChatTurn::acted)
-```
-
-| Verb | Effect | Bubble note |
-|---|---|---|
-| `timer.start N` / `timer.start break N` | `StartFocusTimer(N, isBreak)` (clamped 1–240) | "Focus timer 25 min" |
-| `timer.pause` / `timer.resume` | `ToggleTimerPause()`, no-op with a message if already in that state | "Timer paused" |
-| `timer.stop` | `StopFocusTimer()` | "Timer cleared" |
-| `tab.home/music/calendar/clipboard/hardware/lyrics/ask` | `SwitchToTabId` + expand; closes the chat latch unless the target is Ask | "Calendar" |
-| `media.play/pause/next/previous` | `SendMediaTransportCommand(1/2/0)` | "Play / pause" |
-| `todo.add TEXT` | today's list + `SaveTodos()` | "Added to today's to-dos" |
-| `clipboard.clear` | drops unpinned/unfavoured entries + save | "Clipboard cleared" |
-| `island.hide` / `island.show` | `g_manuallyHidden` + `Wh_SetIntValue` (closes the chat first) | "Island hidden" |
-| `chat.new` | `ChatStartNewSession()` | "New conversation" |
-| `theme.<id-or-label>` | `Wh_SetIntValue(ColorThemeV2)` + `LoadSettings()` | palette label |
-
-Prompt assembly: `ChatActionBrief()` lists the vocabulary (theme names generated from
-`kThemePalettes`, so they cannot go stale); `ChatStateDigest()` adds a live one-liner
-(timer left, now playing, DND, open to-dos) so "how long is left?" answers correctly.
-
-Rules already enforced in code:
-- A marker still streaming (`[[act: ti`) is swallowed from its line start — never painted.
-- Markers plus their surrounding newlines are removed; the bubble shows prose only.
-- Unknown verbs are dropped silently; a reply that is *only* a marker becomes a bubble
-  whose text is the action line (nothing ever renders empty).
-- The action note is painted in the accent because it reports something that happened.
-
-**To add a verb:** extend `ChatActionBrief()` (one literal example line is worth more than
-a paragraph to small models), add a branch in `ChatRunAction` returning a label, keep the
-`verb.sub arg` tokenisation (dots/colons/underscores all become spaces), and add a row to
-the table above. Any new state change must also set `g_layoutDirty` and, if persisted, go
-through `Wh_SetIntValue` + `LoadSettings()`.
-
----
+The whole `[[act: ...]]` pipeline (ChatExtractActions, ChatRunAction,
+ChatActionBrief, the parked-action globals, ChatTurn::acted and the acted note
+row) was removed at the user's request — the model-operates-the-island
+capability was of no use and the vocabulary bloated every prompt with
+theme/timer/tab instructions. Answers are pure text now; `ChatStateDigest()`
+still rides along with the system prompt so "how long is left?" keeps working
+(context, not capability). The `ChatTurn::note` field and its submit/fallback
+writers remain because the DIWLIVE 1 save format carries it.
 
 ## 10. Traps (each one has already bitten once)
 
@@ -615,7 +581,8 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Bubble material, grouping, springs, typing matrix, open-by-clip | unverified | user has not seen this pass rendered yet |
 | Flicker (the whole saga) | **PASS** | root cause = legacy accent blur surface under a layered island. Superseded: the whole material feature is now REMOVED and the card is a solid fill, so no DWM material surface exists at all. `grep FLICK\|BISECT\|flickReason\|DwmBackdrop\|BackdropMaterial` = 0 |
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
-| Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before; `tab.*` now sets `g_pinnedExpanded` too so the tab survives the cursor being elsewhere |
+| Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | removed | 2026-11-28, user request — the whole `[[act: ...]]` pipeline deleted; see §9 and the top §14 entry |
+| Chat redesign round (white accent everywhere in chat, pill composer, equal send-btn margins, starters + "Answers appear here" gone, action system removed, chat-entry focus fix) | unverified | every stage compile-gated 0/0 via verify.py; details in the top §14 entry |
 | Settings popup window (dock gear button): sidebar categories, iOS toggles/dropdowns/sliders/steppers/fields, all settings via `Set.*` overrides, white accent | unverified | own layered window (class `SettingsWindow`), see the top §14 entry; overrides shadow the Windhawk editor per key, popup shows effective values |
 | FIX_TASKS round (overrides wired for 6 toggles + monitor + 2 steppers, Answer-source dd, styled progress bar, emoji surrogates, SSE CRLF, ModUninit order, locked g_settings reads, Space hotkey) | unverified | fixes.txt spec followed task-by-task, each compile-gated 0/0; Phase 1 crash fixes verified already present; details in the top §14 entry |
 | Audit round 2026-11-27 (assistant tab expansion, archive keeps newest 15, WM_MOUSELEAVE hover clears, carousel trap-14, dock chip hit geometry, CHATCLICK removed, misc cleanups) | unverified | all compile 0/0; details in the top §14 entry |
@@ -680,6 +647,45 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Chat redesign round: white accent, pill composer, starters + "Answers appear here" gone, action system removed, chat-entry focus fix (compile 0/0, pending PASS)
+- **White is the chat accent** (user: "white as the accent color in chat bubbles to
+  the send btns everywhere"). New file-scope tokens next to `ChatBubble`:
+  `kChatAccent` (pure white) + `kChatAccentInk` (near-black, readable on white —
+  the same job the timer band's ink does on its white pill). Every accent use
+  inside the two chat surfaces switched: send disc white with a dark arrow
+  (ghost grey stop-disc + white glyph unchanged while streaming), **user bubbles
+  white with dark ink**, both carets + the selection wash white, model/thinking
+  chip open-state outline, dropdown selected dot + label, history page's
+  newest-conversation dot, answer-ready card icon + source label. The island's
+  other tabs keep the theme accent — `currentAccent_` is untouched outside chat.
+- **Composer is a full pill**: `DrawChatField` rounds the field at
+  `height * 0.5` in both surfaces; the fixed `ChatLayout::kComposerRadius 13`
+  is gone. **Send-button margins equalised**: `ChatSendRect` insets the disc by
+  `(fieldH - d) / 2` instead of a fixed 8px — 7/7/7 in the tab (42px composer,
+  28px disc), 6/6/6 in the mini (36px input, 24px disc), 4/4/4 in the squeezed
+  32px mini; one rule, same margins top/bottom/right everywhere.
+- **Starter chips removed** (main chat): `kChatStarters`, `g_chatExampleRects`,
+  their click + HAND-cursor branches and `DrawChatGhostPill` deleted; the empty
+  state is now just the sparkle + "Ask anything", re-centred on the transcript.
+  **"Answers appear here" removed** (mini): the empty transcript draws nothing.
+- **Assistant action system removed** (user: the capabilities are of no use):
+  `ChatRunAction`, `ChatExtractActions`, `ChatActionBrief`, the parked-action
+  globals (`g_chatPendingActs`/`g_chatPendingActsFor`), `ChatTurn::acted`, the
+  acted note row, and the `[[act: ...]]` vocabulary in the system prompt — the
+  model can no longer start timers / switch tabs / clear the clipboard; answers
+  are pure text. `ChatStateDigest` stays (context, not capability). The `note`
+  field + its submit/fallback writers stay (the DIWLIVE 1 save format carries
+  it). Net −421 lines.
+- **Chat-entry focus fix** (user bug: "if a user is on a text box already even
+  if we open ai tab ... the user should be able to type on ai chat box"): new
+  `CommitEditsForChatEntry()` (commits the timer hero edit + the to-do row edit;
+  both no-ops when inactive) called from `SwitchToTabId` when the destination is
+  the Ask tab and from `StepIdleTab` when the wheel lands on Ask — dock, wheel
+  and hotkey entry all leave the composer receiving keystrokes, since the
+  WndProc routing chain (timer edit → lookup → chat → todo) previously let a
+  still-active timer edit eat everything.
+- clang 0/0 via `verify.py` after each stage; CRLF = 0; YAML block byte-untouched.
 
 ### Feature round: home-tab chrome — gear moves home, battery chip, DND moon, to-dos-left chip, now-playing line (compile 0/0, pending PASS)
 - **Gear moved from the dock to the home tab**: the dock's pseudo-slot

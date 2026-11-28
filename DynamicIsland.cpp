@@ -802,7 +802,6 @@ namespace ChatLayout {
 
     // Composer: one rounded field with the send / stop button inside it.
     constexpr float kComposerH = 42.0f;
-    constexpr float kComposerRadius = 13.0f;
     constexpr float kComposerGap = 8.0f;
     constexpr float kHintH = 14.0f;
 
@@ -1722,7 +1721,6 @@ struct ChatTurn {
     bool animPlaced = false;
     double shownAt = 0.0;      // first frame the bubble existed (send rise)
     double textAt = 0.0;       // first token landed (the answer opening)
-    bool acted = false;        // the note is an action result, not a model name
 };
 
 struct ChatUiState {
@@ -1759,7 +1757,6 @@ bool g_chatMenuFresh = true;                 // open on the page holding the cho
 std::vector<D2D1_RECT_F> g_chatMenuItems;
 std::vector<int> g_chatMenuActions;          // parallel to g_chatMenuItems
 D2D1_RECT_F g_chatClearRect = {};            // "New chat" button in the tab header
-D2D1_RECT_F g_chatExampleRects[3] = {};      // tappable starter prompts (empty state)
 D2D1_RECT_F g_chatHistoryRect = {};          // "History" pill in the tab header
 D2D1_RECT_F g_chatJumpRect = {};             // "Latest" pill, shown when scrolled up
 D2D1_RECT_F g_chatCardRect = {};             // card the chat painted into last frame
@@ -2601,6 +2598,17 @@ void RememberCurrentTab() {
 // Moves the dashboard one tab (+1 = next, -1 = previous). Clamped at both ends:
 // pushing past the first or last tab is ignored completely (no wrap, no bounce),
 // so a free-spinning wheel or touchpad inertia can never make the edge tabs twitch.
+void CommitTimerEdit(HWND hwnd, bool restoreFocus);
+void CommitTodoEdit(HWND hwnd);
+// Entering the conversation hands the keyboard to the chat composer. An edit
+// left active on another tab (timer hero, to-do row) would swallow keystrokes
+// in the WndProc routing chain before they ever reached the chat, so entering
+// the chat commits it first -- exactly what a click-away does.
+void CommitEditsForChatEntry() {
+    CommitTimerEdit(g_hwnd, false);
+    CommitTodoEdit(g_hwnd);
+}
+
 void StepIdleTab(int direction) {
     const Settings settings = GetSettingsCopy();
     const int count = std::max(1, ActiveTabCount(settings));
@@ -2609,6 +2617,7 @@ void StepIdleTab(int direction) {
         return;
     }
     g_idleTab = next;
+    if (ExpandedTabIdAt(settings, next) == 6) CommitEditsForChatEntry();
     RememberCurrentTab();
     g_layoutDirty = true;
 }
@@ -2619,6 +2628,7 @@ void SwitchToTabId(int tabId) {
     const int idx = TabIndexOfId(settings, tabId);
     if (idx < 0) return;
     g_idleTab = idx;
+    if (tabId == 6) CommitEditsForChatEntry();
     RememberCurrentTab();
     g_layoutDirty = true;
 }
@@ -12829,8 +12839,6 @@ std::mutex g_chatStreamMutex;
 std::wstring g_chatStreamText;
 std::atomic<uint64_t> g_chatStreamId{0};
 std::atomic<bool> g_chatStreamDone{true};
-std::vector<std::wstring> g_chatPendingActs;   // actions found in the live answer
-uint64_t g_chatPendingActsFor = 0;             // request they belong to
 std::atomic<unsigned> g_chatStreamRev{0};
 std::atomic<bool> g_chatFallback{false};   // the last answer was retried on the configured model
 std::wstring g_chatFallbackModel;          // guarded by g_chatStreamMutex
@@ -13540,15 +13548,6 @@ bool ChatEndpointIsLocal(const std::wstring& url) {
     return false;
 }
 
-// Prompts that describe what this chat actually does. The old set promised to read
-// the screen and the clipboard, which the composer does not do: a starter that
-// cannot work is worse than no starter at all.
-const wchar_t* const kChatStarters[3] = {
-    L"Start a 25 minute timer",
-    L"Summarise this text",
-    L"Open my clipboard",
-};
-
 // "New chat": stop whatever is streaming and clear the transcript. The chosen
 // model and thinking level survive, since those are preferences, not chat state.
 void ChatStartNewSession() {
@@ -13595,7 +13594,6 @@ void ChatStartNewSession() {
     ui.scroll = 0.0f;
     g_chatClearRect = {};
     g_chatJumpRect = D2D1_RECT_F{};
-    for (int i = 0; i < 3; ++i) g_chatExampleRects[i] = D2D1_RECT_F{};
     ChatMarkTurnsDirty();
 }
 
@@ -13835,13 +13833,15 @@ void ChatChipSize(const D2D1_RECT_F& field, float* w, float* h) {
 }
 
 // The composer's send button, exactly where DrawChatField paints it: a circle
-// inset 8px from the field's right edge, so the thing you can click is the thing
-// you can see.
+// centred in the pill with equal margins top / bottom / right, so the thing you
+// can click is the thing you can see and the pill reads balanced in both the
+// tab composer and the compact card.
 D2D1_RECT_F ChatSendRect(const D2D1_RECT_F& field) {
     float d = 28.0f, dh = 28.0f;
     ChatChipSize(field, &d, &dh);
     const float midY = (field.top + field.bottom) * 0.5f;
-    const float cx = field.right - 8.0f - d * 0.5f;
+    const float m = std::max(4.0f, ((field.bottom - field.top) - d) * 0.5f);
+    const float cx = field.right - m - d * 0.5f;
     return D2D1::RectF(cx - d * 0.5f, midY - d * 0.5f, cx + d * 0.5f, midY + d * 0.5f);
 }
 
@@ -14023,19 +14023,6 @@ bool HandleChatClick(int x, int y) {
         return true;
     }
 
-
-    if (!mini && !g_chatHistoryOpen) {
-        for (int i = 0; i < 3; ++i) {
-            const D2D1_RECT_F pr = g_chatExampleRects[i];
-            if (hitRect(pr, pt.x, pt.y, 2.0f)) {
-                ui.draft = Loc(kChatStarters[i]);
-                ui.caret = ui.draft.size();
-                ui.selectAll = false;
-                g_layoutDirty = true;
-                return true;
-            }
-        }
-    }
 
     const D2D1_RECT_F field = ChatFieldRect(pt);
     const D2D1_RECT_F send = ChatSendRect(field);
@@ -14531,43 +14518,6 @@ void ChatSyncKeyboard() {
 // Called once per frame on the render thread: grabs or releases the keyboard,
 // starts the request for a pending bubble, and drains whatever the worker has
 // published since the last frame.
-// ── Island actions ──────────────────────────────────────────────────────────
-// The model cannot touch the mod, so it asks: one marker on its own line, e.g.
-//   [[act: timer.start 25]]
-// ChatExtractActions takes those markers out of the visible answer, and
-// ChatRunAction performs them on the render thread once the answer settles.
-bool ChatExtractActions(const std::wstring& in, std::wstring* clean,
-                        std::vector<std::wstring>* acts);
-std::wstring ChatRunAction(const std::wstring& cmd);
-
-// Appended to whatever system prompt the user configured: the action vocabulary.
-// Deliberately short and shaped like commands, because small local models follow a
-// list of literal examples far better than a paragraph of instructions.
-std::wstring ChatActionBrief() {
-    std::wstring out =
-        L"\n\nYou can operate this desktop island. When the user asks for one of the actions "
-        L"below, still answer them in one short sentence, then add ONE marker on its own line at "
-        L"the very end, written exactly like the examples. Never explain the marker, never show "
-        L"the syntax, and never invent an action.\n"
-        L"[[act: timer.start 25]] starts a focus timer (1-240 minutes)\n"
-        L"[[act: timer.start break 5]] starts a break timer\n"
-        L"[[act: timer.pause]] [[act: timer.resume]] [[act: timer.stop]]\n"
-        L"[[act: tab.home]] [[act: tab.music]] [[act: tab.calendar]] [[act: tab.clipboard]] "
-        L"[[act: tab.hardware]] [[act: tab.lyrics]] [[act: tab.ask]]\n"
-        L"[[act: media.play]] [[act: media.pause]] [[act: media.next]] [[act: media.previous]]\n"
-        L"[[act: todo.add Buy milk]] adds a to-do for today\n"
-        L"[[act: clipboard.clear]] removes unpinned clipboard entries\n"
-        L"[[act: island.hide]] [[act: island.show]]\n"
-        L"[[act: chat.new]] starts a new conversation\n"
-        L"[[act: theme.NAME]] switches the palette. Valid names: ";
-    for (int i = 0; i < static_cast<int>(ARRAYSIZE(kThemePalettes)); ++i) {
-        if (i) out += L", ";
-        out += kThemePalettes[i].id;
-    }
-    out += L".\nIf the request matches no action, answer normally with no marker at all.";
-    return out;
-}
-
 // A compact snapshot of what the island currently knows, so "what is left on my
 // timer?" and "what am I listening to?" can be answered without guessing.
 std::wstring ChatStateDigest() {
@@ -14679,11 +14629,10 @@ void ChatPump() {
             job.baseUrl = settings.lookupBaseUrl;
             job.apiKey = settings.lookupApiKey;
             job.customHeaders = settings.lookupHeaders;
-            // The action vocabulary and a snapshot of the island ride along with
-            // whatever system prompt the user configured, so "start a 10 minute
-            // timer" and "how long is left?" both work with any model.
+            // A snapshot of the island rides along with whatever system prompt
+            // the user configured, so "how long is left on my timer?" works with
+            // any model.
             job.system = settings.lookupSystemPrompt;
-            job.system += ChatActionBrief();
             job.system += ChatStateDigest();
             job.thinking = ChatThinkingLevel(settings);
             job.effort = ChatEffortFor(settings);
@@ -14719,8 +14668,6 @@ void ChatPump() {
             }
             g_chatJobCv.notify_one();
             ui.requestId = id;
-            g_chatPendingActs.clear();
-            g_chatPendingActsFor = 0;
         }
         return;
     }
@@ -14747,17 +14694,8 @@ void ChatPump() {
             std::lock_guard<std::mutex> lock(g_chatStreamMutex);
             text = g_chatStreamText;
         }
-        // Markers are commands, not prose: strip them before the bubble ever sees
-        // them, and park them until the answer settles and they can be executed.
-        std::vector<std::wstring> acts;
-        std::wstring shown;
-        ChatExtractActions(text, &shown, &acts);
-        if (!acts.empty()) {
-            g_chatPendingActs = std::move(acts);
-            g_chatPendingActsFor = ui.requestId;
-        }
-        if (shown != tail.text) {
-            tail.text = std::move(shown);
+        if (text != tail.text) {
+            tail.text = std::move(text);
             tail.pending = false;
             ChatMarkTurnsDirty();
         }
@@ -14777,29 +14715,7 @@ void ChatPump() {
                         L"  \u00b7  fallback";
         }
 
-        // Do what the answer asked for. Each action reports the line the bubble
-        // shows, so the conversation records what happened, not just what was said.
-        std::vector<std::wstring> acts;
-        // Compare before the request id is cleared. It used to be zeroed first,
-        // so this never matched and extracted actions never executed.
-        if (g_chatPendingActsFor == ui.requestId) {
-            acts.swap(g_chatPendingActs);
-            g_chatPendingActsFor = 0;
-        }
         ui.requestId = 0;
-        std::wstring acted;
-        for (const std::wstring& a : acts) {
-            const std::wstring label = ChatRunAction(a);
-            if (label.empty()) continue;
-            if (!acted.empty()) acted += L"  \u00b7  ";
-            acted += label;
-        }
-        if (!acted.empty()) {
-            tail.note = acted;
-            tail.acted = true;
-            if (tail.text.empty()) tail.text = acted;   // reply was only a command
-            SaveChatLiveToDisk();
-        }
         ChatMarkTurnsDirty();
 
         // Answer-ready toast: the pill says the reply arrived, and a click jumps
@@ -17229,279 +17145,6 @@ void SendMediaTransportCommand(int cmd) {
     });
 }
 
-// Pulls "[[act: ...]]" markers out of an answer. Returns true when at least one
-// was found; `clean` is what the bubble shows, `acts` is what gets executed.
-// A marker still being streamed is swallowed from its line start, so a half-typed
-// "[[act: ti" can never appear mid-answer.
-bool ChatExtractActions(const std::wstring& in, std::wstring* clean,
-                        std::vector<std::wstring>* acts) {
-    std::wstring out;
-    out.reserve(in.size());
-    bool found = false;
-    size_t i = 0;
-    while (i < in.size()) {
-        if (in[i] == L'[' && i + 6 <= in.size() &&
-            _wcsnicmp(in.c_str() + i, L"[[act:", 6) == 0) {
-            const size_t close = in.find(L"]]", i + 6);
-            if (close == std::wstring::npos) break;   // still arriving
-            std::wstring cmd = in.substr(i + 6, close - i - 6);
-            while (!cmd.empty() && iswspace(cmd.front())) cmd.erase(cmd.begin());
-            while (!cmd.empty() && iswspace(cmd.back())) cmd.pop_back();
-            // The newline(s) the model put around the marker go with it.
-            while (!out.empty() && (out.back() == L' ' || out.back() == L'\t')) out.pop_back();
-            if (!cmd.empty()) {
-                if (acts) acts->push_back(cmd);
-                found = true;
-            }
-            i = close + 2;
-            while (i < in.size() && (in[i] == L'\r' || in[i] == L'\n')) ++i;
-            while (i < in.size() && (in[i] == L' ' || in[i] == L'\t')) ++i;
-            continue;
-        }
-        out.push_back(in[i++]);
-    }
-    while (!out.empty() && iswspace(out.back())) out.pop_back();
-    while (!out.empty() && iswspace(out.front())) out.erase(out.begin());
-    if (clean) *clean = out;
-    return found;
-}
-
-// Executes one action and returns the line the bubble shows under the answer, or
-// an empty string when the command is unknown (unknown commands are dropped in
-// silence rather than reported as an error the user cannot act on).
-std::wstring ChatRunAction(const std::wstring& rawCmd) {
-    std::wstring cmd = rawCmd;
-    while (!cmd.empty() && iswspace(cmd.front())) cmd.erase(cmd.begin());
-    while (!cmd.empty() && iswspace(cmd.back())) cmd.pop_back();
-    if (cmd.empty()) return L"";
-
-    // "timer.start 25", "timer start 25" and "timer_start:25" are the same command.
-    std::wstring key;
-    key.reserve(cmd.size());
-    for (const wchar_t c : cmd) {
-        if (c == L'.' || c == L':' || c == L'_' || c == L'-') key.push_back(L' ');
-        else key.push_back(static_cast<wchar_t>(towlower(c)));
-    }
-    const size_t p1 = key.find(L' ');
-    const std::wstring verb = key.substr(0, p1 == std::wstring::npos ? key.size() : p1);
-    std::wstring sub, rest0, rest1;
-    if (p1 != std::wstring::npos) {
-        size_t a = key.find_first_not_of(L' ', p1);
-        const size_t subEnd = a == std::wstring::npos ? std::wstring::npos : key.find(L' ', a);
-        sub = a == std::wstring::npos ? L"" : key.substr(a, subEnd - a);
-
-        // Same split on the original text, so a to-do keeps its capitalisation.
-        size_t o = cmd.find_first_of(L" \t");
-        rest0 = o == std::wstring::npos ? L"" : cmd.substr(o + 1);
-        while (!rest0.empty() && iswspace(rest0.front())) rest0.erase(rest0.begin());
-        if (!rest0.empty()) {
-            size_t o2 = rest0.find_first_of(L" \t");
-            rest1 = o2 == std::wstring::npos ? L"" : rest0.substr(o2 + 1);
-            while (!rest1.empty() && iswspace(rest1.front())) rest1.erase(rest1.begin());
-        }
-    }
-    const auto has = [](const std::wstring& v, const wchar_t* prefix) {
-        return v.rfind(prefix, 0) == 0;
-    };
-    wchar_t buf[128] = {};
-
-    if (verb == L"timer" || verb == L"focus" || verb == L"pomodoro") {
-        const bool wantBreak = sub.find(L"break") != std::wstring::npos ||
-                               rest0.find(L"break") != std::wstring::npos ||
-                               rest0.find(L"rest") != std::wstring::npos;
-        if (has(sub, L"pause") || has(sub, L"hold") || has(sub, L"resume") ||
-            has(sub, L"continue") || has(sub, L"unpause")) {
-            TimerSnapshot t;
-            {
-                std::lock_guard<std::mutex> lock(g_stateMutex);
-                t = g_state.timer;
-            }
-            if (!t.active) return Loc(L"No timer running");
-            const bool wantResume = has(sub, L"resume") || has(sub, L"continue") ||
-                                    has(sub, L"unpause");
-            if (t.running == wantResume) {
-                // Already in the requested state: say so instead of flipping it.
-                return Loc(t.running ? L"Timer is already running" : L"Timer is already paused");
-            }
-            ToggleTimerPause();
-            g_layoutDirty = true;
-            return Loc(wantResume ? L"Timer resumed" : L"Timer paused");
-        }
-        if (has(sub, L"stop") || has(sub, L"clear") || has(sub, L"cancel") ||
-            has(sub, L"end") || has(sub, L"reset")) {
-            StopFocusTimer();
-            g_layoutDirty = true;
-            return Loc(L"Timer cleared");
-        }
-        bool isBreak = wantBreak;
-        int minutes = 0;
-        for (const wchar_t* p = rest1.c_str(); *p; ++p) {
-            if (iswdigit(*p)) {
-                minutes = static_cast<int>(wcstol(p, nullptr, 10));
-                break;
-            }
-        }
-        if (minutes <= 0) {
-            for (const wchar_t* p = rest0.c_str(); *p; ++p) {
-                if (iswdigit(*p)) {
-                    minutes = static_cast<int>(wcstol(p, nullptr, 10));
-                    break;
-                }
-            }
-        }
-        if (minutes <= 0) minutes = isBreak ? 5 : 25;
-        minutes = std::min(minutes, 240);
-        StartFocusTimer(minutes, isBreak);
-        g_layoutDirty = true;
-        swprintf_s(buf, Loc(isBreak ? L"Break timer %d min" : L"Focus timer %d min"), minutes);
-        return buf;
-    }
-
-    if (verb == L"tab" || verb == L"open" || verb == L"switch" || verb == L"show") {
-        static const struct {
-            const wchar_t* name;
-            int id;
-            const wchar_t* label;
-        } kTargets[] = {
-            {L"home", 0, L"Home"},           {L"dashboard", 0, L"Home"},
-            {L"music", 1, L"Music"},         {L"media", 1, L"Music"},
-            {L"player", 1, L"Music"},        {L"lyrics", 5, L"Lyrics"},
-            {L"calendar", 2, L"Calendar"},   {L"todo", 2, L"Calendar"},
-            {L"todos", 2, L"Calendar"},      {L"tasks", 2, L"Calendar"},
-            {L"clipboard", 3, L"Clipboard"}, {L"history", 3, L"Clipboard"},
-            {L"hardware", 4, L"Hardware"},   {L"system", 4, L"Hardware"},
-            {L"stats", 4, L"Hardware"},      {L"ask", 6, L"Ask"},
-            {L"chat", 6, L"Ask"},            {L"ai", 6, L"Ask"},
-        };
-        for (const auto& t : kTargets) {
-            if (sub != t.name && rest0 != t.name) continue;
-            const Settings settings = GetSettingsCopy();
-            if (TabIndexOfId(settings, t.id) < 0) return Loc(L"That tab is switched off");
-            if (t.id == 6) {
-                ChatEnterMini(false);
-            } else {
-                // Navigating away is a deliberate exit from the conversation; the
-                // chat latch would otherwise keep the card drawn over the new tab.
-                ChatCloseSurface();
-            }
-            SwitchToTabId(t.id);
-            // Pinned, not just click-expanded: the loop drops g_clickExpanded on
-            // the next frame when the cursor is away from the island -- the state
-            // an assistant action almost always runs in -- so the tab opened and
-            // collapsed straight back. Same fix the Alt+V hotkey needed.
-            g_clickExpanded = true;
-            g_pinnedExpanded = true;
-            g_layoutDirty = true;
-            TriggerNudge();
-            return t.label;
-        }
-        return L"";
-    }
-
-    if (verb == L"media" || verb == L"music" || verb == L"player") {
-        if (has(sub, L"next") || has(sub, L"skip")) {
-            SendMediaTransportCommand(2);
-            return Loc(L"Next track");
-        }
-        if (has(sub, L"prev") || has(sub, L"back")) {
-            SendMediaTransportCommand(0);
-            return Loc(L"Previous track");
-        }
-        if (has(sub, L"play") || has(sub, L"pause") || has(sub, L"toggle") ||
-            has(sub, L"resume") || has(sub, L"stop")) {
-            SendMediaTransportCommand(1);
-            return Loc(L"Play / pause");
-        }
-        return L"";
-    }
-
-    if (verb == L"todo" || verb == L"task" || verb == L"remind") {
-        std::wstring text = rest1.empty() ? rest0 : rest1;
-        if (has(text, L"add") || has(text, L"new") || has(text, L"create")) {
-            size_t q = text.find(L' ');
-            text = q == std::wstring::npos ? L"" : text.substr(q + 1);
-            while (!text.empty() && iswspace(text.front())) text.erase(text.begin());
-        }
-        if (text.empty()) return L"";
-        SYSTEMTIME st{};
-        GetLocalTime(&st);
-        const std::wstring key = CalDateKey(st.wYear, st.wMonth, st.wDay);
-        {
-            std::lock_guard<std::mutex> lock(g_panelDataMutex);
-            TodoItem item;
-            item.text = text;
-            g_todos[key].push_back(std::move(item));
-        }
-        SaveTodos();
-        g_layoutDirty = true;
-        return Loc(L"Added to today's to-dos");
-    }
-
-    if (verb == L"clipboard") {
-        if (has(sub, L"clear") || has(sub, L"empty") || has(sub, L"clean")) {
-            {
-                std::lock_guard<std::mutex> lock(g_panelDataMutex);
-                g_clipHistory.erase(
-                    std::remove_if(g_clipHistory.begin(), g_clipHistory.end(),
-                                   [](const ClipItem& it) { return !it.pin && !it.fav; }),
-                    g_clipHistory.end());
-            }
-            g_clipScrollTarget = 0.0f;
-            g_clipScroll = 0.0f;
-            g_clipHover = 0;
-            ClipHistoryChanged();
-            g_layoutDirty = true;
-            return Loc(L"Clipboard cleared");
-        }
-        return L"";
-    }
-
-    if (verb == L"island" || verb == L"hide" || verb == L"show") {
-        const bool hide = verb == L"hide" || has(sub, L"hide");
-        const bool show = verb == L"show" || has(sub, L"show");
-        if (!hide && !show) return L"";
-        if (hide) ChatCloseSurface();   // close the chat first so the latch agrees
-        g_manuallyHidden = hide;
-        Wh_SetIntValue(L"ManuallyHidden", hide ? 1 : 0);
-        g_layoutDirty = true;
-        return Loc(hide ? L"Island hidden" : L"Island shown");
-    }
-
-    if (verb == L"chat" || verb == L"ask") {
-        if (has(sub, L"new") || has(sub, L"reset") || has(sub, L"clear")) {
-            ChatStartNewSession();
-            ChatEnterMini(false);
-            return Loc(L"New conversation");
-        }
-        return L"";
-    }
-
-    if (verb == L"theme" || verb == L"palette" || verb == L"color" || verb == L"colour") {
-        const std::wstring want = sub.empty() ? rest0 : sub;
-        if (want.empty()) return L"";
-        std::wstring wantLower;
-        for (const wchar_t c : want) wantLower.push_back(static_cast<wchar_t>(towlower(c)));
-        for (int i = 0; i < static_cast<int>(ARRAYSIZE(kThemePalettes)); ++i) {
-            std::wstring id;
-            for (const wchar_t* p = kThemePalettes[i].id; *p; ++p) {
-                id.push_back(static_cast<wchar_t>(towlower(*p)));
-            }
-            std::wstring label;
-            for (const wchar_t* p = kThemePalettes[i].label; *p; ++p) {
-                label.push_back(static_cast<wchar_t>(towlower(*p)));
-            }
-            if (wantLower != id && label.find(wantLower) == std::wstring::npos) continue;
-            Wh_SetIntValue(kThemeValueName, i);
-            LoadSettings();
-            g_layoutDirty = true;
-            return kThemePalettes[i].label;
-        }
-        return L"";
-    }
-
-    return L"";
-}
-
 struct WindowSearch {
     std::wstring targetTitle;
     std::wstring targetApp;
@@ -18177,6 +17820,13 @@ constexpr float kFadeSeconds = 0.12f;
 constexpr float kOpenSeconds = 0.56f;
 constexpr float kTypingSize = 34.0f;
 }  // namespace ChatBubble
+
+// The chat surfaces use white as their accent — send disc, user bubbles, carets,
+// chips, menus — regardless of the island's accent colour. kChatAccentInk is the
+// dark ink that stays readable on those white fills (same job as the timer
+// band's ink-on-white pill).
+const D2D1_COLOR_F kChatAccent = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+const D2D1_COLOR_F kChatAccentInk = D2D1::ColorF(0.04f, 0.05f, 0.08f);
 
 class Renderer {
    public:
@@ -23441,7 +23091,7 @@ class Renderer {
             // visible owner.
             target_->DrawRoundedRectangle(
                 D2D1::RoundedRect(pill, r, r),
-                AcquireBrush(WithAlpha(currentAccent_, 0.85f * settingsOpacity_)), 1.0f);
+                AcquireBrush(WithAlpha(kChatAccent, 0.85f * settingsOpacity_)), 1.0f);
         }
         if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -23451,27 +23101,6 @@ class Renderer {
                                            pill.bottom),
                                AcquireBrush(WithAlpha(material_.textSecondary,
                                                       (0.86f + 0.14f * hover) * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        }
-    }
-
-    // A quiet, secondary pill: the starter prompts on the empty transcript. Fainter
-    // than the header pills so the accent stays on the composer's send button.
-    void DrawChatGhostPill(D2D1_RECT_F pill, const std::wstring& label) {
-        const float r = (pill.bottom - pill.top) * 0.5f;
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(pill, r, r),
-            AcquireBrush(WithAlpha(material_.textTertiary, 0.11f * settingsOpacity_)));
-        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf,
-                               D2D1::RectF(pill.left + 2.0f, pill.top, pill.right - 2.0f,
-                                           pill.bottom),
-                               AcquireBrush(WithAlpha(material_.textSecondary,
-                                                      0.88f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -23630,7 +23259,7 @@ class Renderer {
             float textLeft = cell.left + 10.0f;
             if (!isFooter && row.selected) {
                 if (ID2D1SolidColorBrush* dot = AcquireBrush(
-                        WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                        WithAlpha(kChatAccent, 0.95f * settingsOpacity_))) {
                     target_->FillEllipse(
                         D2D1::Ellipse(
                             D2D1::Point2F(cell.left + 6.0f, (cell.top + cell.bottom) * 0.5f),
@@ -23647,7 +23276,7 @@ class Renderer {
             target_->DrawTextW(
                 label.c_str(), static_cast<UINT32>(label.size()), tf,
                 D2D1::RectF(textLeft, cell.top, cell.right - 8.0f, cell.bottom),
-                AcquireBrush(WithAlpha(accent ? currentAccent_
+                AcquireBrush(WithAlpha(accent ? kChatAccent
                                               : (isFooter ? material_.textSecondary
                                                           : material_.textPrimary),
                                        (accent ? 0.95f : (isFooter ? 0.80f : 0.92f)) *
@@ -23682,7 +23311,7 @@ class Renderer {
     // right. Same field geometry language as DrawLookupField.
     void DrawChatField(D2D1_RECT_F field, double now, const wchar_t* placeholder,
                        bool compact) {
-        DrawCard(field, ChatLayout::kComposerRadius, true);
+        DrawCard(field, (field.bottom - field.top) * 0.5f, true);
         const float midY = (field.top + field.bottom) * 0.5f;
 
         // Alignment is inherited state on the shared DWrite formats, and other
@@ -23704,14 +23333,14 @@ class Renderer {
         const float discR = discD * 0.5f;
         const bool sending = g_chatUi.streaming;
         if (ID2D1SolidColorBrush* disc = AcquireBrush(
-                WithAlpha(sending ? material_.textTertiary : currentAccent_,
+                WithAlpha(sending ? material_.textTertiary : kChatAccent,
                           (sending ? 0.20f : 0.95f) * settingsOpacity_))) {
             target_->FillEllipse(
                 D2D1::Ellipse(D2D1::Point2F((chip.left + chip.right) * 0.5f, midY), discR, discR),
                 disc);
         }
         if (ID2D1SolidColorBrush* ink = AcquireBrush(
-                WithAlpha(sending ? material_.textPrimary : D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                WithAlpha(sending ? material_.textPrimary : kChatAccentInk,
                           0.96f * settingsOpacity_))) {
             const float ccx = (chip.left + chip.right) * 0.5f;
             DrawSymbol(D2D1::Point2F(ccx, midY), discD * (sending ? 0.56f : 0.50f),
@@ -23734,7 +23363,7 @@ class Renderer {
                 std::fmod(std::max(0.0, now - g_chatUi.caretResetAt), 1.0);
             if (emptyBlink < 0.55) {
                 if (ID2D1SolidColorBrush* cb = AcquireBrush(
-                        WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                        WithAlpha(kChatAccent, 0.95f * settingsOpacity_))) {
                     target_->FillRectangle(
                         D2D1::RectF(areaLeft, midY - 9.0f, areaLeft + 1.5f, midY + 9.0f), cb);
                 }
@@ -23762,7 +23391,7 @@ class Renderer {
 
                 if (g_chatUi.selectAll) {
                     if (ID2D1SolidColorBrush* sel = AcquireBrush(
-                            WithAlpha(currentAccent_, 0.32f * settingsOpacity_))) {
+                            WithAlpha(kChatAccent, 0.32f * settingsOpacity_))) {
                         target_->FillRoundedRectangle(
                             D2D1::RoundedRect(
                                 D2D1::RectF(ox - 2.0f, midY - tm.height * 0.5f - 2.0f,
@@ -23779,7 +23408,7 @@ class Renderer {
                 const double blink = std::fmod(std::max(0.0, now - g_chatUi.caretResetAt), 1.0);
                 if (g_chatUi.selectAll || blink < 0.55) {
                     if (ID2D1SolidColorBrush* cb = AcquireBrush(
-                            WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                            WithAlpha(kChatAccent, 0.95f * settingsOpacity_))) {
                         target_->FillRectangle(
                             D2D1::RectF(ox + caretX, midY - 9.0f, ox + caretX + 1.5f, midY + 9.0f),
                             cb);
@@ -24011,7 +23640,7 @@ class Renderer {
             }
 
             ID2D1Brush* fill = turn.user
-                                   ? AcquireBrush(WithAlpha(currentAccent_,
+                                   ? AcquireBrush(WithAlpha(kChatAccent,
                                                             0.95f * settingsOpacity_ * fade))
                                    : static_cast<ID2D1Brush*>(raisedBrush_.Get());
             FillBubble(box, rTL, rTR, rBR, rBL, fill);
@@ -24036,8 +23665,8 @@ class Renderer {
                         D2D1::RectF(box.left, box.top, box.right,
                                     box.top + 2.0f + (h - 2.0f) * openP),
                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                    const D2D1_COLOR_F ink = turn.user ? D2D1::ColorF(1.0f, 1.0f, 1.0f)
-                                                      : material_.textPrimary;
+                    const D2D1_COLOR_F ink =
+                        turn.user ? kChatAccentInk : material_.textPrimary;
                     target_->DrawTextLayout(
                         D2D1::Point2F(box.left + ChatBubble::kPadX,
                                       box.top + ChatBubble::kPadY),
@@ -24048,21 +23677,6 @@ class Renderer {
                 }
             }
 
-            if (!turn.note.empty() && turn.acted) {
-                if (IDWriteTextFormat* nf = smallTextFormat_.Get()) {
-                    nf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                    nf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                    const D2D1_COLOR_F ink = turn.user ? D2D1::ColorF(1.0f, 1.0f, 1.0f)
-                                             : (turn.acted ? currentAccent_
-                                                           : material_.textTertiary);
-                    target_->DrawTextW(
-                        turn.note.c_str(), static_cast<UINT32>(turn.note.size()), nf,
-                        D2D1::RectF(box.left + ChatBubble::kPadX, box.bottom - 17.0f,
-                                    box.right - ChatBubble::kPadX, box.bottom - 4.0f),
-                        AcquireBrush(WithAlpha(ink, 0.7f * settingsOpacity_ * fade)),
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }
-            }
             y += h;
         }
         target_->PopAxisAlignedClip();
@@ -24089,19 +23703,7 @@ class Renderer {
 
         const D2D1_RECT_F area = D2D1::RectF(L, T + f.transcriptTop, rect.right,
                                              T + f.transcriptBottom);
-        if (g_chatUi.turns.empty()) {
-            if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                const std::wstring empty = Loc(L"Answers appear here");
-                target_->DrawTextW(empty.c_str(), static_cast<UINT32>(empty.size()), tf,
-                                   D2D1::RectF(area.left + padX, area.top, area.right - padX,
-                                               area.bottom),
-                                   AcquireBrush(WithAlpha(material_.textTertiary,
-                                                          0.85f * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            }
-        } else {
+        if (!g_chatUi.turns.empty()) {
             DrawChatTranscript(area, now, ChatMini::kTurnGap, ChatMini::kMaxBubbleFrac, padX);
         }
 
@@ -24250,7 +23852,7 @@ class Renderer {
             float textLeft = row.left + 14.0f;
             if (i == 0) {
                 if (ID2D1SolidColorBrush* dot = AcquireBrush(
-                        WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                        WithAlpha(kChatAccent, 0.95f * settingsOpacity_))) {
                     target_->FillEllipse(
                         D2D1::Ellipse(D2D1::Point2F(row.left + 10.0f, row.top + rowH * 0.5f),
                                       2.6f, 2.6f),
@@ -24402,13 +24004,11 @@ class Renderer {
         // Transcript. Answers are cards, questions are accent washes.
         const D2D1_RECT_F area = D2D1::RectF(L, T + f.transcriptTop, rect.right,
                                              T + f.transcriptBottom);
-        for (int i = 0; i < 3; ++i) g_chatExampleRects[i] = D2D1_RECT_F{};
-
         if (g_chatUi.turns.empty()) {
-            // First use, card size: a quiet two-tone mark, the state in a few words,
-            // then the three things you can do (tips 022 / 012).
+            // First use, card size: a quiet two-tone mark and the state in a
+            // few words, centred on the empty transcript.
             const float midX = (area.left + area.right) * 0.5f;
-            const float cy = (area.top + area.bottom) * 0.5f - 46.0f;
+            const float cy = (area.top + area.bottom) * 0.5f;
             if (ID2D1SolidColorBrush* glyph = AcquireBrush(
                     WithAlpha(material_.textTertiary, 0.85f * settingsOpacity_))) {
                 DrawDockIcon(D2D1::Point2F(midX, cy - 12.0f), 22.0f, 6, glyph);
@@ -24425,19 +24025,6 @@ class Renderer {
                 tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
 
-            const float promptH = 28.0f;
-            const float promptGap = 8.0f;
-            const float promptMaxW = (area.right - area.left) - padX * 2.0f;
-            for (int i = 0; i < 3; ++i) {
-                const float w = std::min(promptMaxW,
-                    MeasureAdvance(Loc(kChatStarters[i]), smallTextFormat_.Get()) + 28.0f);
-                const float px = midX - w * 0.5f;
-                const float py = cy + 38.0f + i * (promptH + promptGap);
-                if (w <= 28.0f || py + promptH > area.bottom) continue;
-                const D2D1_RECT_F pill = D2D1::RectF(px, py, px + w, py + promptH);
-                g_chatExampleRects[i] = ChatHitRect(pill, rect);
-                DrawChatGhostPill(pill, Loc(kChatStarters[i]));
-            }
         } else {
             DrawChatTranscript(area, now, 10.0f, 0.80f, padX);
         }
@@ -29121,7 +28708,7 @@ class Renderer {
         const float midY = (rect.top + rect.bottom) * 0.5f;
 
         if (ID2D1SolidColorBrush* ib = AcquireBrush(
-                WithAlpha(currentAccent_, 0.95f * settingsOpacity_))) {
+                WithAlpha(kChatAccent, 0.95f * settingsOpacity_))) {
             DrawDockIcon(D2D1::Point2F(left + 11.0f, midY - 9.0f), 16.0f, 6, ib);
         }
 
@@ -29139,7 +28726,7 @@ class Renderer {
                 tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                 target_->DrawTextW(lk.source.c_str(), static_cast<UINT32>(lk.source.size()), tf,
                                    D2D1::RectF(right - 44.0f, midY - 20.0f, right, midY - 2.0f),
-                                   AcquireBrush(WithAlpha(currentAccent_,
+                                   AcquireBrush(WithAlpha(kChatAccent,
                                                           0.85f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -30683,14 +30270,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                 if (hover >= 0) {
                                     SetCursor(LoadCursorW(nullptr, IDC_HAND));
                                     return TRUE;
-                                }
-                            }
-                            if (!mini && !g_chatHistoryOpen) {
-                                for (int i = 0; i < 3; ++i) {
-                                    if (over(g_chatExampleRects[i], cpt.x, cpt.y, 2.0f)) {
-                                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                                        return TRUE;
-                                    }
                                 }
                             }
                         }
