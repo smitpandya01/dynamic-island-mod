@@ -15551,7 +15551,7 @@ const SetRowDef kSetRows[] = {
     // ── Modules ─────────────────────────────────────────────────────────
     {L"Media", SET_TOGGLE, L"Set.Modules.Media", 0, &Settings::media, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Music app (play button)", SET_FIELD, L"Set.Modules.LaunchCommand", 0, nullptr, nullptr, nullptr, &Settings::mediaLaunchCommand, false, 0, 0, 0, 0, L""},
+    {L"Music app (play button)", SET_APPLIST, L"Set.Modules.LaunchCommand", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Clock in the media pill", SET_TOGGLE, L"Set.Modules.MediaPillClock", 0, &Settings::mediaPillClock, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Volume", SET_TOGGLE, L"Set.Modules.Volume", 0, &Settings::volume, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Brightness", SET_TOGGLE, L"Set.Modules.Brightness", 0, &Settings::brightness, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -23576,11 +23576,11 @@ class Renderer {
             }
         }
 
-        // "Play from" selector: a pill with the active app + a chevron. With two
-        // or more apps a dropdown opens upward from it; click an entry to make
-        // it the active one, then hit the play button to launch it.
+        // "Play from" selector: a pill with the active app + a chevron. The
+        // dropdown opens upward from it; click an entry to make it the active
+        // one, then hit the play button to launch it.
         const size_t menuCount = std::min<size_t>(apps.size(), kSetApplistMax);
-        if (apps.empty() || menuCount < 2 || !textFormat_) {
+        if (apps.empty() || menuCount < 1 || !textFormat_) {
             g_homeAppPillW.store(0, std::memory_order_relaxed);
             g_homeAppMenuOpen.store(false, std::memory_order_relaxed);
             g_homeAppChipCount.store(0, std::memory_order_relaxed);
