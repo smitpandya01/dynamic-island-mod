@@ -736,6 +736,24 @@ namespace CalendarLayout {
     }
 }
 
+// Home-tab chrome: the corner row over the clock. The painter (DrawTimeDashboard)
+// and the hit test (HomeTabHitTest) derive every box from these constants via
+// HomeChromeLayout, so a click always lands on the pixels that were painted.
+// Left edge: now-playing line. Right edge, inwards: gear, to-dos chip, battery
+// chip, DND moon (the last three appear only when they have something to say).
+namespace HomeChromeLayout {
+    constexpr float kPadX = 16.0f;      // inset from the tab rect edges
+    constexpr float kTop = 12.0f;       // row top inset
+    constexpr float kRowH = 24.0f;      // row height (gear square)
+    constexpr float kChipH = 22.0f;     // pill chip height (moon / battery / to-dos)
+    constexpr float kGap = 8.0f;        // gap between row items
+    constexpr float kBatteryW = 78.0f;  // battery chip ("82%" + bolt)
+    constexpr float kMoonW = 26.0f;     // moon glyph cell
+    constexpr float kTodosW = 74.0f;    // to-dos chip ("3 left")
+    constexpr float kGear = 24.0f;      // gear touch square
+    constexpr float kNowMaxW = 200.0f;  // now-playing line max width
+}
+
 // Clipboard tab: horizontal card carousel with pin / favourite / more actions.
 namespace ClipboardLayout {
     constexpr float kWidth = 660.0f;
@@ -1465,6 +1483,7 @@ struct BatterySnapshot {
     bool active = false;
     bool low = false;
     bool charging = false;
+    bool present = false;   // a system battery exists (BatteryFlag != 128)
     int percent = 100;
     DWORD secondsRemaining = BATTERY_LIFE_UNKNOWN;
     double expiresAt = 0.0;
@@ -2845,7 +2864,8 @@ MediaContentPoint MediaContentFromClient(int clientX, int clientY) {
 // The dock's timer chip is not a tab, so it gets its own hit id: the click
 // handler treats anything below this value as a control rather than a destination.
 constexpr int kDockTimerHit = -2;
-constexpr int kDockSettingsHit = -3;   // dock gear: opens the settings popup
+constexpr int kDockSettingsHit = -3;   // home-tab gear: opens the settings popup
+constexpr int kHomeTodosHit = -4;      // home-tab to-dos chip: switches to Calendar
 
 int DockHitTest(int clientX, int clientY, const Settings& settings) {
     float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f, scale = 1.0f;
@@ -2882,8 +2902,6 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
         if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
     }
     if (n <= 0) return -1;
-    // The gear button (settings popup) is hittable like a tab.
-    if (n < 8) ids[n++] = kDockSettingsHit;
     // The timer block eases in and out, so the hit geometry follows the same
     // number the painter used this frame rather than a yes/no flag.
     const float mix = Clamp(static_cast<float>(g_dockHitTimer.load(std::memory_order_relaxed)) /
@@ -2980,6 +2998,106 @@ MediaContentPoint PanelContentFromClient(int clientX, int clientY, int wantKind)
     out.width = w;
     out.height = h;
     return out;
+}
+
+// Home-tab chrome boxes, derived from the shared HomeChromeLayout constants.
+// Visibility flags are inputs so the painter and HomeTabHitTest build identical
+// geometry from the same state.
+struct HomeChromeRects {
+    D2D1_RECT_F now{};
+    bool nowVisible = false;
+    D2D1_RECT_F moon{};
+    bool moonVisible = false;
+    D2D1_RECT_F battery{};
+    bool batteryVisible = false;
+    D2D1_RECT_F todos{};
+    bool todosVisible = false;
+    D2D1_RECT_F gear{};
+};
+
+HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn,
+                                 bool todosOn, bool nowOn) {
+    HomeChromeRects r;
+    const float bandCy = rect.top + HomeChromeLayout::kTop + HomeChromeLayout::kRowH * 0.5f;
+    float x = rect.right - HomeChromeLayout::kPadX;
+    x -= HomeChromeLayout::kGear;
+    r.gear = D2D1::RectF(x, bandCy - HomeChromeLayout::kGear * 0.5f,
+                         x + HomeChromeLayout::kGear, bandCy + HomeChromeLayout::kGear * 0.5f);
+    if (todosOn) {
+        x -= HomeChromeLayout::kGap + HomeChromeLayout::kTodosW;
+        r.todos = D2D1::RectF(x, bandCy - HomeChromeLayout::kChipH * 0.5f,
+                              x + HomeChromeLayout::kTodosW, bandCy + HomeChromeLayout::kChipH * 0.5f);
+        r.todosVisible = true;
+    }
+    if (batteryOn) {
+        x -= HomeChromeLayout::kGap + HomeChromeLayout::kBatteryW;
+        r.battery = D2D1::RectF(x, bandCy - HomeChromeLayout::kChipH * 0.5f,
+                                x + HomeChromeLayout::kBatteryW, bandCy + HomeChromeLayout::kChipH * 0.5f);
+        r.batteryVisible = true;
+    }
+    if (moonOn) {
+        x -= HomeChromeLayout::kGap + HomeChromeLayout::kMoonW;
+        r.moon = D2D1::RectF(x, bandCy - HomeChromeLayout::kChipH * 0.5f,
+                             x + HomeChromeLayout::kMoonW, bandCy + HomeChromeLayout::kChipH * 0.5f);
+        r.moonVisible = true;
+    }
+    if (nowOn) {
+        const float rightLimit = x - HomeChromeLayout::kGap;
+        const float leftX = rect.left + HomeChromeLayout::kPadX;
+        const float w = std::min(HomeChromeLayout::kNowMaxW, rightLimit - leftX);
+        if (w > 40.0f) {
+            r.now = D2D1::RectF(leftX, bandCy - HomeChromeLayout::kChipH * 0.5f,
+                                leftX + w, bandCy + HomeChromeLayout::kChipH * 0.5f);
+            r.nowVisible = true;
+        }
+    }
+    return r;
+}
+
+// Home-tab chrome hits. action: 0 none, else a hit id (kDockSettingsHit opens
+// the settings popup, kHomeTodosHit switches to the Calendar tab). Battery chip
+// and moon are status only.
+struct HomeHit { int action = 0; };
+
+HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
+    HomeHit hit;
+    const MediaContentPoint pt = PanelContentFromClient(clientX, clientY, 0);
+    if (!pt.valid) return hit;
+
+    int todosLeft = 0;
+    {
+        SYSTEMTIME local = {};
+        GetLocalTime(&local);
+        std::lock_guard lock(g_panelDataMutex);
+        auto it = g_todos.find(CalDateKey(local.wYear, local.wMonth, local.wDay));
+        if (it != g_todos.end()) {
+            for (const TodoItem& t : it->second) {
+                if (!t.done) ++todosLeft;
+            }
+        }
+    }
+    bool batteryPresent = false;
+    bool nowPlaying = false;
+    {
+        std::lock_guard lock(g_stateMutex);
+        batteryPresent = g_state.battery.present;
+        nowPlaying = g_state.media.playing && !g_state.media.title.empty();
+    }
+    const bool moonOn = g_isDnDActive.load(std::memory_order_relaxed);
+    const HomeChromeRects chrome = HomeChromeBuild(
+        D2D1::RectF(0.0f, 0.0f, pt.width, pt.height), moonOn,
+        settings.battery && batteryPresent, todosLeft > 0, nowPlaying);
+
+    const float px = pt.x, py = pt.y;
+    auto inBox = [&](const D2D1_RECT_F& r) {
+        return px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+    };
+    if (inBox(chrome.gear)) {
+        hit.action = kDockSettingsHit;
+    } else if (chrome.todosVisible && inBox(chrome.todos)) {
+        hit.action = kHomeTodosHit;
+    }
+    return hit;
 }
 
 // Calendar hit result. action: 0 none, 1 prev-day, 2 next-day, 3 add, 4 toggle
@@ -6488,13 +6606,18 @@ NTSTATUS NTAPI WnfDndCallback(
     }
 
     const bool prev = g_isDnDActive.exchange(active);
-    if (prev != active && dndIndicator) {
-        {
-            std::lock_guard lock(g_stateMutex);
-            g_state.doNotDisturb.active = true;
-            g_state.doNotDisturb.enabled = active;
-            g_state.doNotDisturb.expiresAt = NowSeconds() + 3.0;
+    if (prev != active) {
+        if (dndIndicator) {
+            {
+                std::lock_guard lock(g_stateMutex);
+                g_state.doNotDisturb.active = true;
+                g_state.doNotDisturb.enabled = active;
+                g_state.doNotDisturb.expiresAt = NowSeconds() + 3.0;
+            }
         }
+        // Nudge unconditionally now: the home tab's moon glyph reflects DND even
+        // when the transient indicator pill is turned off, and without a frame
+        // request the glyph would wait for the next unrelated repaint.
         TriggerNudge();
     }
     return 0;
@@ -9695,6 +9818,8 @@ void UpdateBatterySnapshot() {
         g_state.battery.percent = newPercent;
         g_state.battery.secondsRemaining = status.BatteryLifeTime;
         g_state.battery.low = (!newCharging && newPercent <= 20);
+        // 128 = BATTERY_FLAG_NO_BATTERY: desktops without one keep the chip hidden.
+        g_state.battery.present = (status.BatteryFlag != 128);
 
         if (triggerAlert) {
             g_state.battery.active = true;
@@ -21249,10 +21374,126 @@ class Renderer {
     }
 
     void DrawTimeDashboard(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, double now, float scale, SYSTEMTIME& local) {
-        (void)now;
-
         const float cx = (rect.left + rect.right) * 0.5f;
         const float cy = (rect.top + rect.bottom) * 0.5f;
+
+        // ── Home-tab chrome: now-playing line (left); moon / battery / to-dos /
+        // gear (right). Every box comes from HomeChromeLayout — the same source
+        // HomeTabHitTest uses — and PublishPanelGeometry(rect, 0) hands the hit
+        // test this exact rect.
+        int todosLeft = 0;
+        {
+            std::lock_guard lock(g_panelDataMutex);
+            auto it = g_todos.find(CalDateKey(local.wYear, local.wMonth, local.wDay));
+            if (it != g_todos.end()) {
+                for (const TodoItem& t : it->second) {
+                    if (!t.done) ++todosLeft;
+                }
+            }
+        }
+        const bool moonOn = g_isDnDActive.load(std::memory_order_relaxed);
+        const bool batteryOn = settings.battery && state.battery.present;
+        const bool nowOn = state.media.playing && !state.media.title.empty();
+        const HomeChromeRects chrome = HomeChromeBuild(rect, moonOn, batteryOn,
+                                                        todosLeft > 0, nowOn);
+        const float chromeCy = (chrome.gear.top + chrome.gear.bottom) * 0.5f;
+        IDWriteTextFormat* chromeFmt =
+            smallTextFormat_ ? smallTextFormat_.Get() : textFormat_.Get();
+
+        if (chrome.nowVisible) {
+            std::wstring track = state.media.title;
+            if (!state.media.artist.empty()) track += L" — " + state.media.artist;
+            mutedBrush_->SetOpacity(0.62f);
+            DrawMarqueeText(track, chrome.now, chromeFmt, mutedBrush_.Get(), now, 22.0f,
+                            marqueeHomeNowCache_);
+            mutedBrush_->SetOpacity(0.75f);
+        }
+
+        if (chrome.moonVisible) {
+            DrawLevelIcon(D2D1::Point2F((chrome.moon.left + chrome.moon.right) * 0.5f,
+                                        (chrome.moon.top + chrome.moon.bottom) * 0.5f),
+                          (chrome.moon.bottom - chrome.moon.top) - 2.0f, 10,
+                          AcquireBrush(WithAlpha(material_.textSecondary,
+                                                 0.85f * settingsOpacity_)));
+        }
+
+        if (chrome.batteryVisible) {
+            if (ID2D1SolidColorBrush* chipBrush =
+                    AcquireBrush(WithAlpha(material_.raised, 0.92f * settingsOpacity_))) {
+                const float chipR = (chrome.battery.bottom - chrome.battery.top) * 0.5f;
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(chrome.battery, chipR, chipR), chipBrush);
+            }
+            // "82%", plus a small bolt when charging, centred as one unit.
+            const std::wstring pct = std::to_wstring(state.battery.percent) + L"%";
+            float textW = 0.0f, textH = 0.0f;
+            if (chromeFmt && dwriteFactory_) {
+                ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                        pct.c_str(), static_cast<UINT32>(pct.size()), chromeFmt,
+                        chrome.battery.right - chrome.battery.left,
+                        chrome.battery.bottom - chrome.battery.top, &layout)) && layout) {
+                    DWRITE_TEXT_METRICS tm = {};
+                    layout->GetMetrics(&tm);
+                    textW = tm.width;
+                    textH = tm.height;
+                }
+            }
+            const float boltW = state.battery.charging ? 10.0f * scale : 0.0f;
+            const float boltGap = state.battery.charging ? 5.0f * scale : 0.0f;
+            const float groupW = boltW + boltGap + textW;
+            float gx = (chrome.battery.left + chrome.battery.right) * 0.5f - groupW * 0.5f;
+            if (state.battery.charging) {
+                DrawHomeBolt(D2D1::Point2F(gx + boltW * 0.5f, chromeCy), 14.0f * scale,
+                             AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 0.78f, 0.2f),
+                                                    settingsOpacity_)));
+            }
+            gx += boltW + boltGap;
+            if (chromeFmt && textH > 0.0f) {
+                mutedBrush_->SetOpacity(state.battery.charging ? 0.95f : 0.80f);
+                target_->DrawTextW(pct.c_str(), static_cast<UINT32>(pct.size()), chromeFmt,
+                                   D2D1::RectF(gx, chromeCy - textH * 0.5f,
+                                               gx + textW + 2.0f, chromeCy + textH * 0.5f),
+                                   mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                mutedBrush_->SetOpacity(0.75f);
+            }
+        }
+
+        if (chrome.todosVisible) {
+            if (ID2D1SolidColorBrush* chipBrush =
+                    AcquireBrush(WithAlpha(material_.raised, 0.92f * settingsOpacity_))) {
+                const float chipR = (chrome.todos.bottom - chrome.todos.top) * 0.5f;
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(chrome.todos, chipR, chipR), chipBrush);
+            }
+            const std::wstring label = std::to_wstring(todosLeft) + L" left";
+            if (chromeFmt && dwriteFactory_) {
+                ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                        label.c_str(), static_cast<UINT32>(label.size()), chromeFmt,
+                        chrome.todos.right - chrome.todos.left,
+                        chrome.todos.bottom - chrome.todos.top, &layout)) && layout) {
+                    DWRITE_TEXT_METRICS tm = {};
+                    layout->GetMetrics(&tm);
+                    const float midX = (chrome.todos.left + chrome.todos.right) * 0.5f;
+                    const float midY = (chrome.todos.top + chrome.todos.bottom) * 0.5f;
+                    mutedBrush_->SetOpacity(0.85f);
+                    target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()),
+                                       chromeFmt,
+                                       D2D1::RectF(midX - tm.width * 0.5f, midY - tm.height * 0.5f,
+                                                   midX + tm.width * 0.5f + 2.0f,
+                                                   midY + tm.height * 0.5f),
+                                       mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    mutedBrush_->SetOpacity(0.75f);
+                }
+            }
+        }
+
+        // Gear (opens the settings popup) — moved here from the dock.
+        DrawDockIcon(D2D1::Point2F((chrome.gear.left + chrome.gear.right) * 0.5f, chromeCy),
+                     (chrome.gear.bottom - chrome.gear.top) - 6.0f, 8,
+                     AcquireBrush(WithAlpha(material_.textSecondary, 0.80f * settingsOpacity_)));
+        PublishPanelGeometry(rect, 0);
 
         if (settings.clockAccentGlow) {
             D2D1_COLOR_F accentColor = accentBrush_ ? accentBrush_->GetColor() : Ios::Color(Ios::kBlue);
@@ -21581,6 +21822,9 @@ class Renderer {
             // transition runs the neighbouring tab is painted too and republishes the
             // shared panel rect, which left chat clicks resolving against the
             // calendar or media panel instead of the pills they were aimed at.
+            if (tabIdx >= 0 && tabIdx < maxTabs && activeTabs[tabIdx] == 0) {
+                PublishPanelGeometry(fullRect, 0);
+            }
             if (tabIdx >= 0 && tabIdx < maxTabs && activeTabs[tabIdx] == 6) {
                 PublishPanelGeometry(chatRect, 6);
             }
@@ -22022,6 +22266,36 @@ class Renderer {
         target_->SetTransform(old);
     }
 
+    // Charging bolt for the home tab's battery chip — a tiny filled path in a
+    // 100x100 box, built once and reused (no font roulette with a "⚡" glyph).
+    void DrawHomeBolt(D2D1_POINT_2F c, float h, ID2D1Brush* brush) {
+        if (!brush) return;
+        if (!homeBoltGeom_) {
+            ComPtr<ID2D1PathGeometry> g;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(d2dFactory_->CreatePathGeometry(&g)) || !g ||
+                FAILED(g->Open(&sink)) || !sink) {
+                return;
+            }
+            sink->BeginFigure(D2D1::Point2F(58, 0), D2D1_FIGURE_BEGIN_FILLED);
+            const D2D1_POINT_2F pts[] = {
+                {20, 55}, {45, 55}, {40, 100}, {80, 42}, {50, 42},
+            };
+            for (const D2D1_POINT_2F& p : pts) sink->AddLine(p);
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close())) homeBoltGeom_ = g;
+        }
+        if (!homeBoltGeom_) return;
+        const float sc = h / 100.0f;
+        D2D1_MATRIX_3X2_F old;
+        target_->GetTransform(&old);
+        const D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) *
+            D2D1::Matrix3x2F::Translation(c.x - 50.0f * sc, c.y - 50.0f * sc);
+        target_->SetTransform(m * old);
+        target_->FillGeometry(homeBoltGeom_.Get(), brush);
+        target_->SetTransform(old);
+    }
+
     // Named UI symbols shared by the calendar, clipboard and chat surfaces
     // (ICON-LIST.txt). Paths come from the staged icons/ set, normalized
     // into the same 960-box as the dock glyphs by mkicons_ui.py.
@@ -22194,8 +22468,8 @@ class Renderer {
         for (int t : DockLayout::kDockTabs) {
             if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
         }
-        // The gear rides after the tabs as a BUTTON (opens the settings popup).
-        if (n < 8) ids[n++] = kDockSettingsHit;
+        // The settings gear used to ride here as a pseudo-slot; it moved to the
+        // home tab's corner (DrawTimeDashboard + HomeTabHitTest).
 
         // The timer chip rides in the pill, so its presence has to be known before
         // the pill width and the published hit geometry are computed.
@@ -22388,8 +22662,7 @@ class Renderer {
                                       0.0f, 1.0f) * dockAlpha;
             const float iconSize = DockLayout::kIconSize * (1.0f + 0.035f * hover - 0.10f * press);
             if (ID2D1SolidColorBrush* icon = AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, iconA))) {
-                DrawDockIcon(D2D1::Point2F(bcx, btnCy), iconSize,
-                             ids[i] == kDockSettingsHit ? 8 : ids[i], icon);
+                DrawDockIcon(D2D1::Point2F(bcx, btnCy), iconSize, ids[i], icon);
             }
         }
         if (dockAnimating) {
@@ -29200,6 +29473,8 @@ class Renderer {
     float immFmtScale_ = -1.0f;
     std::wstring immFmtFamily_;
     MarqueeLayoutCache marqueeImmersiveCache_;
+    MarqueeLayoutCache marqueeHomeNowCache_;   // home tab's now-playing line
+    ComPtr<ID2D1PathGeometry> homeBoltGeom_;   // battery chip's charging bolt
     LinearGradientSlot immKaraokeGrad_;
     float lyricsScrollPos_ = 0.0f;
     float lyricsScrollAnimStartPos_ = 0.0f;
@@ -30916,7 +31191,19 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 // grid days, clip cards). Only the active tab's panel is live.
                 {
                     const int currentTabId = ExpandedTabIdAt(g_settings, currentTab);
-                    if (currentTabId == 2) {
+                    if (currentTabId == 0) {
+                        // Home tab chrome: gear opens the settings popup, the
+                        // to-dos chip jumps to the Calendar tab.
+                        const HomeHit home = HomeTabHitTest(xPos, yPos, g_settings);
+                        if (home.action == kDockSettingsHit) {
+                            g_settingsWindow.Toggle();
+                            return 0;
+                        }
+                        if (home.action == kHomeTodosHit) {
+                            SwitchToTabId(2);
+                            return 0;
+                        }
+                    } else if (currentTabId == 2) {
                         if (HandleCalendarClick(hwnd, xPos, yPos)) return 0;
                     } else if (currentTabId == 3) {
                         if (HandleClipboardClick(hwnd, xPos, yPos)) return 0;

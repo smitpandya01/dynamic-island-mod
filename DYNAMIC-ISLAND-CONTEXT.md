@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **32,883 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **33,170 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**
 (`python verify.py` runs the whole gate).
 
@@ -680,6 +680,34 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Feature round: home-tab chrome — gear moves home, battery chip, DND moon, to-dos-left chip, now-playing line (compile 0/0, pending PASS)
+- **Gear moved from the dock to the home tab**: the dock's pseudo-slot
+  (`kDockSettingsHit`) is gone from DrawDock's `ids[]` and DockHitTest's — the
+  dock pill is one button narrower and paint/hit stay in lockstep. The gear now
+  paints in DrawTimeDashboard's chrome row (top-right) and opens the popup via
+  the new HomeTabHitTest (same `kDockSettingsHit` id).
+- **Home-tab chrome row** (`HomeChromeLayout` constants ~731, shared geometry
+  `HomeChromeBuild` + `HomeTabHitTest` after `PanelContentFromClient`):
+  top-left now-playing line ("title — artist", muted, marquee, only while
+  playing); top-right inwards: gear, "N left" to-dos chip (today's open
+  to-dos, click → Calendar tab), battery chip, DND moon. Visibility: moon only
+  while `g_isDnDActive`; battery only when `settings.battery` AND the new
+  `BatterySnapshot::present` (BatteryFlag != 128 — desktops without a battery
+  keep the tab clean); to-dos chip only when today's count > 0.
+- **BatterySnapshot::present** added, set from GetSystemPowerStatus's
+  BatteryFlag; the chip reads percent/charging live (the 15 s battery poll's
+  needsRender chain already covers value changes).
+- **DND repaint**: WnfDndCallback now nudges unconditionally on change (the
+  indicator setting still gates only the transient pill) so the moon appears
+  instantly.
+- **Hit routing**: DrawTimeDashboard publishes `PublishPanelGeometry(rect, 0)`
+  (reusing the existing panel publisher/kind mechanism — no new seqlock), the
+  idle path re-publishes the active tab's rect post-transition (home joined
+  chat/timer's neighbour-republish fix), and OverlayWndProc gained a
+  `currentTabId == 0` case dispatching HomeTabHitTest.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (via verify.py); CRLF = 0;
+  YAML block byte-untouched.
 
 ### Polish round: layout constants shared by painter + hit test, silent catches logged, verify.py gate (compile 0/0, pending PASS)
 - **Contract-drift constants named**: `CalendarLayout::kBtnSize/kBtnGap` (the
