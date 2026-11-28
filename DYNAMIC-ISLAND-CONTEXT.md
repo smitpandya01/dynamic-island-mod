@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **33,586 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **33,712 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**
 (`python verify.py` runs the whole gate).
 
@@ -544,6 +544,17 @@ writers remain because the DIWLIVE 1 save format carries it.
     what the user sees must be given a short life and removed before any verdict
     is accepted; prefer counters (invisible) over mode switching (visible).
 
+23. **`material_.raised` / `raisedStrong` / `hairline` are ALPHA WASHES, not fill
+    colours.** `BuildMaterialTokens` builds them as lift overlays: `raised` = white
+    RGB at alpha 0.085 (black 0.062 on a light surface). `WithAlpha(material_.raised,
+    0.97f)` keeps the white RGB and only replaces the alpha, so anything that
+    "makes it solid" paints an OPAQUE WHITE sheet — that is exactly how the home
+    "Play from" dropdown shipped white with white labels on it. A solid panel is
+    `MixColor(material_.base, material_.textPrimary, 0.06f)` with `a =
+    settingsOpacity_` (`DrawChatMenu` and the app dropdown both use it now).
+    `DrawCard` is the only consumer that wants the wash, and it paints it over the
+    card.
+
 ---
 
 ## 11. Safe-change recipe
@@ -584,6 +595,8 @@ writers remain because the DIWLIVE 1 save format carries it.
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | removed | 2026-11-28, user request — the whole `[[act: ...]]` pipeline deleted; see §9 and the top §14 entry |
 | Chat redesign round (white accent everywhere in chat, pill composer, equal send-btn margins, starters + "Answers appear here" gone, action system removed, chat-entry focus fix) | unverified | every stage compile-gated 0/0 via verify.py; details in the top §14 entry |
 | Settings popup window (dock gear button): sidebar categories, iOS toggles/dropdowns/sliders/steppers/fields, all settings via `Set.*` overrides, white accent | unverified | own layered window (class `SettingsWindow`), see the top §14 entry; overrides shadow the Windhawk editor per key, popup shows effective values |
+| Home chrome: DND moon is status-only, media pill always visible | unverified | the moon is laid out (`HomeChromeBuild`) **only while `g_isDnDActive`**, drawn full white, and is no longer a click target — every toggle path (WNF write, UIA Notification Center fallback, in-flight guard, `kHomeDndHit`, hover state) was removed; the WNF subscription + the transient indicator pill stay. The bottom-left media pill is always present: track when `media.available && !title.empty()`, otherwise play glyph + "Play", and clicking it (`kHomePlayHit = -5`) runs `LaunchMusicApp` — see the top §14 entry |
+| App list: settings multi-field editor + home "Play from" dropdown | unverified | entries append on commit (`g_setPendingNewAppIndex`), fields scroll to the caret / show the tail at rest, empty player publishes its own content rect so the pill's hit box matches the paint; the empty music tab is the **compact 320×120 content card** (`EmptyPlayerLayout`, pad 12) — smaller than the 380×184 media box in both axes — with "Play from" left-aligned above a **left-anchored** app field (min 150 px and always wider than its own caption, width published in `g_homeAppPillW`) and a **white play disc (80 % at rest, 100 % hovered)** whose glyph is the transport's rounded triangle in `material_.base` on the right, no "Nothing playing" line, a **downward** menu (min 170 px wide, centred on the field) with a chevron that rests at **+90° (pointing down)** and eases a further 180° when open, and the card's own base colour for the menu fill (see the top §14 entries and trap 23). `EmptyPlayerBuild` + `EmptyPlayerMenuGeometry` are shared by painter and hit test |
 | FIX_TASKS round (overrides wired for 6 toggles + monitor + 2 steppers, Answer-source dd, styled progress bar, emoji surrogates, SSE CRLF, ModUninit order, locked g_settings reads, Space hotkey) | unverified | fixes.txt spec followed task-by-task, each compile-gated 0/0; Phase 1 crash fixes verified already present; details in the top §14 entry |
 | Audit round 2026-11-27 (assistant tab expansion, archive keeps newest 15, WM_MOUSELEAVE hover clears, carousel trap-14, dock chip hit geometry, CHATCLICK removed, misc cleanups) | unverified | all compile 0/0; details in the top §14 entry |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
@@ -648,6 +661,389 @@ writers remain because the DIWLIVE 1 save format carries it.
 
 ## 14. Changelog (newest first)
 
+### Mini AI card: footer was outside the island (compile 0/0)
+- `DrawPill` reserved the dock band whenever the kind was Idle/Media, but the mini
+  chat draws no dock and its window height already excludes `kDockReserve` -- so the
+  card ended 52 px above `rect.bottom` while `DrawAiDashboardMini` painted down to it,
+  leaving "Esc closes / Tab opens" and the model name on bare wallpaper.
+  `dockable` is now `!ChatMiniMode() && (...)`, so card == content rect again.
+
+### Empty card sized from the design file (compile 0/0)
+Design card 446 x 122, ours 320 x 132 -> scale 320/446 = **0.72**:
+caption 24 -> 17 px, name 32 -> 23 px, gap 6 -> 5 px, play disc 74 -> 53 px.
+Constants `kCapH 21`, `kCapGap 5`, `kPillH 30`, `kPlayD 53`, `kPlayGap 16`; chevron 10 x 6.
+
+### Empty card spacing + chevron (compile 0/0)
+- `kCapH 22`, `kCapGap 9`: the 27 px black name no longer crowds the label.
+- Chevron redrawn as a real "V" (12 x 7, 2.6 px stroke) centred on the name's line,
+  flipped 180 deg about its own middle when the menu opens. The old glyph was a
+  rotated ">" whose arms hung 15 px below the name.
+
+### Empty media card rebuilt to the reference (compile 0/0)
+- Grey "Play from" label (15 px, white 55 %) over a **27 px black-weight** app name; the
+  10 % white chip behind the name is gone, so the name sits on the card.
+- Chevron moved out of the chip to sit right after the measured name (`nameW + 10`),
+  2.4 px stroke, still rotating 180 deg on open.
+- Play disc 76 px (was 42), 95 % white at rest, near-black glyph instead of
+  `material_.base` (which is white on a light theme).
+- Layout constants: `kCapH 20`, `kCapGap 4`, `kPillH 36`, `kPlayD 76`, `kPlayGap 18`.
+
+### Bigger active lyric / clipboard cards back on the island surface (compile 0/0)
+- `kLyricsActiveFontSize` 19.5 -> 22.0 (the shrink-to-fit path scales with it).
+- Clipboard cards no longer fill `material_.base`: it is an **alpha wash**, so filling it
+  over the island background lightened every card and flattened the surface. Picture
+  cards keep the wash as a backing; plain cards now get the island's own two layers --
+  a top-down depth gradient (`clipDepthGrad_`) and the accent/album bloom
+  (`clipBloomGrad_`) -- so the card is the background, not a tile on it.
+- The base-colour legibility scrim is image-cards-only now; on a text card it repainted
+  the island colour over the very gradient.
+
+### To-do icons / clipboard wheel / Clear pill (compile 0/0, needs PASS)
+- To-do checkbox outline and delete X are **50 % white** (`ColorF(1,1,1)` @ 0.5) instead
+  of `textTertiary`; the X (and `textRight`) moved **4 px** left of the card edge, and
+  the hit test uses the same `- 4` so clicks still land on the glyph.
+- Vertical wheel over the Clipboard tab no longer eats the notch for the carousel: that
+  branch is gone, so a plain scroll switches widgets. The carousel is driven by
+  `WM_MOUSEHWHEEL` and the scrollbar only.
+- "Clear" pill is drawn even with zero entries (dimmed via `anyClearable`), so the
+  header never shifts.
+
+### Lyrics: found the real bug (proven offline, compile 0/0)
+- `ExtractJsonStringField` built the key `"syncedLyrics":"` (quote already consumed)
+  and then called `ScanJsonRawString(json, pos + key.size(), ...)`, which requires the
+  byte AT that offset to be `"`. It never was -> **no field was ever extracted**, so
+  every track logged "genuinely no lyrics" while the HTTP layer was perfect.
+- Fix: `pos + key.size() - 1`. `_lyrtest.py` compiles the REAL parser functions
+  against the REAL 9317-byte body: before = found 0; after = **31 synced lines**
+  (trusted score 20, untrusted 160).
+- Lyrics are now prefetched as soon as a track plays (the 3 s "lyrics view visible"
+  gate is gone), so opening the tab is instant.
+
+### Clipboard cards use the island background
+- Cards were `material_.raised` under a `material_.base` legibility scrim -> a visible
+  gradient. Cards now fill with `material_.base`, so card == scrim == island bg.
+
+### Empty card: left-aligned block, centred on the play button
+- Card 120 -> 132 tall; caption + field are a left-aligned block vertically centred
+  on the play button (`midY - blockH/2`), which also leaves exactly the 44 px a
+  two-row menu needs above and below.
+
+### Lyrics: the 404 was `duration` (compile 0/0, needs PASS)
+- Log proved it: `get -> 404`, `search -> 200 73 KB` but no candidate accepted.
+  Verified against lrclib with curl: `/api/get?track_name=..&artist_name=..` = **200**,
+  the same URL **with `&duration=208`** = **404** (lrclib only matches ±2 s).
+- Two real bugs: step 1 always sent `duration`, and step 2 (the only no-duration
+  lookup) was skipped whenever the cleaned title/artist equalled the raw ones -- the
+  normal case -- so no lookup ever ran without a duration.
+- Fix: step 1 = album as reported, **no duration**; step 2 = track + artist only,
+  **always**. Also `durDiff > 10` no longer drops an *exact* title match (only fuzzy
+  ones), since the session's duration is unreliable.
+
+### Empty card: smaller, centred, disc back (compile 0/0, pending PASS)
+- Caption 17 -> **13** px, field 18 -> **14** px, line 16, field 26 tall, field width
+  floor 150; caption + field **centred** in the column (painter and hit test both use
+  `colCx - pillW/2`). Card height 128 -> 120.
+- Play button is the **white disc again**, glyph punched in `material_.base` via
+  `DrawPlayPauseIcon(..., btnD / 40, ink)`; 80 % at rest, 100 % hovered.
+
+### Battery chip width, bottom-pill nudge, lyrics diagnostics (compile 0/0, pending PASS)
+- **Battery chip got its padding twice.** `batteryContentW` carried a `+8` fudge *and*
+  `HomeChromeBuild` adds `kChipPadH*2`. The fudge is gone and the chip now uses its own
+  `kChipPadBattery` (7 px a side), so the pill is **14 px narrower** than the last
+  build. The label stays centred as one bolt+text unit, so 7 px a side is still clear.
+- **Bottom row nudge:** the now-playing pill starts at `kPadX - 4` and the to-dos pill
+  ends at `rect.right - kPadX + 4` (both inside `HomeChromeBuild`, so the hit boxes
+  follow the paint).
+- **Lyrics — verified the API, instrumented the mod.** From this machine
+  `lrclib.net/api/get` (with and without `duration`), `/api/search?q=` and
+  `/api/search?track_name=` all answer **200** with real lyrics for
+  *Mac DeMarco — Heart To Heart*, even with the mod's exact User-Agent and no Accept
+  header. So the server is not the problem: the old log simply could not say whether a
+  step 404'd or returned a 200 that is not JSON (an edge/challenge page parses to zero
+  candidates and ends in the same "genuinely no lyrics" line). `HttpGetEx` now follows
+  redirects and sends `Accept: application/json` + `Accept-Encoding: identity`, and
+  every step logs `base 200, <n> bytes, first char <code>` under the labels **get /
+  get-clean / search / search-title**. One build with that log names the failing step.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0. Patch scripts
+  kept as `fix_home_batt_lyrics.py` + `fix_lyrics_steps.py`.
+
+### Empty card: bigger type + icon-only play button (compile 0/0, pending PASS)
+- **"Play from" +30 %, field +40 %.** Two dedicated formats were added to
+  `Renderer` (`emptyCapFormat_` 17 px, `emptyFieldFormat_` 18 px, both semibold * ts)
+  because the shared body format is 13 px — and note `SettingsWindow` also declares a
+  `boldTextFormat_`, so a member inserted next to the first match lands in the wrong
+  class (the build caught it; the declarations live in `Renderer`'s block near the
+  `d2dFactory_` members, not in the format-creation area). The caption line grew to 22
+  (space for the "y" descender) and the field to 30 tall with a 190 px width floor and
+  a 22 px text inset.
+- **Card 120 → 128.** With a 30 px field the two-row dropdown needs the room back:
+  space under the field is now 58 px and three apps still fit (~16.7 px rows).
+- **The play button is the icon alone.** The white disc and the `material_.base`
+  hole-punched glyph are gone: `DrawPlayPauseIcon` now draws its own white ink with
+  the morph pinned to `play`, at `btnD / 33` (a ~26 px triangle) instead of `btnD / 40`.
+  Hover still brightens it 80 % → 100 %.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0. Patch scripts
+  kept as `fix_empty_big.py` + `fix_members.py`.
+
+### Home pill title vanished + outer margins (compile 0/0, pending PASS)
+- **Why the home media pill showed no title.** `chromeFmt` is `boldTextFormat_`,
+  which is *created* `TEXT_ALIGNMENT_CENTER` (the clock/date use it that way).
+  `DrawMarqueeText` builds its layout in a 2000 px box, so a centred layout draws
+  the string ~1000 px to the right of the pill — outside the clip → empty pill. The
+  alignment is now pinned to `LEADING`/`NEAR` inside `DrawMarqueeText`, with a
+  `leadingPinned` flag on `MarqueeLayoutCache` that forces one rebuild (the cache key
+  is text/format/height, so an already-built centred layout would have survived).
+  Same fix covers the media tab's track marquee. See trap 7.
+- **Title only.** The line no longer appends `" — artist"`; the combined string was
+  always long enough to marquee, which is what pushed the title out of view.
+- **Outer margins 18 → 12.** `kPadX` and `kTop` are both 12 again (still one value for
+  left/right/top/bottom).
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0. Patch script
+  kept as `fix_home_title.py`.
+
+### Empty player, tightened (user: less padding/margins, less width and height; compile 0/0, pending PASS)
+- `EmptyPlayerLayout`: **344×138 → 320×120**, pad 16 → **12**, caption 18 → 16,
+  caption gap 4 → 3, field 26 → 24, play button 48 → **42**, play gap 14 → 10.
+  The dock band (56) is unchanged, so the card is 320×176 instead of 344×194.
+- **Vertical placement had to change with the height.** `capTop` was
+  `max(pad, (h − blockH) · 0.35)`, which at 120 put the field low enough that a
+  two-row dropdown no longer fitted below it (the helper would squash rows to its
+  16 px floor or flip the panel upward). It is now centred in the space *above* the
+  menu band: `pad + max(0, (h − 2·pad − blockH − kMenuBand) / 2)` with
+  `kMenuBand = 4 + 2·22 + 8`. At 320×120 the field lands at y 31–55 and the two-row
+  menu at 59–111, inside the card; three apps still fit (rows shrink to ~17.7 px).
+- **Width floor note.** The dock bar (270 px with seven tabs, 347 px with a focus
+  timer chip) is drawn unclamped, so 320 lets it overhang ~13 px a side *only while a
+  timer runs*. The dock's own floor was the reason the card had been 344.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0. Patch script
+  kept as `fix_empty_tight.py`.
+
+### Home gaps / battery / empty-card layout + the real play glyph (compile 0/0, pending PASS)
+- **Battery pill −10 px.** Content padding 18 → 8 (`batteryContentW`); the painter
+  passes that same number to `HomeChromeBuild`, so the painted pill and its hit box
+  stay identical.
+- **One inset for every side.** `HomeChromeLayout::kPadX` 16 → **18** and `kTop`
+  12 → **18**, and the bottom row already uses `kPadX`. Left, right, top and bottom
+  are now literally one constant, so the battery/gear row and the media/to-dos row
+  share the same outer gap. (The earlier 12 → 16 change was only 4 px — invisible.)
+- **Empty player is left-aligned.** The caption and the field both start at
+  `geom.pill.left`; the field is `max(150, captionW + 44, nameW + …)` wide and capped
+  to the column, so the control is always wider than the "Play from" label. The hit
+  test rebuilds the same box from `g_homeAppPillW` (left-anchored, not centred).
+- **The play glyph is now literally the transport's.** `DrawPlayPauseIcon` grew an
+  optional `ID2D1SolidColorBrush* ink` (default `textBrush_`, so the media tab is
+  untouched); the empty card calls it with the morph pinned to `playMorph_ = 1.0` for
+  that one call and passes `material_.base`. `DrawRoundedPlayIcon` + `roundedPlayTri_`
+  are deleted — the look-alike triangle was never the same shape.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0. Patch script
+  kept as `fix_pills_play.py`.
+
+### Home-tab row polish (user screenshot: dimmer bottom pills, wider battery, white lyrics glyph, equal outer gaps; compile 0/0, pending PASS)
+- **Media + to-dos pills at 65 % white.** Icon and label of the now-playing pill and
+  the to-dos pill dropped from 80 % to 65 % (the top row keeps its own values).
+- **Battery pill finally widened.** The painter passed `batteryTextW` — the raw
+  label width — to `HomeChromeBuild`, while the hit test read
+  `batteryContentW` (bolt + text + padding). So the extra padding only ever grew
+  the invisible hit box: the painted pill never changed. The painter now passes
+  `batteryContentW` (same number the hit test publishes/consumes) and the padding
+  went 8 → **18 px**. Rule: when a pill's width comes from a published atomic, the
+  painter must build its rect from that same number, not from its own text metric.
+- **Lyrics glyph stays white.** It was accent-coloured while the lyrics view was
+  open; the filled bubble already carries the on state, so the ink is `textBrush_`
+  in both states. Size 1.7 → **2.05 × kBtnRadius** (~29 px).
+- **Equal outer gaps on the bottom row.** `botCy` used `kTop` (12) while the sides
+  use `kPadX` (16), so the bottom pills hugged the card's bottom edge. The bottom
+  row now insets by `kPadX` too: left, right and bottom gaps match.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  untouched. Patch script kept as `fix_home_row.py`.
+
+### Empty player round 3 (user screenshot: field too wide, not centred, chevron sideways, wrong play glyph; compile 0/0, pending PASS)
+- **The field is content-sized.** It used to stretch the whole left column (250 px);
+  it is now `max(96, nameW + 14 + 2·pad)` clamped to the column, so it hugs the app
+  name. Because that width needs text measuring, the painter publishes it again in
+  `g_homeAppPillW` (milli-px) and the hit test rebuilds the same box centred in
+  `EmptyPlayerBuild`'s column — no measuring on the input thread.
+- **Centred.** The field is centred in the column, the caption is centred above the
+  field, and the caption+field block is centred vertically at
+  `rect.top + max(pad, (h − blockH) · 0.35)` — a hair above optical centre so the
+  menu still has ~55 px to open downward under a 2-item list.
+- **The menu got a width floor.** `EmptyPlayerMenuGeometry` now draws the panel at
+  `max(170, fieldW)` centred on the field and clamped to the card; a content-sized
+  96 px field would otherwise ellipsise every app name in the list.
+- **Chevron orientation.** The glyph path is a `>` shape, so the draw applies a
+  **90° base rotation** (rest = pointing down) plus the eased 180° when open, about
+  the chevron's own box centre. It is now applied unconditionally instead of only
+  while animating.
+- **Play glyph.** `DrawRoundedPlayIcon` fills the transport's own rounded triangle
+  (`BuildRoundedTriangle` + `kSkipTriW`, cached in `roundedPlayTri_`) instead of the
+  sharp `play.fill` level icon (12). It is deliberately NOT `DrawPlayPauseIcon`:
+  that reads `playMorph_`, which is owned by the player. The disc is 80 % white at
+  rest and 100 % while hovered; the old hover halo ring is gone. (No press frame:
+  the click launches the app immediately.)
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  untouched. Patch script kept as `fix_empty_field.py`.
+
+### Home chrome / media polish (user request: moon 80 %, media pill weight, quote.bubble lyrics button, wider battery pill; compile 0/0, pending PASS)
+- **DND moon → 80 % white.** It is a status glyph, not a button, so it now matches the
+  weight of the rest of the top row instead of shouting at 100 %.
+- **Home media line → semibold.** `chromeFmt` for the now-playing text was
+  `smallTextFormat_` (11 px NORMAL); the to-dos pill draws with `textFormat_`
+  (13 px SEMI_BOLD). The line now uses `boldTextFormat_` (12 px SEMI_BOLD): same
+  WEIGHT as the to-dos pill, same small size, so the pill keeps its height.
+- **Lyrics button → `quote.bubble` / `quote.bubble.fill`, no plate.** Both SVGs were
+  baked into the level-icon table with the `mkicons_ui.py` converter, which grew
+  `kSvg[14] → kSvg[16]`, `levelIconGeom_[14] → [16]`, the build loop bound and
+  `DrawLevelIcon`'s clamp (`idx > 15`). Index **14 = quote.bubble** (view closed),
+  **15 = quote.bubble.fill** (view open, accent ink). The accent disc behind the glyph
+  and the hand-built rounded-rect bubble + dots are deleted; the hover ease and 1.09x
+  scale stay as the only feedback.
+- **Battery pill +8 px.** `batteryContentW` gained 8 px, so the pill widens and the
+  `%` label stops touching the rounded ends. Painter and `HomeTabHitTest` both consume
+  the published width, so the hit box followed automatically with no change.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  untouched. Patch script kept as `fix_home_icons.py`.
+
+### Empty player round 2 (user sketch: smaller card, caption above the field, white play disc on the right; compile 0/0, pending PASS)
+- **The empty music tab is a compact card.** `EmptyPlayerLayout` (344×138 content +
+  the 56 px dock band = a 344×194 card) replaces the 380×240 media card whenever
+  `tabId == 1 && !media.available`: `ExpandedTabContentSize` grew a `mediaEmpty`
+  parameter (both render-loop call sites pass `!snapshot.media.available`) and returns
+  it before any other tab branch. **Width floor: the dock pill.** `n` tabs →
+  `PillWidth(n)` (250 px for all seven) plus `TimerBlockW` (77 px) = 347 px worst case,
+  and the dock bar is drawn at that width centred on the card with no clamp. The card
+  is now **320**, which leaves the 270 px no-timer dock 25 px a side but lets the dock
+  overhang ~13 px a side while a focus-timer chip is up. That is the accepted trade for
+  a tighter card; if it is ever objectionable, bump `kWidth` toward 330 rather than
+  clamping the dock (clipping it would cut the timer chip).
+- **New composition** (per the user's ASCII): "Play from" caption on the LEFT, the
+  app-name field directly under it, the play button on the RIGHT, vertically centred.
+  The field owns the whole left column (no measured label), the field radius is 8,
+  and the right-hand control is a **100 % white disc with the glyph in
+  `material_.base`** (island background) — hovering adds a 2 px halo instead of
+  changing the fill, since the fill is already pure white. With no app configured the
+  same slot shows the music note, because a white disc there would be a dead control.
+- **One geometry source.** `EmptyPlayerBuild(rect)` returns `{caption, pill, button}`
+  from the content rect alone; the painter and `EmptyPlayerHitTest` both call it, so
+  `g_homeAppPillW` / `g_homeAppPillDx` and their publishes are **gone** (only
+  `g_homeAppChipCount` is still published, for the menu rows). The hit test no longer
+  clamps to the media design size: the published content rect IS the card, so a
+  `max(kExpandedWidth/Height, ...)` would put every hit where the old card was.
+- **Menu**: `EmptyPlayerMenuGeometry` unchanged in behaviour (downward, 22→16 px
+  squeeze, flip up only when it cannot fit) but now measured from the compact field:
+  the field is 250 px wide and sits at y 38..64, leaving 70 px below for two rows.
+- The idle surface now hands the empty player `contentRect` and publishes the same
+  rect, not `fullRect` (the media design box).
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  untouched. Patch script kept as `fix_empty_card.py`.
+
+### Empty player redesign (user request: drop "Nothing playing", one line for caption + pill, downward menu, animated chevron; compile 0/0, pending PASS)
+- **The "Nothing playing" line is gone.** The 56 px play circle plus the selector now
+  carry the empty state; nothing else is printed in the 184 px content box.
+- **Caption and pill share one line.** `Loc(L"Play from")` is measured with
+  `textFormat_` (the pill's own body font, so it matches the control's height) at
+  **white 80 %**, then laid out left of the pill with an 8 px gap; the pair is centred
+  as a group. The pill still holds only the app name + chevron, and its name cap is now
+  `min(150, card − capW − 84)` because the caption eats horizontal room.
+- **The dropdown opens DOWNWARD.** New `EmptyPlayerMenuGeometry(fullRect, pill, count)`
+  owns the panel rect and the row height, and **both** the painter and
+  `EmptyPlayerHitTest` call it: downward by default, row height squeezes 22 px → 16 px
+  floor when the card is short, and only a list that still does not fit (4–5 apps)
+  flips the panel above the pill. Because the pill is no longer centred on its own, the
+  painter publishes `g_homeAppPillDx` (milli-px, signed offset of `pill.left` from the
+  content centre) next to the existing width; the hit test rebuilds the pill from it
+  and never measures text.
+- **The chevron rotates.** `homeAppChevron_` / `homeAppChevronAt_` (Renderer state)
+  ease 0 → 1 while the menu is open and back on close, ~100 ms, drawn through a
+  rotation transform about the chevron's own centre. Frames are requested with
+  `paintAnimUntil_` — never `g_layoutDirty` (trap 14).
+- Row vertical: pill centre = `EmptyPlayerButtonRect(rect).bottom + 22` (10 px gap +
+  half the 24 px pill), which is also what leaves the menu room below it.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  untouched. Patch script kept as `fix_empty_player.py` (9 asserted edits).
+
+### Home chrome round 7: DND moon is status-only, media pill always visible (user request; compile 0/0, pending PASS)
+- **The moon no longer toggles Do Not Disturb — it reports it.** Every piece of the
+  click machinery is gone: `ToggleDoNotDisturb` (the `NtUpdateWnfStateData` write plus
+  its 0.9 s verify), `ToggleDndViaNotificationCenter` (Win+N + UI Automation invoke),
+  the `g_dndToggling` in-flight guard, the then-unused `PFN_NtUpdateWnfStateData`
+  typedef, the `kHomeDndHit` hit id, the `currentTabId == 0` click branch and the
+  `g_hoveredHomeDnd` hover state (with its WM_MOUSEMOVE / WM_MOUSELEAVE writers).
+  `HomeChromeBuild` now receives `g_isDnDActive` from both the painter and
+  `HomeTabHitTest`, so **DND off lays out nothing at all** and DND on draws the moon
+  at full white — status only, never a hit target. The WNF subscription,
+  `WnfDndCallback`, `g_isDnDActive` and the transient indicator pill are untouched:
+  they are the *state*, not the toggle.
+- **The home-tab media pill is always visible.** It used to require
+  `media.playing && !title.empty()`. The pill is now always laid out: with a loaded
+  session it shows the track as before; with nothing loaded it shows the play glyph
+  (level icon 12, `play.fill`) + `Loc(L"Play")`, and clicking it is
+  `kHomePlayHit = -5` (the freed moon id) → `LaunchMusicApp(g_homeSelectedApp)`, the
+  same call the media tab's play button makes, so the app launches and playback is
+  kicked 2.2 s later by the existing transport fallback. The "loaded" test is
+  `media.available && !title.empty()`, so a **paused** app keeps showing its track
+  (and the pill stays status while a track is loaded); only a genuinely empty state
+  turns it into the Play button. At rest the pill hugs "Play", so `kNowMaxW` never
+  comes into play.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  untouched. Patch script kept as `fix_dnd_play.py` (17 edits, −7,617 bytes).
+
+### Home "Play from" round (user report: "dropdown is pure white wtf… wanted play from outside the pill and just the app name"): two fixes (compile 0/0, pending PASS)
+- **(1) The dropdown was an opaque WHITE sheet with white labels on it.**
+  `material_.raised` is not a fill colour: `BuildMaterialTokens` builds it as the
+  *lift overlay* — white RGB with alpha 0.085 (black 0.062 on a light surface).
+  `DrawEmptyPlayer` called `WithAlpha(material_.raised, 0.97f * settingsOpacity_)`,
+  which keeps the white RGB and replaces the alpha, so the "solid" menu painted
+  pure white while every item label is white at 80–100 %. The menu now uses the
+  chat dropdown's recipe (`DrawChatMenu`): `MixColor(material_.base,
+  material_.textPrimary, 0.06f)` with `a = settingsOpacity_`, so pill, menu and
+  card share one colour family. See **trap 23**.
+- **(2) "Play from" no longer lives inside the control.** The pill used to read
+  `Play from:  <app> ⌄`. Now a muted caption — `Loc(L"Play from")`, small format,
+  `textSecondary` @ 70 %, centred — sits in the gap between the play button and
+  the control, and the pill carries only the app name + chevron. Because the pill
+  shrank, its label and the menu rows go through `FitText` (name capped at
+  `min(180, card − 64)`), so a long app name ends in an ellipsis instead of
+  running past the pill. `g_homeAppPillW` is still published from the measured
+  pill, so `EmptyPlayerHitTest` follows the new width without a change; the menu
+  rows stay pill-wide.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched. Patch script kept as `fix_playfrom.py` (5 asserted edits).
+
+### Bug-fix round (user report: "the Play from dropdown, + Add app and long settings fields are dead"): three root causes, all fixed (compile 0/0, pending PASS)
+- **(1) The home "Play from" dropdown never opened.** `DrawEmptyPlayer` lays the
+  play button and the pill out in the idle surface's `fullRect` — the card MINUS
+  `DockLayout::kDockReserve` (184 px tall) — but `DrawIdleDashboard` publishes
+  `PublishContentGeometry(rect)` for the WHOLE card (240 px). `EmptyPlayerHitTest`
+  rebuilds its box as `max(kExpandedHeight, pt.height)`, so its pill sat
+  (240 − 184)/2 = **28 px below the painted one**: on a 24 px pill every click
+  missed (and the same offset skewed the play button's edges, the menu rows and
+  the hover state). The idle block now republishes
+  `PublishContentGeometry(fullRect)` when the active tab is **1**, right beside
+  the `PublishPanelGeometry` calls, so the hit test's reconstruction is exact
+  (`pt.height == 184`). Rule: a surface that lays out in a sub-rect must publish
+  that sub-rect, not the card.
+- **(2) "+ Add app" did nothing.** `AddLaunchAppEntry` appended an EMPTY string
+  to the `";"`-joined list and persisted it, but `SplitAppList` drops empty
+  items — so the slot vanished on the reload, `RebuildSetVirtualRows` produced no
+  row for it, and the "find the row and open its editor" loop matched nothing.
+  The click only rewrote the identical string. The new entry now lives in a
+  pending slot (`g_setPendingNewAppIndex`, declared beside `kSetApplistAdd`):
+  `RebuildSetVirtualRows` renders it as one extra row, `CommitAppListEntry`
+  appends it on commit, and an empty commit just cancels. The index is cleared
+  in `EndSettingsEdit`, the single exit path. (The draw already resolves an
+  app-list row's editor by ENTRY index, so the pending row needed no change
+  there.)
+- **(3) Settings fields clipped the value with no way to scroll it.** The field
+  box is 306 px and an exe path is roughly twice that, and the caret was clamped
+  to the box's right edge — so it stuck there while the visible text never
+  moved. The field draw now scrolls horizontally inside a
+  `PushAxisAlignedClip` of the text box: an open editor follows the caret
+  (`shiftX = max(0, caretX − availW + 2)`), and a resting field shows the TAIL
+  (the app name identifies the entry better than `C:\Users\…`). The caret is
+  clamped into the same box instead of to a fixed offset.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched. Patch script kept as `fix_apps.py` (8 asserted edits).
+
 ### Bug-fix round (user report: "editing an app path just reverts"): three stacked causes, all fixed (compile 0/0, pending PASS)
 - **(1) Commit wrote the wrong key**: app-list commits wrote the YAML key
   (`Modules.LaunchCommand`) while the loader reads through
@@ -666,7 +1062,7 @@ writers remain because the DIWLIVE 1 save format carries it.
 - clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
   parses (7 top-level categories).
 
-### Home chrome round 6: "Play from" dropdown, settings multi-field app list, DND discovery fix (compile 0/0, pending PASS)
+### Home chrome round 6: "Play from" dropdown, settings multi-field app list, DND discovery fix (compile 0/0, pending PASS) — DND toggle parts SUPERSEDED, the moon is status-only now (top §14)
 - **"Play from" dropdown widget** (empty player): the chip row is replaced by a
   pill — "Play from:  <active app>" + chevron, white 10% bg, white 100% text —
   below the play button. Click toggles a dropdown menu (opens UPWARD from the
@@ -685,8 +1081,9 @@ writers remain because the DIWLIVE 1 save format carries it.
   count). Clicking a field edits that entry (`BeginAppListEdit`), Enter /
   click-away commits the entry back into the ";"-joined list
   (`CommitSettingsEdit` app-list branch — an entry cleared to empty removes
-  itself), and "+ Add app" appends an empty entry and opens its editor
-  (`AddLaunchAppEntry`, cap `kSetApplistMax` = 5). Pasting a semicolon list
+  itself), and "+ Add app" opens an editor for one more entry — SUPERSEDED, the
+  entry is now stored on commit instead of being written as an empty slot
+  (see the top §14 entry; `AddLaunchAppEntry`, cap `kSetApplistMax` = 5). Pasting a semicolon list
   into one field also splits into entries on commit. `g_setEdit.rowId` is now
   always the virtual row index; BeginSettingsEdit takes the virtual index.
 - **DND fallback fixed** (log-confirmed bug): the Notification Center flyout

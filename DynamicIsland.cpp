@@ -684,7 +684,7 @@ namespace DockLayout {
     constexpr float kIconSize = 22.0f;
     constexpr float kHitPad = 5.0f;       // slack around each button for clicking
     // Floating pill: a detached tab bar below the card with a transparent gap.
-    constexpr float kDockGap = 14.0f;               // see-through gap between card and pill
+    constexpr float kDockGap = 10.0f;               // see-through gap (14 cut by ~30 %)
     constexpr float kPillHeight = 42.0f;            // pill height (shorter = rounder ends)
     constexpr float kPillPadX = 10.0f;              // pill horizontal padding around the row
     constexpr float kDockReserve = kDockGap + kPillHeight;  // bottom band the dock owns
@@ -745,13 +745,14 @@ namespace CalendarLayout {
 // Left edge: now-playing line. Right edge, inwards: gear, to-dos chip, battery
 // chip, DND moon (the last three appear only when they have something to say).
 namespace HomeChromeLayout {
-    constexpr float kPadX = 16.0f;      // inset from the tab rect edges
-    constexpr float kTop = 12.0f;       // row top inset
+    constexpr float kPadX = 12.0f;      // inset from the tab rect edges (all sides)
+    constexpr float kTop = 12.0f;       // row top inset == kPadX on purpose
     constexpr float kRowH = 24.0f;      // ONE uniform height: gear cell, moon cell, pills
     constexpr float kGap = 8.0f;        // gap between row items
     constexpr float kGear = 24.0f;      // gear / moon cell square (glyph inset 3px a side)
     constexpr float kGlyphInset = 3.0f; // glyph box inset inside an icon cell
     constexpr float kChipPadH = 10.0f;  // fit-width pill horizontal padding
+    constexpr float kChipPadBattery = 7.0f;  // battery chip: the tightest of them
     constexpr float kNowMaxW = 210.0f;  // now-playing pill width cap (marquee past it)
 }
 
@@ -2052,16 +2053,20 @@ std::atomic<int> g_homeChipBatteryW{0};
 std::atomic<int> g_homeChipBtW{0};
 std::atomic<int> g_homeChipTodosW{0};
 std::atomic<int> g_homeChipNowW{0};
-// Gear + moon hover on the home tab, same exchange-then-repaint pattern as the
-// dock.
+// Gear hover on the home tab, same exchange-then-repaint pattern as the dock.
+// (The DND moon is a status glyph: no hover state, no click target.)
 std::atomic<bool> g_hoveredHomeGear{false};
-std::atomic<bool> g_hoveredHomeDnd{false};
 // Empty-player play button hover (media tab while nothing is playing).
 std::atomic<bool> g_hoveredEmptyPlay{false};
 // Empty player "Play from" selector: pill width + dropdown item count
 // published by the painter so the hit test rebuilds the dropdown in lockstep.
-std::atomic<int> g_homeAppPillW{0};
+// Dropdown item count, published by the painter so the hit test can lay the
+// menu out without splitting the app list on the input thread.
 std::atomic<int> g_homeAppChipCount{0};
+// Width of the "Play from" field (milli-px). The field is content-sized, so the
+// hit test cannot derive it: EmptyPlayerBuild() gives it the column box and this
+// number narrows it to what the painter actually drew, centred in that column.
+std::atomic<int> g_homeAppPillW{0};
 std::atomic<int> g_homeSelectedApp{0};
 std::atomic<bool> g_homeAppMenuOpen{false};
 std::atomic<int> g_hoveredAppChip{-1};
@@ -2531,14 +2536,61 @@ namespace TimerTabLayout {
     }
 }
 
+// Empty music tab ("nothing playing"): a compact card, smaller than the media
+// design box in BOTH directions. Left column = "Play from" caption over the
+// app-name field; right = the play button. The width floor is the dock pill
+// underneath (~284 px with the gear, ~361 px while the timer chip is up), so the
+// card cannot go much below this without clipping the dock.
+namespace EmptyPlayerLayout {
+    constexpr float kWidth = 320.0f;     // content width (the dock band is added)
+    constexpr float kHeight = 92.0f;     // content height: the 132 px card cut by 30 %
+                                         // (the label + name block centres on the disc)
+    constexpr float kPad = 12.0f;        // vertical inset from the content edges
+    constexpr float kPadX = 20.0f;       // horizontal inset (a little air each side)
+    // Design card 446 x 122, ours 320 x 132: every design measurement is scaled
+    // by 320/446 = 0.72 -- caption 24 -> 17, name 32 -> 23, gap 6 -> 5, disc 74 -> 53.
+    constexpr float kCapH = 21.0f;       // "Play from" line height (17 px text)
+    constexpr float kCapGap = 1.0f;      // caption -> name (tight; block stays centred)
+    constexpr float kPillH = 30.0f;      // app-name line height (23 px text)
+    constexpr float kPlayD = 53.0f;      // play disc diameter
+    constexpr float kPlayGap = 16.0f;    // name column -> play disc
+    constexpr float kMenuGap = 4.0f;     // field -> dropdown panel
+    constexpr float kMenuRowH = 22.0f;   // dropdown row height (never squeezed)
+}
+
 // Content-space size of an expanded tab, excluding the floating dock pill. The
 // render loop adds DockLayout::kDockReserve and multiplies by sizeScale. Both
 // dashboards and the sizing read this so a tab's card can never be sized for
 // content it no longer draws.
 void ExpandedTabContentSize(const Settings& settings, int tabId, bool lyricsPanelOn,
-                            float& w, float& h) {
+                            bool mediaEmpty, float& w, float& h) {
     w = MediaLayout::kExpandedWidth;
     h = MediaLayout::kExpandedHeight;
+    if (tabId == 1 && mediaEmpty && !lyricsPanelOn) {
+        // Nothing is playing: the music tab is the compact selector+play card,
+        // never the full 380x184 player.
+        w = EmptyPlayerLayout::kWidth;
+        h = EmptyPlayerLayout::kHeight;
+        // While the app dropdown is open the card GROWS to hold it: the menu always
+        // opens downward at full row height instead of being squeezed into the gap
+        // that happens to be left below the field.
+        if (g_homeAppMenuOpen.load(std::memory_order_relaxed)) {
+            const std::wstring& raw = settings.mediaLaunchCommand;
+            int rows = 0;
+            size_t start = 0;
+            while (start < raw.size() && rows < 8) {
+                const size_t end = raw.find_first_of(L";\n", start);
+                const size_t stop = end == std::wstring::npos ? raw.size() : end;
+                if (raw.find_first_not_of(L" \t\r", start) < stop) ++rows;
+                start = stop + 1;
+            }
+            if (rows > 0) {
+                h += EmptyPlayerLayout::kMenuGap + 8.0f +
+                     static_cast<float>(rows) * EmptyPlayerLayout::kMenuRowH + 10.0f;
+            }
+        }
+        return;
+    }
     if (tabId == 2) {
         w = CalendarLayout::kWidth;
         h = CalendarLayout::kHeight;
@@ -2898,7 +2950,7 @@ MediaContentPoint MediaContentFromClient(int clientX, int clientY) {
 constexpr int kDockTimerHit = -2;
 constexpr int kDockSettingsHit = -3;   // home-tab gear: opens the settings popup
 constexpr int kHomeTodosHit = -4;      // home-tab to-dos chip: switches to Calendar
-constexpr int kHomeDndHit = -5;        // home-tab moon button: toggles Do Not Disturb
+constexpr int kHomePlayHit = -5;       // home-tab media pill: launches the app (idle)
 constexpr int kSetApplistMax = 5;      // max entries in the Music app list
 
 int DockHitTest(int clientX, int clientY, const Settings& settings) {
@@ -3058,10 +3110,14 @@ HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn, b
     HomeChromeRects r;
     const float halfH = HomeChromeLayout::kRowH * 0.5f;
     const float topCy = rect.top + HomeChromeLayout::kTop + halfH;
-    const float botCy = rect.bottom - HomeChromeLayout::kTop - halfH;
+    // The bottom row uses the SAME outer inset as the left/right columns, so the
+    // media pill and the to-dos pill sit the same distance from the card's edges
+    // on every side (they used kTop and hugged the bottom).
+    const float botCy = rect.bottom - HomeChromeLayout::kPadX - halfH;
 
-    // Top-right: gear, then the moon beside it. The moon is always visible —
-    // it is a button (DND off = 50% white, on = 100%).
+    // Top-right: gear, then the moon beside it WHILE DO NOT DISTURB IS ON.
+    // The moon is a pure status glyph: DND off lays nothing out, DND on shows
+    // it, and it is never a click target.
     float xr = rect.right - HomeChromeLayout::kPadX;
     xr -= HomeChromeLayout::kGear;
     r.gear = D2D1::RectF(xr, topCy - halfH, xr + HomeChromeLayout::kGear, topCy + halfH);
@@ -3078,7 +3134,7 @@ HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn, b
     float xl = rect.left + HomeChromeLayout::kPadX;
     const auto leftFit = [&](float w) { return xl + w <= leftLimit; };
     if (batteryOn) {
-        const float w = batteryTextW + HomeChromeLayout::kChipPadH * 2.0f;
+        const float w = batteryTextW + HomeChromeLayout::kChipPadBattery * 2.0f;
         if (leftFit(w)) {
             r.battery = D2D1::RectF(xl, topCy - halfH, xl + w, topCy + halfH);
             r.batteryVisible = true;
@@ -3097,14 +3153,15 @@ HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn, b
     // Bottom-left: now-playing media pill. Bottom-right: to-dos chip.
     if (todosOn) {
         const float w = todosTextW + HomeChromeLayout::kChipPadH * 2.0f;
-        r.todos = D2D1::RectF(rect.right - HomeChromeLayout::kPadX - w, botCy - halfH,
-                              rect.right - HomeChromeLayout::kPadX, botCy + halfH);
+        // The two bottom pills sit 4 px further out than the rest of the chrome.
+        const float todosRight = rect.right - HomeChromeLayout::kPadX + 4.0f;
+        r.todos = D2D1::RectF(todosRight - w, botCy - halfH, todosRight, botCy + halfH);
         r.todosVisible = true;
     }
     if (nowOn) {
         float w = std::min(nowTextW + HomeChromeLayout::kChipPadH * 2.0f,
                            HomeChromeLayout::kNowMaxW);
-        const float leftX = rect.left + HomeChromeLayout::kPadX;
+        const float leftX = rect.left + HomeChromeLayout::kPadX - 4.0f;
         const float rightLimit2 =
             (r.todosVisible ? r.todos.left - HomeChromeLayout::kGap
                             : rect.right - HomeChromeLayout::kPadX);
@@ -3118,8 +3175,9 @@ HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn, b
 }
 
 // Home-tab chrome hits. action: 0 none, else a hit id (kDockSettingsHit opens
-// the settings popup, kHomeTodosHit switches to the Calendar tab). Battery chip
-// and moon are status only.
+// the settings popup, kHomeTodosHit switches to the Calendar tab, kHomePlayHit
+// launches the configured media app while nothing is loaded). The battery chip
+// and the DND moon are status only.
 struct HomeHit { int action = 0; };
 
 HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
@@ -3145,7 +3203,7 @@ HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
     {
         std::lock_guard lock(g_stateMutex);
         batteryPresent = g_state.battery.present;
-        nowPlaying = g_state.media.playing && !g_state.media.title.empty();
+        nowPlaying = g_state.media.available && !g_state.media.title.empty();
         btBattery = g_state.bluetoothDevice.connected &&
                     g_state.bluetoothDevice.batteryPercent >= 0;
     }
@@ -3157,10 +3215,12 @@ HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
         static_cast<float>(g_homeChipTodosW.load(std::memory_order_relaxed)) / 1000.0f;
     const float nowTextW =
         static_cast<float>(g_homeChipNowW.load(std::memory_order_relaxed)) / 1000.0f;
-    // The moon is a button, so it is always laid out.
+    // The media pill is always laid out (it is the "Play" affordance while
+    // nothing is loaded); the moon only while Do Not Disturb is on.
     const HomeChromeRects chrome = HomeChromeBuild(
-        D2D1::RectF(0.0f, 0.0f, pt.width, pt.height), true,
-        settings.battery && batteryPresent, btBattery, todosLeft > 0, nowPlaying,
+        D2D1::RectF(0.0f, 0.0f, pt.width, pt.height),
+        g_isDnDActive.load(std::memory_order_relaxed),
+        settings.battery && batteryPresent, btBattery, todosLeft > 0, true,
         batteryTextW, btTextW, todosTextW, nowTextW);
 
     const float px = pt.x, py = pt.y;
@@ -3169,22 +3229,94 @@ HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
     };
     if (inBox(chrome.gear)) {
         hit.action = kDockSettingsHit;
-    } else if (chrome.moonVisible && inBox(chrome.moon)) {
-        hit.action = kHomeDndHit;
     } else if (chrome.todosVisible && inBox(chrome.todos)) {
         hit.action = kHomeTodosHit;
+    } else if (chrome.nowVisible && !nowPlaying && inBox(chrome.now)) {
+        // Only the idle pill is a control; while a track is loaded it is status.
+        hit.action = kHomePlayHit;
     }
     return hit;
 }
 
-// Empty player play button: centred in the clamped design box the idle media
-// tab draws (the wider of the expanded layout size and the content rect), at
-// the music-note slot. Painter (DrawEmptyPlayer) and hit test share this.
-D2D1_RECT_F EmptyPlayerButtonRect(D2D1_RECT_F rect) {
-    const float cx = (rect.left + rect.right) * 0.5f;
-    const float cy = (rect.top + rect.bottom) * 0.5f - 36.0f;
-    const float r = 28.0f;
-    return D2D1::RectF(cx - r, cy - r, cx + r, cy + r);
+// The three boxes of the empty music tab. Painter (DrawEmptyPlayer) and hit
+// test (EmptyPlayerHitTest) BOTH call this, so pixels and clicks cannot drift.
+// Pure arithmetic on the content rect: the selector field owns the whole left
+// column, so its width never depends on a measured label.
+struct EmptyPlayerRects {
+    D2D1_RECT_F caption{};
+    D2D1_RECT_F pill{};
+    D2D1_RECT_F button{};
+};
+
+EmptyPlayerRects EmptyPlayerBuild(D2D1_RECT_F rect) {
+    EmptyPlayerRects r;
+    const float w = std::max(1.0f, rect.right - rect.left);
+    const float h = std::max(1.0f, rect.bottom - rect.top);
+    const float pad = std::min(EmptyPlayerLayout::kPad, std::min(w, h) * 0.10f);
+    const float padX = std::min(EmptyPlayerLayout::kPadX, w * 0.10f);
+    const float playD =
+        std::min(EmptyPlayerLayout::kPlayD, std::max(20.0f, h - pad * 2.0f));
+    // The card gets taller while the dropdown is open; the label, name and disc stay
+    // in the top band so opening the menu never shifts the content down.
+    const float bandH = std::min(h, EmptyPlayerLayout::kHeight);
+    const float midY = rect.top + bandH * 0.5f;
+    r.button = D2D1::RectF(rect.right - padX - playD, midY - playD * 0.5f,
+                           rect.right - padX, midY + playD * 0.5f);
+    const float colRight = std::max(rect.left + padX + 48.0f,
+                                    r.button.left - EmptyPlayerLayout::kPlayGap);
+    // Caption + field are one block, left-aligned in the column and vertically
+    // centred on the play button. The card is 132 tall so that the 44 px block
+    // leaves exactly the 44 px a two-row menu needs both above and below.
+    const float blockH = EmptyPlayerLayout::kCapH + EmptyPlayerLayout::kCapGap +
+                         EmptyPlayerLayout::kPillH;
+    const float capTop = std::min(std::max(midY - blockH * 0.5f, rect.top + pad),
+                                  rect.bottom - pad - blockH);
+    r.caption = D2D1::RectF(rect.left + padX, capTop, colRight,
+                            capTop + EmptyPlayerLayout::kCapH);
+    const float pillTop = capTop + EmptyPlayerLayout::kCapH + EmptyPlayerLayout::kCapGap;
+    r.pill = D2D1::RectF(rect.left + padX, pillTop, colRight,
+                         pillTop + EmptyPlayerLayout::kPillH);
+    return r;
+}
+
+// Dropdown geometry for the empty player's "Play from" menu. Painter and hit
+// test BOTH call this, so a squeeze or a flip can never make clicks disagree
+// with pixels. The menu opens DOWNWARD by default; the row height squeezes from
+// 22 px to a 16 px floor when the card is short, and only a list that still does
+// not fit flips the panel above the field.
+struct AppMenuGeometry {
+    D2D1_RECT_F menu{};
+    float itemH = 22.0f;
+    bool downward = true;
+};
+
+AppMenuGeometry EmptyPlayerMenuGeometry(D2D1_RECT_F fullRect, D2D1_RECT_F pill, int count) {
+    AppMenuGeometry g;
+    const int n = count < 1 ? 1 : count;
+    const float gap = EmptyPlayerLayout::kMenuGap;
+    const float padY = 4.0f;   // panel padding above the first / below the last row
+    // Always downward at the full row height: ExpandedTabContentSize grows the card
+    // for an open menu, so there is nothing left to squeeze or flip around.
+    g.itemH = EmptyPlayerLayout::kMenuRowH;
+    g.downward = true;
+    const float itemH = g.itemH;
+    const float menuH = static_cast<float>(n) * itemH + padY * 2.0f;
+    // The panel is at least 170 px wide and centred on the field: the field is
+    // content-sized now, and a 96 px panel would ellipsise every app name. It is
+    // clamped to the card so it can never spill past the silhouette.
+    float menuW = std::min(std::max(170.0f, pill.right - pill.left),
+                           std::max(120.0f, fullRect.right - fullRect.left - 24.0f));
+    const float menuCx = (pill.left + pill.right) * 0.5f;
+    const float menuL = std::max(fullRect.left + 12.0f,
+                                 std::min(menuCx - menuW * 0.5f,
+                                          fullRect.right - 12.0f - menuW));
+    const float menuR = menuL + menuW;
+    if (g.downward) {
+        g.menu = D2D1::RectF(menuL, pill.bottom + gap, menuR, pill.bottom + gap + menuH);
+    } else {
+        g.menu = D2D1::RectF(menuL, pill.top - gap - menuH, menuR, pill.top - gap);
+    }
+    return g;
 }
 
 struct EmptyPlayerHit {
@@ -3197,45 +3329,47 @@ EmptyPlayerHit EmptyPlayerHitTest(int clientX, int clientY) {
     EmptyPlayerHit hit;
     const MediaContentPoint pt = MediaContentFromClient(clientX, clientY);
     if (!pt.valid) return hit;
-    const float fullW = std::max(MediaLayout::kExpandedWidth, pt.width);
-    const float fullH = std::max(MediaLayout::kExpandedHeight, pt.height);
-    const float fullCx = pt.width * 0.5f;
-    const D2D1_RECT_F fullRect = D2D1::RectF(fullCx - fullW * 0.5f, 0.0f,
-                                             fullCx + fullW * 0.5f, fullH);
-    const D2D1_RECT_F button = EmptyPlayerButtonRect(fullRect);
-    if (pt.x >= button.left && pt.x <= button.right &&
-        pt.y >= button.top && pt.y <= button.bottom) {
+    // The painter lays out in the published content rect, so this does too --
+    // no design-size max(): the empty card is SMALLER than the media design box,
+    // and clamping up would put every hit box where the card used to be.
+    const D2D1_RECT_F rect = D2D1::RectF(0.0f, 0.0f, pt.width, pt.height);
+    const EmptyPlayerRects geom = EmptyPlayerBuild(rect);
+    if (pt.x >= geom.button.left && pt.x <= geom.button.right &&
+        pt.y >= geom.button.top && pt.y <= geom.button.bottom) {
         hit.button = true;
         return hit;
     }
+    // Content-sized field, left-aligned in the column; the painter published its width.
     const float pillW =
         static_cast<float>(g_homeAppPillW.load(std::memory_order_relaxed)) / 1000.0f;
-    if (pillW <= 0.0f) return hit;
-    const float pillCy = fullH * 0.5f + 52.0f;
-    const D2D1_RECT_F pill = D2D1::RectF(fullCx - pillW * 0.5f, pillCy - 12.0f,
-                                         fullCx + pillW * 0.5f, pillCy + 12.0f);
+    const D2D1_RECT_F field =
+        D2D1::RectF(geom.pill.left, geom.pill.top, geom.pill.left + pillW,
+                    geom.pill.bottom);
     if (g_homeAppMenuOpen.load(std::memory_order_relaxed)) {
         const int count = ClampInt(g_homeAppChipCount.load(std::memory_order_relaxed),
                                    0, kSetApplistMax);
-        const float menuH = static_cast<float>(count) * 22.0f + 8.0f;
-        const float menuTop = pill.top - 4.0f - menuH;
-        for (int i = 0; i < count; ++i) {
-            const float top = menuTop + 4.0f + static_cast<float>(i) * 22.0f;
-            if (pt.x >= pill.left + 4.0f && pt.x <= pill.right - 4.0f &&
-                pt.y >= top && pt.y <= top + 22.0f) {
-                hit.chip = i;
-                return hit;
+        if (count > 0 && pillW > 0.0f) {
+            const AppMenuGeometry menu = EmptyPlayerMenuGeometry(rect, field, count);
+            for (int i = 0; i < count; ++i) {
+                const float top =
+                    menu.menu.top + 4.0f + static_cast<float>(i) * menu.itemH;
+                if (pt.x >= menu.menu.left + 4.0f && pt.x <= menu.menu.right - 4.0f &&
+                    pt.y >= top && pt.y <= top + menu.itemH) {
+                    hit.chip = i;
+                    return hit;
+                }
             }
         }
         return hit;
     }
-    if (pt.x >= pill.left && pt.x <= pill.right && pt.y >= pill.top && pt.y <= pill.bottom) {
+    if (pillW > 0.0f && pt.x >= field.left && pt.x <= field.right &&
+        pt.y >= field.top && pt.y <= field.bottom) {
         hit.pill = true;
     }
     return hit;
 }
 
-// Calendar hit result. action: 0 none, 1 prev-day, 2 next-day, 3 add, 4 toggle
+// Calendar hit result. action: 0 none, 1 prev-day, 2 next-day, 3 add, 4 toggle// Calendar hit result. action: 0 none, 1 prev-day, 2 next-day, 3 add, 4 toggle
 // checkbox, 5 delete row, 6 select grid day, 7 edit row text, 8 jump to today.
 // index carries the to-do row (4/5/7) or the day-of-month (6).
 struct CalHit { int action = 0; int index = -1; };
@@ -3285,7 +3419,7 @@ CalHit CalendarHitTest(int clientX, int clientY) {
         const float cbY = rowTop + (rowH - cb) * 0.5f;
         const float cbX = leftX + 12.0f;   // matches the accent-bar inset in the draw
         const float delW = 18.0f;
-        const float delX = leftRight - delW;
+        const float delX = leftRight - delW - 4.0f;   // matches delPad in the painter
         if (inBox(cbX, cbY, cb, cb)) { hit.action = 4; hit.index = itemIndex; return hit; }
         if (inBox(delX, rowTop + (rowH - delW) * 0.5f, delW, delW)) { hit.action = 5; hit.index = itemIndex; return hit; }
         hit.action = 7; hit.index = itemIndex; return hit;
@@ -6715,21 +6849,10 @@ typedef NTSTATUS(NTAPI* PFN_NtQueryWnfStateData)(
     ULONG* BufferSize
 );
 
-typedef NTSTATUS(NTAPI* PFN_NtUpdateWnfStateData)(
-    const ULONG64* StateName,
-    const void* Buffer,
-    ULONG BufferSize,
-    BOOLEAN ExplicitChange,
-    const void* TypeId,
-    ULONG TypeRevision,
-    ULONG TypeSerialization
-);
-
 constexpr ULONG64 kWnfQuietHoursActiveProfileChanged = 0xD83063EA3BF1C75ULL;
 
 template <typename F>
 void RunDetached(F fn);   // defined with the tracked-worker registry below
-std::atomic<bool> g_dndToggling{false};   // one DND toggle attempt at a time
 
 NTSTATUS NTAPI WnfDndCallback(
     ULONG64 stateName,
@@ -6772,163 +6895,6 @@ NTSTATUS NTAPI WnfDndCallback(
         TriggerNudge();
     }
     return 0;
-}
-
-// Fallback for builds where the shell rejects a user WNF write (newer Win11
-// DND): open the Notification Center (Win+N) and invoke its "Do not disturb"
-// button through UI Automation. The flyout does NOT take foreground, so the
-// window is found by name under the UIA desktop root, not GetForegroundWindow.
-// The WNF subscription reports the real state change.
-void ToggleDndViaNotificationCenter() {
-    keybd_event(VK_LWIN, 0, 0, 0);
-    keybd_event(L'N', 0, 0, 0);
-    keybd_event(L'N', 0, KEYEVENTF_KEYUP, 0);
-    keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
-    Sleep(1200);
-
-    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IUIAutomation* uia = nullptr;
-    bool invoked = false;
-    if (SUCCEEDED(hrCo)) {
-        if (SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr,
-                                       CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation),
-                                       (void**)&uia)) && uia) {
-            // Two attempts: the flyout can still be animating on the first.
-            for (int attempt = 0; attempt < 2 && !invoked; ++attempt) {
-                if (attempt) Sleep(700);
-                IUIAutomationElement* nc = nullptr;
-                {
-                    IUIAutomationElement* desk = nullptr;
-                    if (SUCCEEDED(uia->GetRootElement(&desk)) && desk) {
-                        VARIANT v;
-                        VariantInit(&v);
-                        v.vt = VT_BSTR;
-                        v.bstrVal = SysAllocString(L"Notification Center");
-                        if (v.bstrVal) {
-                            IUIAutomationCondition* ncCond = nullptr;
-                            if (SUCCEEDED(uia->CreatePropertyCondition(
-                                    UIA_NamePropertyId, v, &ncCond)) && ncCond) {
-                                // FindFirst lives on IUIAutomationElement.
-                                desk->FindFirst(TreeScope_Children, ncCond, &nc);
-                                ncCond->Release();
-                            }
-                            VariantClear(&v);
-                        }
-                        desk->Release();
-                    }
-                }
-                if (!nc) {
-                    Wh_Log(L"DND fallback: Notification Center window not found (attempt %d).",
-                           attempt + 1);
-                    continue;
-                }
-                Wh_Log(L"DND fallback: Notification Center window found.");
-                IUIAutomationCondition* cond = nullptr;
-                if (SUCCEEDED(uia->CreateTrueCondition(&cond)) && cond) {
-                    IUIAutomationElementArray* elements = nullptr;
-                    if (SUCCEEDED(nc->FindAll(TreeScope_Descendants, cond, &elements)) &&
-                        elements) {
-                        int count = 0;
-                        elements->get_Length(&count);
-                        for (int i = 0; i < count; ++i) {
-                            IUIAutomationElement* el = nullptr;
-                            if (FAILED(elements->GetElement(i, &el)) || !el) continue;
-                            BSTR name = nullptr;
-                            el->get_CurrentName(&name);
-                            bool match = false;
-                            if (name) {
-                                std::wstring lower = name;
-                                for (wchar_t& c : lower) c = towlower(c);
-                                match = lower.find(L"do not disturb") != std::wstring::npos;
-                            }
-                            if (name) SysFreeString(name);
-                            if (!match) {
-                                el->Release();
-                                continue;
-                            }
-                            invoked = true;
-                            Wh_Log(L"DND fallback: 'Do not disturb' button found — invoking.");
-                            IUIAutomationInvokePattern* invoke = nullptr;
-                            if (SUCCEEDED(el->QueryInterface(
-                                    __uuidof(IUIAutomationInvokePattern), (void**)&invoke)) &&
-                                invoke) {
-                                invoke->Invoke();
-                                invoke->Release();
-                            } else {
-                                IUIAutomationTogglePattern* toggle = nullptr;
-                                if (SUCCEEDED(el->QueryInterface(
-                                        __uuidof(IUIAutomationTogglePattern), (void**)&toggle)) &&
-                                    toggle) {
-                                    toggle->Toggle();
-                                    toggle->Release();
-                                }
-                            }
-                            el->Release();
-                            break;
-                        }
-                        elements->Release();
-                    }
-                    if (!invoked) {
-                        Wh_Log(L"DND fallback: no 'Do not disturb' button found in the Notification Center.");
-                    }
-                    cond->Release();
-                }
-                nc->Release();
-            }
-            uia->Release();
-        }
-        CoUninitialize();
-    }
-    if (!invoked) {
-        // Close the Notification Center again when nothing was toggled.
-        keybd_event(VK_ESCAPE, 0, 0, 0);
-        keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
-    }
-}
-
-// Flips Windows' Do Not Disturb: first tries writing the quiet-hours WNF state
-// the mod subscribes to; newer builds reject that user write (or accept it and
-// ignore it), so the fallback opens the Notification Center and invokes its DND
-// button via UI Automation. No optimistic flip — the moon only moves when the
-// WNF callback reports the real shell state change, and a write that does not
-// take effect within ~0.9 s falls back too. Rapid clicks are ignored while a
-// toggle attempt is in flight.
-void ToggleDoNotDisturb() {
-    if (g_dndToggling.exchange(true)) {
-        return;
-    }
-    const bool prev = g_isDnDActive.load(std::memory_order_relaxed);
-    const int newVal = prev ? 0 : 1;
-    bool wrote = false;
-    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
-    if (hNtdll) {
-        auto pfnUpdate = reinterpret_cast<PFN_NtUpdateWnfStateData>(
-            GetProcAddress(hNtdll, "NtUpdateWnfStateData"));
-        if (pfnUpdate) {
-            ULONG64 stateName = kWnfQuietHoursActiveProfileChanged;
-            wrote = pfnUpdate(&stateName, &newVal, sizeof(newVal), TRUE, nullptr, 0, 0) == 0;
-            if (!wrote) {
-                Wh_Log(L"DND toggle: WNF write rejected — Notification Center fallback.");
-            }
-        }
-    }
-    if (!wrote) {
-        RunDetached([]() {
-            ToggleDndViaNotificationCenter();
-            g_dndToggling.store(false, std::memory_order_relaxed);
-        });
-        return;
-    }
-    // Some builds accept the write but never apply it. Verify against the WNF
-    // callback's state; if the flip did not land, run the UIA fallback.
-    RunDetached([newVal]() {
-        Sleep(900);
-        if (g_isDnDActive.load(std::memory_order_relaxed) != (newVal != 0)) {
-            Wh_Log(L"DND toggle: WNF write not applied — Notification Center fallback.");
-            ToggleDndViaNotificationCenter();
-        }
-        g_dndToggling.store(false, std::memory_order_relaxed);
-    });
 }
 
 void SubscribeDndNotification() {
@@ -8053,7 +8019,15 @@ HttpResult HttpGetEx(const wchar_t* host, const wchar_t* path, bool https, const
                                                 WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                 https ? WINHTTP_FLAG_SECURE : 0);
         if (hRequest) {
-            if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+            // Follow redirects (a captive portal or an http->https hop used to end
+            // as "no body") and say what we want: some edges only serve JSON to a
+            // client that asks for it.
+            DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+            WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirects,
+                             sizeof(redirects));
+            static const wchar_t kAcceptJson[] =
+                L"Accept: application/json\r\nAccept-Encoding: identity\r\n";
+            if (WinHttpSendRequest(hRequest, kAcceptJson, static_cast<DWORD>(-1),
                                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
                 WinHttpReceiveResponse(hRequest, nullptr)) {
                 DWORD status = 0;
@@ -8253,7 +8227,9 @@ bool ExtractJsonStringField(const std::string& json, const char* fieldKey, std::
     if (pos == std::string::npos) {
         return false;
     }
-    return ScanJsonRawString(json, pos + key.size(), outRaw);
+    // key already consumed the opening quote (\"key\":\"), so step back one byte:
+    // ScanJsonRawString expects to start AT the quote.
+    return ScanJsonRawString(json, pos + key.size() - 1, outRaw);
 }
 
 // Splits a top-level JSON array "[ {...}, {...} ]" into the substrings for
@@ -9742,7 +9718,10 @@ void ConsiderLyricsBody(const std::string& body, const std::wstring& wantTitle,
         if (!trusted) {
             const int titleMatch = LyricsTextMatch(candTitle, wantTitle);
             if (titleMatch == 0) continue;                       // different song
-            if (durDiff > 10) continue;                          // different cut: sync would be off
+            // Only a fuzzy title match is dropped on a duration mismatch: the
+            // reported duration is often wrong, and rejecting on it turned into
+            // "no lyrics" for every track.
+            if (durDiff > 10 && titleMatch == 1) continue;
             const int artistMatch = wantArtist.empty() ? 1 : LyricsTextMatch(candArtist, wantArtist);
             if (artistMatch == 0 && !(durDiff >= 0 && durDiff <= 3)) continue;  // maybe a cover
             score += titleMatch * 30 + artistMatch * 20;
@@ -9783,7 +9762,21 @@ bool FetchLyricsFromLrclib(const std::wstring& title, const std::wstring& artist
         }
         return r;
     };
-    auto handle = [&](const HttpResult& r, bool trusted) -> bool {
+    auto handle = [&](const HttpResult& r, bool trusted, const wchar_t* step) -> bool {
+        // One line per request: a 404 (lrclib really has nothing) and a 200 that is
+        // not JSON (blocked/edge page) both end as "no lyrics", and the old log
+        // could not tell them apart.
+        if (r.ok && r.status == 200) {
+            const size_t firstByte = r.body.find_first_not_of(" \t\r\n");
+            const int firstCode = firstByte == std::string::npos
+                                      ? -1
+                                      : static_cast<int>(static_cast<unsigned char>(r.body[firstByte]));
+            Wh_Log(L"Lyrics: %s -> 200, %u bytes, first char %d", step,
+                   static_cast<unsigned>(r.body.size()), firstCode);
+        } else {
+            Wh_Log(L"Lyrics: %s -> %u, %u bytes", step, static_cast<unsigned>(r.status),
+                   static_cast<unsigned>(r.body.size()));
+        }
         if (!r.IsDefinitive()) {
             *definitive = false;
             return false;
@@ -9795,31 +9788,32 @@ bool FetchLyricsFromLrclib(const std::wstring& title, const std::wstring& artist
     };
     auto haveSynced = [&]() { return pick->found && pick->synced; };
 
-    // 1) exact lookup with the metadata exactly as reported
+    // 1) exact lookup with the album as reported. NO `duration`: lrclib matches it
+    // only within ~2 s and answers 404 otherwise, and a media session's duration is
+    // routinely a second or two off (or absent) -- that 404 was the whole bug.
     {
         std::wstring path = L"/api/get?track_name=" + enc(title) + L"&artist_name=" + enc(artist);
         if (!album.empty()) path += L"&album_name=" + enc(album);
-        if (durationSec > 0) path += L"&duration=" + std::to_wstring(durationSec);
-        if (!handle(request(path), true)) return pick->found;
+        if (!handle(request(path), true, L"get")) return pick->found;
     }
 
-    // 2) exact lookup with a cleaned title and the main artist only
-    if (!haveSynced() && (searchTitle != title || searchArtist != artist)) {
+    // 2) plain exact lookup: cleaned title + main artist, no album, no duration.
+    // ALWAYS run: the album (or the raw metadata) is what usually 404s step 1.
+    if (!haveSynced()) {
         std::wstring path = L"/api/get?track_name=" + enc(searchTitle) + L"&artist_name=" + enc(searchArtist);
-        if (durationSec > 0) path += L"&duration=" + std::to_wstring(durationSec);
-        if (!handle(request(path), true)) return pick->found;
+        if (!handle(request(path), true, L"get-clean")) return pick->found;
     }
 
     // 3) tolerant free-text search, results scored and filtered
     if (!haveSynced()) {
         const std::wstring path = L"/api/search?q=" + enc(searchTitle + L" " + searchArtist);
-        if (!handle(request(path), false)) return pick->found;
+        if (!handle(request(path), false, L"search")) return pick->found;
     }
 
     // 4) title-only search (artist spelled differently, or wrong artist in metadata)
     if (!haveSynced()) {
         const std::wstring path = L"/api/search?track_name=" + enc(searchTitle);
-        if (!handle(request(path), false)) return pick->found;
+        if (!handle(request(path), false, L"search-title")) return pick->found;
     }
 
     return pick->found;
@@ -9845,9 +9839,9 @@ DWORD WINAPI LyricsThreadProc(void*) {
             diskCapBytes = static_cast<uint64_t>(std::max(0, g_settings.lyricsCacheMaxMB)) * 1024ull * 1024ull;
         }
         LyricsCache::IterationGuard cacheGuard(diskCacheOn, diskCapBytes);
-        const bool lyricsViewVisible =
-            (NowSeconds() - g_lastLyricsViewTime.load(std::memory_order_relaxed)) < 3.0;
-        if (!lyricsEnabled || !lyricsViewVisible) {
+        // Prefetch: fetch as soon as a track is playing instead of waiting for the
+        // lyrics view to be opened, so the tab is already populated when it is.
+        if (!lyricsEnabled) {
             WaitForSingleObject(g_stopEvent, 1000);
             continue;
         }
@@ -15478,6 +15472,10 @@ struct SetVRow { int def; int sub; };
 SetVRow g_setVRows[128] = {};
 int g_setVRowCount = 0;
 constexpr int kSetApplistAdd = -1;
+// Index of an app-list entry that is being typed but is NOT in the stored list
+// yet (-1 = none). An empty slot cannot survive the ";"-joined format, so the
+// new entry is appended on commit instead of being written up front.
+int g_setPendingNewAppIndex = -1;
 int g_setRowCount = 0;                     // setting rows published this frame
 
 // One row per setting. Kinds: 0 toggle, 1 choice (dropdown), 2 slider,
@@ -15896,6 +15894,12 @@ void RebuildSetVirtualRows(int cat) {
                 g_setVRows[g_setVRowCount].sub = static_cast<int>(a);
                 ++g_setVRowCount;
             }
+            if (g_setPendingNewAppIndex >= 0 && g_setVRowCount < 120 &&
+                apps.size() < static_cast<size_t>(kSetApplistMax)) {
+                g_setVRows[g_setVRowCount].def = spec.firstRow + r;
+                g_setVRows[g_setVRowCount].sub = g_setPendingNewAppIndex;
+                ++g_setVRowCount;
+            }
             if (g_setVRowCount < 120) {
                 g_setVRows[g_setVRowCount].def = spec.firstRow + r;
                 g_setVRows[g_setVRowCount].sub = kSetApplistAdd;
@@ -15940,6 +15944,7 @@ void EndSettingsEdit(HWND hwnd, bool restoreFocus) {
     // ending an edit just clears the state (focus loss hides the popup).
     (void)hwnd;
     (void)restoreFocus;
+    g_setPendingNewAppIndex = -1;
     g_setEdit = SettingsEditState{};
     g_layoutDirty = true;
 }
@@ -15958,15 +15963,25 @@ void CommitAppListEntry(HWND hwnd, bool restoreFocus) {
         entry = entry.substr(first, entry.find_last_not_of(L" \t\r\n") - first + 1);
     }
     std::vector<std::wstring> apps = SplitAppList(GetSettingsCopy().mediaLaunchCommand);
-    const int idx = g_setEdit.appIndex;
-    if (idx >= 0 && idx < static_cast<int>(apps.size())) {
-        if (entry.empty()) {
-            apps.erase(apps.begin() + idx);
-        } else {
-            apps[idx] = entry;
+    if (g_setPendingNewAppIndex >= 0) {
+        // A brand-new entry: it was never stored, so an empty commit just
+        // cancels (the "+ Add app" row stays), and a typed one is appended.
+        if (entry.empty() || static_cast<int>(apps.size()) >= kSetApplistMax) {
+            EndSettingsEdit(hwnd, restoreFocus);
+            return;
         }
-    } else if (!entry.empty()) {
         apps.push_back(entry);
+    } else {
+        const int idx = g_setEdit.appIndex;
+        if (idx >= 0 && idx < static_cast<int>(apps.size())) {
+            if (entry.empty()) {
+                apps.erase(apps.begin() + idx);
+            } else {
+                apps[idx] = entry;
+            }
+        } else if (!entry.empty()) {
+            apps.push_back(entry);
+        }
     }
     std::wstring joined;
     for (size_t i = 0; i < apps.size(); ++i) {
@@ -15985,7 +16000,7 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
         // App-list entries are identified by their ENTRY index, never the
         // virtual row: the virtual rows are rebuilt every frame and shift when
         // the list changes, which detached the editor from its own row.
-        if (g_setEdit.appIndex >= 0) {
+        if (g_setEdit.appIndex >= 0 || g_setPendingNewAppIndex >= 0) {
             CommitAppListEntry(hwnd, restoreFocus);
         } else {
             EndSettingsEdit(hwnd, restoreFocus);
@@ -16056,31 +16071,32 @@ void BeginAppListEdit(HWND hwnd, int vRow, int sub) {
     g_layoutDirty = true;
 }
 
-// The popup's "+ Add app" row: appends an empty entry, persists it, and opens
-// its editor so the user can type straight away.
+// The popup's "+ Add app" row: opens the editor for one MORE entry, which is
+// appended only when the edit commits. Writing an empty slot into the joined
+// list up front did not work -- SplitAppList drops empty items, so the slot
+// vanished on reload and the row (and its editor) never appeared.
 void AddLaunchAppEntry(HWND hwnd) {
-    std::vector<std::wstring> apps = SplitAppList(GetSettingsCopy().mediaLaunchCommand);
-    if (apps.size() >= kSetApplistMax) {
+    const std::vector<std::wstring> apps = SplitAppList(GetSettingsCopy().mediaLaunchCommand);
+    if (static_cast<int>(apps.size()) >= kSetApplistMax) {
         return;
     }
-    apps.push_back(L"");
-    std::wstring joined;
-    for (size_t i = 0; i < apps.size(); ++i) {
-        if (i) joined += L"; ";
-        joined += apps[i];
+    if (g_setPendingNewAppIndex >= 0) {
+        return;   // already typing a new entry
     }
-    // Override key — see the note in CommitSettingsEdit's app-list branch.
-    Wh_SetStringValue(L"Set.Modules.LaunchCommand", joined.c_str());
-    LoadSettings();
-    RebuildSetVirtualRows(g_setCategory);
-    const int last = static_cast<int>(apps.size()) - 1;
-    for (int v = g_setVRowCount - 1; v >= 0; --v) {
-        if (g_setVRows[v].sub == last &&
-            kSetRows[g_setVRows[v].def].kind == SET_APPLIST) {
-            BeginAppListEdit(hwnd, v, last);
-            return;
-        }
+    CommitSettingsEdit(hwnd, true);
+    g_setPendingNewAppIndex = static_cast<int>(apps.size());
+    g_setEdit.active = true;
+    g_setEdit.rowId = -1;                      // keyed by entry index, not row
+    g_setEdit.appList = true;
+    g_setEdit.appIndex = g_setPendingNewAppIndex;
+    g_setEdit.text.clear();
+    g_setEdit.caret = 0;
+    g_setEdit.selectAll = false;
+    g_setEdit.caretResetAt = NowSeconds();
+    if (hwnd && GetForegroundWindow() != hwnd) {
+        SetForegroundWindow(hwnd);
     }
+    g_layoutDirty = true;
 }
 
 bool HandleSettingsEditChar(wchar_t ch) {
@@ -17211,18 +17227,39 @@ class SettingsWindow {
                 } else if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    // Values here are long (an exe path is twice the field
+                    // width), so the text scrolls inside the box instead of
+                    // being cut at the right edge with no way to see or type
+                    // past it: an open editor follows the caret, a resting
+                    // field shows the tail (the app name identifies it).
+                    const D2D1_RECT_F textBox =
+                        D2D1::RectF(box.left + 8.0f, box.top, box.right - 6.0f, box.bottom);
+                    const float textW = MeasureAdvance(shown, tf);
+                    const float availW = std::max(0.0f, textBox.right - textBox.left);
+                    float caretX = 0.0f;
+                    float shiftX = 0.0f;
+                    if (editing) {
+                        const size_t upTo = std::min(g_setEdit.caret, shown.size());
+                        caretX = MeasureAdvance(shown.substr(0, upTo), tf);
+                        shiftX = std::max(0.0f, caretX - availW + 2.0f);
+                    } else {
+                        shiftX = std::max(0.0f, textW - availW);
+                    }
+                    target_->PushAxisAlignedClip(textBox, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     target_->DrawTextW(shown.c_str(), static_cast<UINT32>(shown.size()),
                                        tf,
-                                       D2D1::RectF(box.left + 8.0f, box.top,
-                                                   box.right - 6.0f, box.bottom),
+                                       D2D1::RectF(textBox.left - shiftX, box.top,
+                                                   textBox.left - shiftX +
+                                                       std::max(textW, availW) + 16.0f,
+                                                   box.bottom),
                                        AcquireBrush(WithAlpha(material_.textPrimary,
                                                               0.95f * settingsOpacity_)),
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     // Selection wash when Ctrl+A is active on an open editor.
                     if (editing && g_setEdit.selectAll) {
                         target_->FillRectangle(
-                            D2D1::RectF(box.left + 8.0f, box.top + 2.0f,
-                                        box.right - 6.0f, box.bottom - 2.0f),
+                            D2D1::RectF(textBox.left, box.top + 2.0f,
+                                        textBox.right, box.bottom - 2.0f),
                             AcquireBrush(WithAlpha(material_.textPrimary,
                                                    0.14f * settingsOpacity_)));
                     }
@@ -17231,10 +17268,8 @@ class SettingsWindow {
                         const bool caretOn =
                             std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55;
                         if (caretOn) {
-                            const size_t upTo = std::min(g_setEdit.caret, shown.size());
-                            const float cx = box.left + 8.0f +
-                                std::min(MeasureAdvance(shown.substr(0, upTo), tf),
-                                         box.right - box.left - 14.0f);
+                            const float cx = Clamp(textBox.left + caretX - shiftX,
+                                                   textBox.left, textBox.right);
                             target_->DrawLine(
                                 D2D1::Point2F(cx, box.top + 4.0f),
                                 D2D1::Point2F(cx, box.bottom - 4.0f),
@@ -17243,6 +17278,7 @@ class SettingsWindow {
                                 1.5f);
                         }
                     }
+                    target_->PopAxisAlignedClip();
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
                 paintAnimUntil_ = now + 0.05;   // keep the caret ticking
@@ -18343,6 +18379,7 @@ struct MarqueeLayoutCache {
     float wrapWidth = 0.0f;
     ComPtr<IDWriteTextLayout> layout;
     DWRITE_TEXT_METRICS metrics{};
+    bool leadingPinned = false;   // the layout was built with LEADING/NEAR forced
 };
 
 // Measured geometry of the collapsed idle strip, produced by
@@ -18929,6 +18966,8 @@ class Renderer {
         smallTextFormat_ = nullptr;
         clockFormat_ = nullptr;
         boldTextFormat_ = nullptr;
+        emptyCapFormat_ = nullptr;
+        emptyFieldFormat_ = nullptr;
         hugeTextFormat_ = nullptr;
         mediaTitleFormat_ = nullptr;
         mediaTimeFormat_ = nullptr;
@@ -19011,6 +19050,15 @@ class Renderer {
         createFormat(bodyFamily, fallbackBody,
                      DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 15.0f * ts, dateDashboardFormat_);
+
+        // Empty-music-card control: a quiet grey label over a heavy app name, the
+        // name doing the work the way the reference card does.
+        createFormat(bodyFamily, fallbackBody,
+                     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 17.0f * ts, emptyCapFormat_);
+        createFormat(bodyFamily, fallbackBody,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 23.0f * ts, emptyFieldFormat_);
 
         // Collapsed timer pill: the countdown is the only text on the surface, so
         // it gets its own semibold format. Trailing alignment keeps the right edge
@@ -19532,6 +19580,8 @@ class Renderer {
         depthGrad_ = LinearGradientSlot{};
         trackGrad_ = LinearGradientSlot{};
         clipScrimGrad_ = LinearGradientSlot{};
+        clipDepthGrad_ = LinearGradientSlot{};
+        clipBloomGrad_ = LinearGradientSlot{};
         bloomGrad_ = RadialGradientSlot{};
         swapGroupLayer_.Reset();
         for (ShapeEntry& e : shapeCache_) e = ShapeEntry{};
@@ -19652,7 +19702,11 @@ class Renderer {
         // only the card; the pill is painted separately (see DrawDock) and gets its
         // own backdrop slot. dockAlpha mirrors the dashboards' expanded fade so the
         // split animates in step with the content.
-        const bool dockable = (activity.kind == IslandKind::Idle || activity.kind == IslandKind::Media);
+        // The compact chat has no dock: its footer row lives at the very bottom of
+        // the card, so reserving the dock band cut the card short and left the
+        // "Esc closes / Tab opens" line hanging outside the island.
+        const bool dockable = !ChatMiniMode() &&
+                              (activity.kind == IslandKind::Idle || activity.kind == IslandKind::Media);
         const float contentH = (rect.bottom - rect.top) / settings.sizeScale;
         float dockAlpha = 0.0f;
         if (dockable) {
@@ -20477,10 +20531,11 @@ class Renderer {
 
         const float cb = CalendarLayout::kCheckboxSize * scale;
         const float delW = 18.0f * scale;
+        const float delPad = 4.0f * scale;     // breathing room right of the delete X
         const float cbInset = 12.0f * scale;   // room for the left accent bar
         const float cbX = leftX + cbInset;
         const float textX = cbX + (CalendarLayout::kCheckboxSize + 8.0f) * scale;
-        const float textRight = leftRight - delW - 2.0f * scale;
+        const float textRight = leftRight - delW - 2.0f * scale - delPad;
 
         if (items.empty() && !g_todoInput.active) {
             if (smallTextFormat_) {
@@ -20516,8 +20571,9 @@ class Renderer {
             const float cbY = rowTop + (rowH - cb) * 0.5f;
             const D2D1_RECT_F cbRect = D2D1::RectF(cbX, cbY, cbX + cb, cbY + cb);
 
-            ID2D1SolidColorBrush* boxStroke = AcquireBrush(WithAlpha(
-                done ? accentColor : material_.textTertiary, (done ? 0.9f : 0.55f) * settingsOpacity_));
+            // 50 % white in both states: the box is an outline, not a status light.
+            ID2D1SolidColorBrush* boxStroke = AcquireBrush(
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.5f * settingsOpacity_));
             target_->DrawRoundedRectangle(D2D1::RoundedRect(cbRect, 4.0f * scale, 4.0f * scale), boxStroke, 1.3f * scale);
             if (done) {
                 target_->FillRoundedRectangle(D2D1::RoundedRect(cbRect, 4.0f * scale, 4.0f * scale),
@@ -20586,10 +20642,11 @@ class Renderer {
                 }
             }
 
-            // Delete affordance (×), quiet until hovered.
-            const float delX = leftRight - delW;
+            // Delete affordance (x) in 50 % white, inset from the card's right edge.
+            const float delX = leftRight - delW - delPad;
             const float dcx = delX + delW * 0.5f, dcy = rowTop + rowH * 0.5f, dr = delW * 0.22f;
-            ID2D1SolidColorBrush* db = AcquireBrush(WithAlpha(material_.textTertiary, 0.5f * settingsOpacity_));
+            ID2D1SolidColorBrush* db = AcquireBrush(
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.5f * settingsOpacity_));
             target_->DrawLine(D2D1::Point2F(dcx - dr, dcy - dr), D2D1::Point2F(dcx + dr, dcy + dr), db, 1.3f * scale);
             target_->DrawLine(D2D1::Point2F(dcx - dr, dcy + dr), D2D1::Point2F(dcx + dr, dcy - dr), db, 1.3f * scale);
         }
@@ -21355,7 +21412,7 @@ class Renderer {
 
             // Larger, heavier type for the focused line. Honors the Font family
             // and Text size settings.
-            constexpr float kLyricsActiveFontSize = 19.5f;
+            constexpr float kLyricsActiveFontSize = 22.0f;
             const float activeFontSize = kLyricsActiveFontSize * scale * settings.textScale;
             const wchar_t* activeFamily =
                 settings.fontFamily.empty() ? L"Segoe UI Variable Display" : settings.fontFamily.c_str();
@@ -21644,11 +21701,17 @@ class Renderer {
             }
         }
         const bool batteryOn = settings.battery && state.battery.present;
-        const bool nowOn = state.media.playing && !state.media.title.empty();
+        // The media pill is ALWAYS on the home tab: the track while a session
+        // with a title exists, otherwise the play glyph + "Play" affordance
+        // that launches the configured app (kHomePlayHit).
+        const bool nowPlaying = state.media.available && !state.media.title.empty();
         const bool btOn = state.bluetoothDevice.connected &&
                           state.bluetoothDevice.batteryPercent >= 0;
+        // The now-playing line carries the same WEIGHT as the to-dos pill
+        // (semibold); only its size stays small so the pill keeps its height.
         IDWriteTextFormat* chromeFmt =
-            smallTextFormat_ ? smallTextFormat_.Get() : textFormat_.Get();
+            boldTextFormat_ ? boldTextFormat_.Get()
+                            : (smallTextFormat_ ? smallTextFormat_.Get() : textFormat_.Get());
         IDWriteTextFormat* todoFmt = textFormat_ ? textFormat_.Get() : chromeFmt;
         IDWriteTextFormat* statusFmt = textFormat_ ? textFormat_.Get() : chromeFmt;
 
@@ -21658,11 +21721,10 @@ class Renderer {
         const std::wstring todosLabel = std::to_wstring(todosLeft) + L" left";
         const std::wstring btLabel =
             std::to_wstring(std::max(0, state.bluetoothDevice.batteryPercent)) + L"%";
-        std::wstring track;
-        if (nowOn) {
-            track = state.media.title;
-            if (!state.media.artist.empty()) track += L" — " + state.media.artist;
-        }
+        // Title ONLY. The artist made the line long enough to always marquee and
+        // pushed the title itself off the end, so the pill read as empty.
+        std::wstring track = Loc(L"Play");
+        if (nowPlaying) track = state.media.title;
         float batteryTextW = 0.0f, batteryTextH = 0.0f;
         float btTextW = 0.0f, btTextH = 0.0f;
         float todosTextW = 0.0f, todosTextH = 0.0f;
@@ -21694,6 +21756,9 @@ class Renderer {
         const float boltGap = state.battery.charging ? 4.0f : 0.0f;
         // Tick / icon space counts toward a pill's content width (HomeChromeBuild
         // adds the padding); the same numbers feed HomeTabHitTest.
+        // No extra fudge here any more: the chip's padding lives in ONE place, the
+        // kChipPadBattery*2 HomeChromeBuild adds, which the painter and the hit test
+        // share.
         const float batteryContentW = boltW + boltGap + batteryTextW;
         const float todosContentW = todoTickS + iconGap + todosTextW;
         const float btContentW = iconS + iconGap + btTextW;
@@ -21707,10 +21772,13 @@ class Renderer {
         g_homeChipNowW.store(static_cast<int>(nowContentW * 1000.0f),
                              std::memory_order_relaxed);
 
-        const HomeChromeRects chrome = HomeChromeBuild(rect, true, batteryOn,
-                                                       btOn, todosLeft > 0, nowOn,
-                                                       batteryTextW, btContentW,
-                                                       todosContentW, nowContentW);
+        // batteryContentW, NOT the raw text width: it is what the hit test reads
+        // (g_homeChipBatteryW), and the extra padding lives in it. Passing the
+        // text width here is why the pill stayed narrow while its hit box grew.
+        const HomeChromeRects chrome = HomeChromeBuild(
+            rect, g_isDnDActive.load(std::memory_order_relaxed), batteryOn,
+            btOn, todosLeft > 0, true, batteryContentW, btContentW,
+            todosContentW, nowContentW);
         const float chromeCy = (chrome.gear.top + chrome.gear.bottom) * 0.5f;
 
         if (chrome.nowVisible) {
@@ -21722,7 +21790,7 @@ class Renderer {
                                             mediaPauseS * 0.5f, midY),
                           mediaPauseS, 12,
                           AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                 0.80f * settingsOpacity_)));
+                                                 0.65f * settingsOpacity_)));
             D2D1_RECT_F marqueeRect = chrome.now;
             marqueeRect.left += HomeChromeLayout::kChipPadH + mediaPauseS + iconGap;
             marqueeRect.right -= HomeChromeLayout::kChipPadH;
@@ -21734,21 +21802,18 @@ class Renderer {
             }
             DrawMarqueeText(track, marqueeRect, chromeFmt,
                             AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                   0.80f * settingsOpacity_)),
+                                                   0.65f * settingsOpacity_)),
                             now, 22.0f, marqueeHomeNowCache_, true);
         }
 
         if (chrome.moonVisible) {
-            // The moon is a DND toggle button: off = 50% white, on = 100%
-            // (hovering an off moon lifts it a little so it feels pressable).
-            const bool dndOn = g_isDnDActive.load(std::memory_order_relaxed);
-            const float moonAlpha =
-                dndOn ? 1.0f
-                      : (g_hoveredHomeDnd.load(std::memory_order_relaxed) ? 0.68f : 0.50f);
+            // Status only: the moon is laid out precisely while Do Not Disturb
+            // is on. 80% white so it sits at the same weight as the rest of the
+            // top row instead of shouting.
             DrawLevelIcon(D2D1::Point2F((chrome.moon.left + chrome.moon.right) * 0.5f, chromeCy),
                           glyphS, 10,
                           AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                 moonAlpha * settingsOpacity_)));
+                                                 0.80f * settingsOpacity_)));
         }
 
         if (chrome.batteryVisible) {
@@ -21814,7 +21879,7 @@ class Renderer {
             const float tx0 = chrome.todos.left + HomeChromeLayout::kChipPadH;
             DrawLevelIcon(D2D1::Point2F(tx0 + todoTickS * 0.5f, midY), todoTickS, 13,
                           AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                 0.80f * settingsOpacity_)));
+                                                 0.65f * settingsOpacity_)));
             if (todosTextH > 0.0f) {
                 const float textX = tx0 + todoTickS + iconGap;
                 target_->DrawTextW(todosLabel.c_str(), static_cast<UINT32>(todosLabel.size()),
@@ -21822,7 +21887,7 @@ class Renderer {
                                    D2D1::RectF(textX, midY - todosTextH * 0.5f,
                                                textX + todosTextW + 2.0f, midY + todosTextH * 0.5f),
                                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                          0.80f * settingsOpacity_)),
+                                                          0.65f * settingsOpacity_)),
                                    D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
         }
@@ -22153,7 +22218,7 @@ class Renderer {
 
             DrawTabTransition(1, tabIdx, activeTabs, fullRect, now, [&](int activeTabId) {
                 if (activeTabId == 0) DrawTimeDashboard(state, fullRect, settings, now, scale, local);
-                else if (activeTabId == 1) DrawEmptyPlayer(fullRect, settings);
+                else if (activeTabId == 1) DrawEmptyPlayer(contentRect, settings);
                 else if (activeTabId == 2) DrawCalendarDashboard(state, fullRect, settings, now, scale, local);
                 else if (activeTabId == 3) DrawClipboardDashboard(state, fullRect, settings, now);
                 else if (activeTabId == 4) DrawHardwareMonitorDashboard(state, fullRect, settings, scale);
@@ -22174,6 +22239,13 @@ class Renderer {
             }
             if (tabIdx >= 0 && tabIdx < maxTabs && activeTabs[tabIdx] == 7) {
                 PublishPanelGeometry(timerRect, 7);
+            }
+            // The empty music tab lays itself out in this dock-reserved box,
+            // NOT in the whole card (and NOT in the media design size -- it is
+            // the compact card). Publishing the box it actually painted into
+            // keeps EmptyPlayerHitTest's reconstruction exact.
+            if (tabIdx >= 0 && tabIdx < maxTabs && activeTabs[tabIdx] == 1) {
+                PublishContentGeometry(contentRect);
             }
 
             if (!chatMini) DrawDock(rect, settings, tabIdx, activeTabs);
@@ -22480,7 +22552,7 @@ class Renderer {
     // (ICON-LIST.txt), pre-normalized into the 960 box by mkicons_ui.py.
     // speaker/sun shapes stay solid (exactly how the SVGs render on the web).
     void BuildLevelIconGeometries() {
-        static const char* const kSvg[14] = {
+        static const char* const kSvg[16] = {
             // volume_up
             "M 469.14 -163.11Q 457.57 -163.11 447.41 -168.18Q 437.25 -173.27 426.24 -183.71L 268.51 -332.98Q 264.83 -336.93 258.34 -336.93L 151.39 -336.93Q 117.53 -336.93 98.77 -355.98Q 80 -375.03 80 -410.87L 80 -547.44Q 80 -583.28 98.77 -602.46Q 117.53 -621.65 151.39 -621.65L 258.34 -621.65Q 264.83 -621.65 268.51 -625.32L 426.24 -774.88Q 438.38 -786.17 447.69 -791.53Q 457.01 -796.89 468.57 -796.89Q 485.51 -796.89 495.8 -785.47Q 506.1 -774.03 506.1 -757.95L 506.1 -200.64Q 506.1 -184.55 495.8 -173.83Q 485.51 -163.11 469.14 -163.11ZM 640.98 -326.49Q 631.67 -333.26 630.4 -343.57Q 629.13 -353.86 636.19 -363.45Q 653.12 -387.73 662.29 -417.21Q 671.46 -446.7 671.46 -480.29Q 671.46 -513.86 662.43 -543.64Q 653.4 -573.4 636.19 -597.11Q 628.85 -606.7 630.27 -617Q 631.67 -627.3 640.98 -634.07Q 648.88 -639.71 658.48 -637.88Q 668.07 -636.05 674.56 -627.3Q 695.44 -599.64 707.59 -561.41Q 719.72 -523.18 719.72 -480.29Q 719.72 -437.67 707.59 -399.3Q 695.44 -360.92 674.56 -333.55Q 668.07 -324.51 658.48 -322.82Q 648.88 -321.13 640.98 -326.49ZM 771.36 -231.4Q 762.61 -237.04 761.48 -246.92Q 760.35 -256.79 767.12 -266.38Q 797.6 -309.85 814.67 -365.16Q 831.74 -420.46 831.74 -480.29Q 831.74 -540.39 814.95 -595.7Q 798.16 -651 767.12 -694.18Q 760.06 -704.06 761.34 -713.79Q 762.61 -723.52 771.36 -729.45Q 779.82 -735.38 789.42 -733.54Q 799.01 -731.71 805.5 -722.68Q 828.92 -691.64 845.57 -652.41Q 862.22 -613.19 871.1 -569.45Q 880 -525.71 880 -480.29Q 880 -435.13 871.1 -391.39Q 862.22 -347.66 845.42 -308.57Q 828.63 -269.49 805.5 -237.88Q 799.01 -229.13 789.42 -227.31Q 779.82 -225.47 771.36 -231.4Z",
             // volume_off
@@ -22509,9 +22581,13 @@ class Renderer {
             "M 159.55 -176.18 L 159.55 -784.16 Q 159.55 -814.03 174.65 -828.29 Q 189.76 -842.55 210.47 -842.55 Q 228.46 -842.55 246.79 -832.36 L 757.34 -532.28 Q 781.1 -518.36 790.78 -507.16 Q 800.45 -495.95 800.45 -480 Q 800.45 -464.38 790.78 -453.01 Q 781.1 -441.64 757.34 -428.06 L 246.79 -127.98 Q 228.46 -117.45 210.47 -117.45 Q 189.76 -117.45 174.65 -131.71 Q 159.55 -145.97 159.55 -176.18 Z",
             // checkmark_square (icons/checkmark.square.svg, normalized with the mkicons_ui.py transform)
             "M 248.32 -133.73 Q 191.47 -133.73 162.6 -162.16 Q 133.73 -190.59 133.73 -247.14 L 133.73 -712.56 Q 133.73 -769.12 162.6 -797.69 Q 191.47 -826.27 248.32 -826.27 L 711.38 -826.27 Q 768.82 -826.27 797.55 -797.55 Q 826.27 -768.82 826.27 -712.56 L 826.27 -247.14 Q 826.27 -190.88 797.55 -162.31 Q 768.82 -133.73 711.38 -133.73 Z M 249.5 -185.87 L 710.5 -185.87 Q 740.84 -185.87 757.48 -202.07 Q 774.13 -218.28 774.13 -250.09 L 774.13 -709.91 Q 774.13 -741.72 757.48 -757.93 Q 740.84 -774.13 710.5 -774.13 L 249.5 -774.13 Q 218.57 -774.13 202.22 -757.93 Q 185.87 -741.72 185.87 -709.91 L 185.87 -250.09 Q 185.87 -218.28 202.22 -202.07 Q 218.57 -185.87 249.5 -185.87 Z M 438.91 -299.87 Q 430.66 -299.87 424.03 -303.41 Q 417.4 -306.94 411.22 -314.89 L 313.13 -433.9 Q 305.47 -443.92 305.47 -454.23 Q 305.47 -465.12 312.83 -472.49 Q 320.2 -479.85 330.8 -479.85 Q 337.28 -479.85 343.03 -477.2 Q 348.77 -474.55 354.37 -466.89 L 437.43 -362.91 L 604.16 -628.02 Q 613.59 -642.45 626.84 -642.45 Q 637.15 -642.45 645.25 -635.83 Q 653.35 -629.2 653.35 -618.59 Q 653.35 -613.29 650.85 -607.99 Q 648.35 -602.69 645.69 -597.97 L 465.12 -314.89 Q 455.11 -299.87 438.91 -299.87 Z",
+            // quote_bubble
+            "M323.62 -162.77Q309.63 -162.77 302.03 -171.94Q294.44 -181.1 294.44 -196.53L294.44 -279.49L276.35 -279.49Q232.71 -279.49 202.32 -295.4Q171.94 -311.32 156.14 -341.7Q140.35 -372.09 140.35 -415.25L140.35 -661.22Q140.35 -704.39 156.14 -734.77Q171.94 -765.15 202.32 -781.19Q232.71 -797.23 276.35 -797.23L683.65 -797.23Q727.29 -797.23 757.68 -781.19Q788.06 -765.15 803.86 -734.77Q819.65 -704.39 819.65 -661.22L819.65 -415.25Q819.65 -372.33 803.86 -341.94Q788.06 -311.56 757.68 -295.52Q727.29 -279.49 683.65 -279.49L470.47 -279.49L361.72 -183.75Q349.9 -173.38 341.7 -168.08Q333.5 -162.77 323.62 -162.77ZM334.23 -211.24L435.75 -308.91Q443.71 -317.11 450.94 -319.64Q458.18 -322.17 469.51 -322.17L683.41 -322.17Q714.27 -322.17 735.01 -333.02Q755.75 -343.87 766.36 -364.73Q776.97 -385.59 776.97 -415.73L776.97 -660.98Q776.97 -691.12 766.36 -711.98Q755.75 -732.84 735.01 -743.69Q714.27 -754.54 683.41 -754.54L276.59 -754.54Q245.49 -754.54 224.75 -743.69Q204.01 -732.84 193.52 -711.98Q183.03 -691.12 183.03 -660.98L183.03 -415.73Q183.03 -385.59 193.52 -364.73Q204.01 -343.87 224.75 -333.02Q245.49 -322.17 276.59 -322.17L314.21 -322.17Q325.06 -322.17 329.65 -317.59Q334.23 -313.01 334.23 -301.91ZM329.4 -570.79Q329.4 -588.88 337.97 -603.1Q346.53 -617.33 361.24 -625.41Q375.95 -633.49 394.27 -633.49Q413.81 -633.49 429.12 -623.84Q444.43 -614.2 453.11 -597.44Q461.79 -580.68 461.79 -559.22Q461.79 -529.8 451.67 -508.09Q441.54 -486.39 426.22 -472.28Q410.91 -458.18 395.12 -451.3Q379.32 -444.43 368.23 -444.43Q361.72 -444.43 357.74 -448.29Q353.76 -452.15 353.76 -457.94Q353.76 -463.24 356.77 -466.86Q359.79 -470.47 367.99 -472.65Q377.39 -475.06 388.36 -481.57Q399.34 -488.08 408.98 -498.21Q418.63 -508.33 424.42 -522.08L421.76 -522.08Q415.49 -514.36 406.21 -511.47Q396.93 -508.58 386.8 -508.58Q360.51 -508.58 344.96 -526.54Q329.4 -544.51 329.4 -570.79ZM498.45 -570.79Q498.45 -588.88 506.89 -603.1Q515.33 -617.33 530.04 -625.41Q544.75 -633.49 563.32 -633.49Q582.85 -633.49 598.16 -623.84Q613.47 -614.2 622.16 -597.44Q630.84 -580.68 630.84 -559.22Q630.84 -529.8 620.59 -508.09Q610.34 -486.39 595.03 -472.28Q579.71 -458.18 564.04 -451.3Q548.36 -444.43 537.03 -444.43Q530.76 -444.43 526.66 -448.29Q522.56 -452.15 522.56 -457.94Q522.56 -463.24 525.7 -466.86Q528.83 -470.47 536.79 -472.65Q546.44 -475.06 557.41 -481.57Q568.38 -488.08 578.03 -498.21Q587.67 -508.33 593.22 -522.08L590.81 -522.08Q584.54 -514.36 575.13 -511.47Q565.73 -508.58 555.84 -508.58Q529.56 -508.58 514 -526.54Q498.45 -544.51 498.45 -570.79Z",
+            // quote_bubble_fill
+            "M319.28 -163.48Q307.76 -163.48 301.4 -171.04Q295.03 -178.6 295.03 -191.33L295.03 -281.35L277.27 -281.35Q233.82 -281.35 203.57 -297.19Q173.32 -313.04 157.6 -343.17Q141.88 -373.29 141.88 -416.26L141.88 -661.13Q141.88 -704.1 157.6 -734.34Q173.32 -764.59 203.57 -780.56Q233.82 -796.52 277.27 -796.52L682.73 -796.52Q726.18 -796.52 756.43 -780.56Q786.68 -764.59 802.4 -734.34Q818.12 -704.1 818.12 -661.13L818.12 -416.26Q818.12 -373.53 802.4 -343.29Q786.68 -313.04 756.43 -297.19Q726.18 -281.35 682.73 -281.35L462.12 -281.35L350.01 -180.29Q340.65 -171.88 333.92 -167.68Q327.2 -163.48 319.28 -163.48ZM326.48 -571.58Q326.48 -544.7 342.33 -526.45Q358.17 -508.21 385.06 -508.21Q395.38 -508.21 404.74 -511.09Q414.1 -513.97 420.59 -521.89L423.23 -521.89Q417.46 -507.97 407.62 -497.64Q397.78 -487.32 386.62 -480.72Q375.45 -474.12 365.85 -471.48Q357.21 -469.32 354.21 -465.6Q351.21 -461.88 351.21 -456.59Q351.21 -450.83 355.41 -446.75Q359.61 -442.67 366.09 -442.67Q377.37 -442.67 393.46 -449.63Q409.54 -456.59 425.15 -471.12Q440.75 -485.64 451.19 -507.73Q461.64 -529.81 461.64 -559.82Q461.64 -581.67 452.75 -598.83Q443.87 -615.99 428.39 -625.84Q412.9 -635.68 392.74 -635.68Q374.01 -635.68 359.01 -627.4Q344.01 -619.11 335.24 -604.59Q326.48 -590.07 326.48 -571.58ZM498.84 -571.58Q498.84 -544.7 514.69 -526.45Q530.53 -508.21 557.18 -508.21Q567.5 -508.21 576.98 -511.09Q586.47 -513.97 592.95 -521.89L595.59 -521.89Q589.83 -507.97 579.98 -497.64Q570.14 -487.32 558.98 -480.72Q547.82 -474.12 537.97 -471.48Q529.57 -469.32 526.57 -465.6Q523.57 -461.88 523.57 -456.59Q523.57 -450.83 527.77 -446.75Q531.97 -442.67 538.45 -442.67Q549.74 -442.67 565.82 -449.63Q581.91 -456.59 597.51 -471.12Q613.11 -485.64 623.44 -507.73Q633.76 -529.81 633.76 -559.82Q633.76 -581.67 624.88 -598.83Q615.99 -615.99 600.39 -625.84Q584.79 -635.68 564.86 -635.68Q546.14 -635.68 531.13 -627.4Q516.13 -619.11 507.49 -604.59Q498.84 -590.07 498.84 -571.58Z",
         };
         if (!d2dFactory_) return;
-        for (int idx = 0; idx < 14; ++idx) {
+        for (int idx = 0; idx < 16; ++idx) {
             ComPtr<ID2D1PathGeometry> g;
             if (FAILED(d2dFactory_->CreatePathGeometry(&g)) || !g) continue;
             ComPtr<ID2D1GeometrySink> sink;
@@ -22603,7 +22679,7 @@ class Renderer {
     void DrawLevelIcon(D2D1_POINT_2F c, float s, int idx, ID2D1Brush* brush) {
         if (!brush) return;
         if (!levelIconsBuilt_) { BuildLevelIconGeometries(); levelIconsBuilt_ = true; }
-        if (idx < 0 || idx > 13) idx = 0;
+        if (idx < 0 || idx > 15) idx = 0;
         ID2D1Geometry* g = levelIconGeom_[idx].Get();
         if (!g) return;
         const float sc = s / 960.0f;
@@ -23564,105 +23640,164 @@ class Renderer {
         return 100.0f;
     }
 
-    // Music tab when no session is active (idle dashboard): a quiet empty state so
-    // the dock's Music button always lands on something intentional.
+    // Music tab when no session is active: a compact card. "Play from" sits
+    // above the app-name field on the left, the play button sits on the right as
+    // a 100% white disc with the island's own colour for its glyph. Nothing else
+    // is printed -- the two controls carry the state on their own.
     void DrawEmptyPlayer(D2D1_RECT_F rect, const Settings& settings) {
-        const float cx = (rect.left + rect.right) * 0.5f;
-        const float cy = (rect.top + rect.bottom) * 0.5f;
         const std::vector<std::wstring> apps = SplitAppList(settings.mediaLaunchCommand);
+        const EmptyPlayerRects geom = EmptyPlayerBuild(rect);
+        const float pillCy = (geom.pill.top + geom.pill.bottom) * 0.5f;
+        const float btnD = geom.button.right - geom.button.left;
+        const D2D1_POINT_2F btnC =
+            D2D1::Point2F((geom.button.left + geom.button.right) * 0.5f,
+                          (geom.button.top + geom.button.bottom) * 0.5f);
+
         if (!apps.empty()) {
-            // Play button: launches the selected app (chip row below when there
-            // are two or more). Hovering brightens the fill
-            // (g_hoveredEmptyPlay, published from WM_MOUSEMOVE).
-            const D2D1_RECT_F button = EmptyPlayerButtonRect(rect);
-            const float buttonAlpha =
-                g_hoveredEmptyPlay.load(std::memory_order_relaxed) ? 0.18f : 0.10f;
-            const D2D1_POINT_2F cc = D2D1::Point2F(
-                (button.left + button.right) * 0.5f, (button.top + button.bottom) * 0.5f);
-            const float r = (button.right - button.left) * 0.5f;
-            if (ID2D1SolidColorBrush* chipBrush =
-                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                           buttonAlpha * settingsOpacity_))) {
-                target_->FillEllipse(D2D1::Ellipse(cc, r, r), chipBrush);
+            // Solid white disc with a dark glyph punched out of it: 95 % at rest,
+            // 100 % hovered. The glyph is a fixed near-black rather than the card
+            // colour, so it stays readable on a light island theme too.
+            const float discA =
+                (g_hoveredEmptyPlay.load(std::memory_order_relaxed) ? 1.0f : 0.95f) *
+                settingsOpacity_;
+            if (ID2D1SolidColorBrush* disc = AcquireBrush(
+                    WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), discA))) {
+                target_->FillEllipse(D2D1::Ellipse(btnC, btnD * 0.5f, btnD * 0.5f), disc);
             }
-            DrawLevelIcon(cc, 22.0f, 12,
-                          AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                 0.80f * settingsOpacity_)));
+            const D2D1_COLOR_F ink = D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f);
+            if (ID2D1SolidColorBrush* glyph =
+                    AcquireBrush(WithAlpha(ink, settingsOpacity_))) {
+                const float savedMorph = playMorph_;
+                playMorph_ = 1.0f;   // never the pause bars
+                DrawPlayPauseIcon(btnC, 1.0f, 0.0f, btnD / 40.0f, glyph);
+                playMorph_ = savedMorph;
+            }
         } else if (ID2D1SolidColorBrush* gb = AcquireBrush(
                 WithAlpha(material_.textTertiary, 0.45f * settingsOpacity_))) {
-            DrawDockIcon(D2D1::Point2F(cx, cy - 18.0f), 30.0f, 1, gb);
-        }
-        if (IDWriteTextFormat* fmt = smallTextFormat_ ? smallTextFormat_.Get() : textFormat_.Get()) {
-            if (ID2D1SolidColorBrush* tb = AcquireBrush(
-                    WithAlpha(material_.textSecondary, 0.82f * settingsOpacity_))) {
-                fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                const std::wstring msg = Loc(L"Nothing playing");
-                target_->DrawTextW(msg.c_str(), static_cast<UINT32>(msg.size()), fmt,
-                                   D2D1::RectF(rect.left, cy + 8.0f, rect.right, cy + 32.0f), tb);
-                fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            }
+            // No app configured: the disc would be a dead control, so the same
+            // slot shows the music note instead.
+            DrawDockIcon(btnC, btnD * 0.62f, 1, gb);
         }
 
-        // "Play from" selector: a pill with the active app + a chevron. The
-        // dropdown opens upward from it; click an entry to make it the active
-        // one, then hit the play button to launch it.
         const size_t menuCount = std::min<size_t>(apps.size(), kSetApplistMax);
         if (apps.empty() || menuCount < 1 || !textFormat_) {
-            g_homeAppPillW.store(0, std::memory_order_relaxed);
             g_homeAppMenuOpen.store(false, std::memory_order_relaxed);
             g_homeAppChipCount.store(0, std::memory_order_relaxed);
+            g_homeAppPillW.store(0, std::memory_order_relaxed);
             return;
         }
         const int active = ClampInt(g_homeSelectedApp.load(std::memory_order_relaxed),
                                     0, static_cast<int>(menuCount) - 1);
         g_homeSelectedApp.store(active, std::memory_order_relaxed);
-        const std::wstring label =
-            L"Play from:  " + AppDisplayName(apps[static_cast<size_t>(active)]);
-        const float labelW = MeasureAdvance(label, textFormat_.Get());
-        const float pillW = labelW + 14.0f + HomeChromeLayout::kChipPadH * 2.0f;
-        g_homeAppPillW.store(static_cast<int>(pillW * 1000.0f), std::memory_order_relaxed);
         g_homeAppChipCount.store(static_cast<int>(menuCount), std::memory_order_relaxed);
-        const float pillCy = cy + 52.0f;
-        const D2D1_RECT_F pill = D2D1::RectF(cx - pillW * 0.5f, pillCy - 12.0f,
-                                             cx + pillW * 0.5f, pillCy + 12.0f);
         const bool menuOpen = g_homeAppMenuOpen.load(std::memory_order_relaxed);
-        const float bgA = menuOpen ? 0.16f : 0.10f;
-        if (ID2D1SolidColorBrush* chipBrush =
-                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                           bgA * settingsOpacity_))) {
-            target_->FillRoundedRectangle(D2D1::RoundedRect(pill, 12.0f, 12.0f), chipBrush);
+
+        // The two big lines of the empty card. The shared body formats stay as they
+        // are for every other surface.
+        IDWriteTextFormat* capFmt =
+            emptyCapFormat_ ? emptyCapFormat_.Get() : textFormat_.Get();
+        IDWriteTextFormat* fieldFmt =
+            emptyFieldFormat_ ? emptyFieldFormat_.Get() : textFormat_.Get();
+
+        // Field and caption are left-aligned in the column and centre on the play
+        // button vertically (EmptyPlayerBuild does the vertical part).
+        const float kChevW = 15.0f;   // chevron beside the name
+        const float kChevGap = 9.0f;  // name -> chevron
+        const std::wstring shownName = FitText(
+            AppDisplayName(apps[static_cast<size_t>(active)]), fieldFmt,
+            std::max(40.0f, (geom.pill.right - geom.pill.left) - kChevW - kChevGap - 4.0f));
+        const float nameW = MeasureAdvance(shownName, fieldFmt);
+        const float captionW = MeasureAdvance(Loc(L"Play from"), capFmt);
+        const float colW = geom.pill.right - geom.pill.left;
+        const float pillW = std::min(
+            colW, std::max(std::max(150.0f, captionW + 12.0f),
+                           nameW + kChevGap + kChevW));
+        g_homeAppPillW.store(static_cast<int>(pillW * 1000.0f), std::memory_order_relaxed);
+        const D2D1_RECT_F field =
+            D2D1::RectF(geom.pill.left, geom.pill.top, geom.pill.left + pillW,
+                        geom.pill.bottom);
+
+        // "Play from" left-aligned above the name, in the quiet grey the reference
+        // uses: 55 % white.
+        if (ID2D1SolidColorBrush* cb = AcquireBrush(
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.55f * settingsOpacity_))) {
+            const std::wstring caption = Loc(L"Play from");
+            capFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            capFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(caption.c_str(), static_cast<UINT32>(caption.size()),
+                               capFmt,
+                               D2D1::RectF(field.left, geom.caption.top, field.right,
+                                           geom.caption.bottom), cb);
+            capFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
+
         if (ID2D1SolidColorBrush* tb =
-                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), settingsOpacity_))) {
-            // White 100% text, left-aligned; the chevron sits on the right.
-            textFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()),
-                               textFormat_.Get(),
-                               D2D1::RectF(pill.left + HomeChromeLayout::kChipPadH,
-                                           pill.top, pill.right - 18.0f, pill.bottom), tb);
-            textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                       (menuOpen ? 1.0f : 0.95f) * settingsOpacity_))) {
+            fieldFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            fieldFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(shownName.c_str(), static_cast<UINT32>(shownName.size()),
+                               fieldFmt,
+                               D2D1::RectF(field.left, field.top,
+                                           field.left + nameW + 2.0f, field.bottom), tb);
+            fieldFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+
+        // Chevron: points down while closed, rotates 180 deg while the menu is
+        // open. Eased here; frames come from paintAnimUntil_, never
+        // g_layoutDirty (trap 14).
+        {
+            const double animNow = NowSeconds();
+            if (homeAppChevronAt_ <= 0.0) homeAppChevronAt_ = animNow;
+            const float chevDt = static_cast<float>(
+                std::min(0.1, std::max(0.0, animNow - homeAppChevronAt_)));
+            homeAppChevronAt_ = animNow;
+            const float chevTarget = menuOpen ? 1.0f : 0.0f;
+            homeAppChevron_ += (chevTarget - homeAppChevron_) *
+                               (1.0f - std::exp(-chevDt / 0.10f));
+            if (std::fabs(chevTarget - homeAppChevron_) < 0.004f) {
+                homeAppChevron_ = chevTarget;
+            } else {
+                paintAnimUntil_ = animNow + 0.05;
+            }
         }
         if (ID2D1SolidColorBrush* cv =
                 AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
                                            0.80f * settingsOpacity_))) {
-            const float chx = pill.right - HomeChromeLayout::kChipPadH - 9.0f;
-            target_->DrawLine(D2D1::Point2F(chx, pillCy - 3.0f),
-                              D2D1::Point2F(chx + 5.0f, pillCy + 2.0f), cv, 1.5f);
-            target_->DrawLine(D2D1::Point2F(chx + 5.0f, pillCy + 2.0f),
-                              D2D1::Point2F(chx, pillCy + 7.0f), cv, 1.5f);
+            const float chx = field.left + nameW + kChevGap;
+            const float cStroke = std::max(2.2f, 3.2f * settings.sizeScale);
+            const float cHalfW = 7.5f;   // 15 px wide, sized against the 23 px name
+            const float cHalfH = 4.5f;   // 9 px tall
+            const float cCy = pillCy + 1.0f;
+            D2D1_MATRIX_3X2_F oldTransform;
+            target_->GetTransform(&oldTransform);
+            // A "V" at rest, flipped 180 deg about its own centre once the menu is
+            // open. Drawn as the V (not a rotated ">"), so the two arms stay equal
+            // and the glyph sits level with the name instead of hanging below it.
+            target_->SetTransform(
+                D2D1::Matrix3x2F::Rotation(homeAppChevron_ * 180.0f,
+                                           D2D1::Point2F(chx + cHalfW, cCy)) *
+                oldTransform);
+            target_->DrawLine(D2D1::Point2F(chx, cCy - cHalfH),
+                              D2D1::Point2F(chx + cHalfW, cCy + cHalfH), cv, cStroke);
+            target_->DrawLine(D2D1::Point2F(chx + cHalfW, cCy + cHalfH),
+                              D2D1::Point2F(chx + cHalfW * 2.0f, cCy - cHalfH), cv, cStroke);
+            target_->SetTransform(oldTransform);
         }
         if (!menuOpen) {
             return;
         }
-        // Dropdown menu, opening upward from the pill so it stays inside the
-        // card. The active entry is highlighted.
-        const float itemH = 22.0f;
-        const float menuH = static_cast<float>(menuCount) * itemH + 8.0f;
-        const D2D1_RECT_F menu = D2D1::RectF(pill.left, pill.top - 4.0f - menuH,
-                                             pill.right, pill.top - 4.0f);
-        if (ID2D1SolidColorBrush* menuBrush =
-                AcquireBrush(WithAlpha(material_.raised, 0.97f * settingsOpacity_))) {
+        // Dropdown menu: DOWNWARD from the field (it flips above only when the
+        // card cannot fit the list). Shared geometry keeps the hit test exact.
+        const AppMenuGeometry geomMenu =
+            EmptyPlayerMenuGeometry(rect, field, static_cast<int>(menuCount));
+        const D2D1_RECT_F menu = geomMenu.menu;
+        const float itemH = geomMenu.itemH;
+        // The menu wears the SAME colours as the card: the island base lifted a
+        // few percent (`material_.raised` is an alpha wash -- trap 23).
+        D2D1_COLOR_F menuFill = MixColor(material_.base, material_.textPrimary, 0.06f);
+        menuFill.a = settingsOpacity_;
+        if (ID2D1SolidColorBrush* menuBrush = AcquireBrush(menuFill)) {
             target_->FillRoundedRectangle(D2D1::RoundedRect(menu, 10.0f, 10.0f), menuBrush);
         }
         if (ID2D1SolidColorBrush* border =
@@ -23685,7 +23820,9 @@ class Renderer {
                     target_->FillRoundedRectangle(D2D1::RoundedRect(item, 6.0f, 6.0f), ib);
                 }
             }
-            const std::wstring iname = AppDisplayName(apps[i]);
+            const std::wstring iname =
+                FitText(AppDisplayName(apps[i]), textFormat_.Get(),
+                        std::max(40.0f, item.right - item.left - 14.0f));
             const float inameA = si == active ? 1.0f : 0.80f;
             if (ID2D1SolidColorBrush* ib =
                     AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
@@ -23701,7 +23838,7 @@ class Renderer {
         }
     }
 
-    // Natural advance width of a single line, unbounded wrap.
+    // Natural advance width of a single line, unbounded wrap.    // Natural advance width of a single line, unbounded wrap.
     float MeasureAdvance(const std::wstring& text, IDWriteTextFormat* fmt) {
         if (!fmt || !dwriteFactory_ || text.empty()) return 0.0f;
         ComPtr<IDWriteTextLayout> layout;
@@ -24963,8 +25100,10 @@ class Renderer {
                 boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 boldTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
-            // "Clear" pill: removes every unpinned, unfavourited entry.
-            if (n > 0) {
+            // "Clear" pill: removes every unpinned, unfavourited entry. Always
+            // drawn -- it dims when there is nothing to clear instead of vanishing
+            // and shifting the header.
+            {
                 bool anyClearable = false;
                 for (const auto& it : items) {
                     if (!it.pin && !it.fav) { anyClearable = true; break; }
@@ -25092,7 +25231,58 @@ class Renderer {
                 if (cm->Step(hoveredCard ? 1.0f : 0.0f, uiStateDt_)) {
                     paintAnimUntil_ = uiStateNow_ + 0.05;
                 }
-                DrawCard(card, ClipboardLayout::kCardRadius, false);
+                // A card is a window onto the island's own surface, not a tile laid
+                // on top of it: `material_.base` is an alpha wash, so filling it
+                // *over* the island background lightened the card and killed the
+                // top-to-middle gradient. Picture cards still need a backing; plain
+                // ones get only the island's depth + accent bloom (below).
+                if (imageCard) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
+                                          ClipboardLayout::kCardRadius),
+                        AcquireBrush(WithAlpha(material_.base,
+                                               material_.base.a * settingsOpacity_)));
+                }
+                if (!colorCard) {
+                    // Same two layers DrawPillSurface puts on the pill: a downward
+                    // shade and the accent bloom bleeding in from the top edge, so
+                    // the card keeps the island's gradient (and picks up the
+                    // album-art accent while music is playing).
+                    static const D2D1_GRADIENT_STOP kDepthStops[3] = {
+                        {0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
+                        {0.45f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.25f)},
+                        {1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f)},
+                    };
+                    if (ID2D1LinearGradientBrush* depth = UseLinearGradient(
+                            clipDepthGrad_, kDepthStops, 3,
+                            D2D1::Point2F(cardLeft, cardsTop),
+                            D2D1::Point2F(cardLeft, cardsTop + cardH))) {
+                        depth->SetOpacity(0.060f * (material_.onDark ? 1.0f : 0.55f) *
+                                          settingsOpacity_);
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
+                                              ClipboardLayout::kCardRadius),
+                            depth);
+                    }
+                    if (settings.accentBloom > 0.0f) {
+                        const D2D1_COLOR_F ac = material_.accent;
+                        const D2D1_GRADIENT_STOP kBloomStops[2] = {
+                            {0.0f, D2D1::ColorF(ac.r, ac.g, ac.b, 1.0f)},
+                            {1.0f, D2D1::ColorF(ac.r, ac.g, ac.b, 0.0f)},
+                        };
+                        if (ID2D1LinearGradientBrush* bloom = UseLinearGradient(
+                                clipBloomGrad_, kBloomStops, 2,
+                                D2D1::Point2F(cardLeft, cardsTop),
+                                D2D1::Point2F(cardLeft, cardsTop + cardH * 0.62f))) {
+                            bloom->SetOpacity(Clamp(0.115f * settings.accentBloom, 0.0f, 1.0f) *
+                                              settingsOpacity_);
+                            target_->FillRoundedRectangle(
+                                D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
+                                                  ClipboardLayout::kCardRadius),
+                                bloom);
+                        }
+                    }
+                }
                 if (cm->value > 0.004f) {
                     target_->FillRoundedRectangle(
                         D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
@@ -25157,7 +25347,7 @@ class Renderer {
             // itself (so it sits behind every glyph and icon) with a long, eased
             // falloff instead of a hard band. It keeps pin / star / more readable
             // over photos and bright swatches without reading as an overlay.
-            if (!colorCard) {
+            if (imageCard && !colorCard) {
                 const D2D1_COLOR_F bg = material_.base;
                 const D2D1_GRADIENT_STOP scrimStops[6] = {
                     {0.00f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.90f)},
@@ -25908,18 +26098,10 @@ class Renderer {
 
     // Speech-bubble button. Lights up in the accent colour while the lyrics view is open.
     void DrawImmersiveLyricsButton(D2D1_RECT_F rect, float mix) {
-        if (!EnsureRoundJoinStyle()) return;
         const float r = ImmersiveLayout::kBtnRadius;
         const D2D1_POINT_2F c = D2D1::Point2F(rect.right - ImmersiveLayout::kBtnInsetRight - r,
                                               rect.top + MediaLayout::kControlsY);
         const bool hovered = g_hoveredLyricsBtn.load(std::memory_order_relaxed);
-
-        const D2D1_COLOR_F restBg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f);
-        const D2D1_COLOR_F onBg = D2D1::ColorF(currentAccent_.r, currentAccent_.g, currentAccent_.b,
-                                               hovered ? 0.32f : 0.24f);
-        if (ID2D1SolidColorBrush* bg = AcquireBrush(MixColor(restBg, onBg, mix))) {
-            target_->FillEllipse(D2D1::Ellipse(c, r, r), bg);
-        }
 
         {
             const ULONGLONG nowMs = GetTickCount64();
@@ -25934,25 +26116,13 @@ class Renderer {
         target_->SetTransform(D2D1::Matrix3x2F::Scale(1.0f + 0.09f * lyricsHover_, 1.0f + 0.09f * lyricsHover_, c) * lyOld);
         const float restOpacity = 0.66f + 0.30f * lyricsHover_;
         const float opacity = Clamp(restOpacity + (1.0f - restOpacity) * mix, 0.0f, 1.0f);
-        // macOS "quote.bubble": rounded speech bubble, tail bottom-left, two quote marks.
-        const float sw = 1.5f;
-        ID2D1StrokeStyle* st = roundJoinStyle_.Get();
-        ID2D1SolidColorBrush* ib = mix > 0.5f ? accentBrush_.Get() : textBrush_.Get();
-        const D2D1_RECT_F body = D2D1::RectF(c.x - 8.5f, c.y - 7.5f, c.x + 8.5f, c.y + 4.5f);
-        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(body, 4.6f, 4.6f);
-        if (mix > 0.01f) {
-            accentBrush_->SetOpacity(0.30f * mix);
-            target_->FillRoundedRectangle(rr, accentBrush_.Get());
-        }
+        // quote.bubble while the view is closed, quote.bubble.fill while it is
+        // open -- the filled bubble IS the on state, so the ink stays white in
+        // both. No background plate: the glyph is the whole control.
+        const bool filled = mix > 0.5f;
+        ID2D1SolidColorBrush* ib = textBrush_.Get();
         ib->SetOpacity(opacity);
-        target_->DrawRoundedRectangle(rr, ib, sw, st);
-        target_->DrawLine(D2D1::Point2F(c.x - 5.2f, body.bottom), D2D1::Point2F(c.x - 6.4f, c.y + 8.2f), ib, sw, st);
-        target_->DrawLine(D2D1::Point2F(c.x - 6.4f, c.y + 8.2f), D2D1::Point2F(c.x - 1.8f, body.bottom), ib, sw, st);
-        for (int q = 0; q < 2; ++q) {
-            const float qx = c.x - 3.0f + q * 5.0f;
-            target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(qx, c.y - 2.9f), 1.7f, 1.7f), ib);
-            target_->DrawLine(D2D1::Point2F(qx + 0.9f, c.y - 2.4f), D2D1::Point2F(qx - 0.6f, c.y + 0.5f), ib, 1.3f, st);
-        }
+        DrawLevelIcon(c, r * 2.05f, filled ? 15 : 14, ib);
         ib->SetOpacity(1.0f);
         accentBrush_->SetOpacity(1.0f);
         target_->SetTransform(lyOld);
@@ -27198,11 +27368,15 @@ class Renderer {
                    nullptr, 0, &roundJoinStyle_)) && roundJoinStyle_;
     }
 
-    void DrawPlayPauseIcon(D2D1_POINT_2F center, float opacity, float press, float scale = 1.0f) {
+    void DrawPlayPauseIcon(D2D1_POINT_2F center, float opacity, float press, float scale = 1.0f,
+                           ID2D1SolidColorBrush* ink = nullptr) {
         if (!d2dFactory_) return;
         EnsureRoundJoinStyle();
         const PlayPauseShapes& sh = GetPlayPauseShapes();
         const float m = Clamp(playMorph_, 0.0f, 1.0f);
+        // The transport inks this glyph white; the empty player punches the same
+        // shape out of a white disc, so it passes its own brush.
+        ID2D1SolidColorBrush* brush = ink ? ink : textBrush_.Get();
 
         D2D1_POINT_2F p[8];
         for (int i = 0; i < 8; ++i) {
@@ -27238,19 +27412,19 @@ class Renderer {
                                       D2D1::IdentityMatrix(), opacity, nullptr, D2D1_LAYER_OPTIONS_NONE),
                 layer.Get());
         }
-        textBrush_->SetOpacity(layered ? 1.0f : opacity);
+        brush->SetOpacity(layered ? 1.0f : opacity);
 
         const float sf = 1.0f - 0.13f * press;
         target_->SetTransform(D2D1::Matrix3x2F::Translation(center.x, center.y) *
                               D2D1::Matrix3x2F::Scale(sf, sf, center) * oldTransform);
         for (int q = 0; q < 2; ++q) {
-            target_->FillGeometry(quad[q].Get(), textBrush_.Get());
-            target_->DrawGeometry(quad[q].Get(), textBrush_.Get(), kPlayPauseCorner * 2.0f,
+            target_->FillGeometry(quad[q].Get(), brush);
+            target_->DrawGeometry(quad[q].Get(), brush, kPlayPauseCorner * 2.0f,
                                   roundJoinStyle_.Get());
         }
         target_->SetTransform(oldTransform);
         if (layered) target_->PopLayer();
-        textBrush_->SetOpacity(1.0f);
+        brush->SetOpacity(1.0f);
     }
 
     // ── Progress bar styles (Wavy / Squiggle / Bar) ──────────────────────────
@@ -28361,6 +28535,19 @@ class Renderer {
                          bool fade = false) {
         if (!format || !brush || text.empty()) {
             return;
+        }
+
+        // Shared formats carry state from whoever drew before: boldTextFormat_ is
+        // created CENTER-aligned and the clock/date draw with it that way. This
+        // layout is built in a 2000 px box, so a centred one puts the text ~1000 px
+        // right of the pill -- outside the clip, i.e. an invisible title. Pin the
+        // alignment here; the cache key is text/format/height, so an already-built
+        // centred layout has to be rebuilt once when the pin first lands.
+        format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        if (!cache.leadingPinned) {
+            cache.layout.Reset();
+            cache.leadingPinned = true;
         }
 
         const float wrapHeight = rect.bottom - rect.top;
@@ -29693,6 +29880,8 @@ class Renderer {
     ComPtr<IDWriteTextFormat> textFormat_;
     ComPtr<IDWriteTextFormat> smallTextFormat_;
     ComPtr<IDWriteTextFormat> boldTextFormat_;
+    ComPtr<IDWriteTextFormat> emptyCapFormat_;    // "Play from" on the empty card (+30 %)
+    ComPtr<IDWriteTextFormat> emptyFieldFormat_;  // empty card's app field (+40 %)
     ComPtr<IDWriteTextFormat> hugeTextFormat_;
     ComPtr<IDWriteTextFormat> mediaTitleFormat_;
     ComPtr<IDWriteTextFormat> mediaArtistFormat_;
@@ -29701,7 +29890,7 @@ class Renderer {
     ComPtr<IDWriteTextFormat> mediaTimeFormat_;
     ComPtr<IDWriteTextFormat> clockFormat_;
     ComPtr<IDWriteTextFormat> iconFormat_;
-    ComPtr<ID2D1PathGeometry> levelIconGeom_[14];  // volume/volume_off/sun + 8 alert icons + bolt.fill + play.fill + checkmark.square
+    ComPtr<ID2D1PathGeometry> levelIconGeom_[16];  // volume/volume_off/sun + 8 alert icons + bolt.fill + play.fill + checkmark.square + quote.bubble(/fill)
     bool levelIconsBuilt_ = false;
     ComPtr<IDWriteTextFormat> mediaPlayIconFormat_;
     ComPtr<IDWriteTextFormat> mediaNavIconFormat_;
@@ -29845,6 +30034,10 @@ class Renderer {
     std::wstring immFmtFamily_;
     MarqueeLayoutCache marqueeImmersiveCache_;
     MarqueeLayoutCache marqueeHomeNowCache_;   // home tab's now-playing line
+    // Empty player "Play from" chevron: 0 = pointing down (closed), 1 = rotated
+    // 180 deg (menu open). Render-thread only.
+    float homeAppChevron_ = 0.0f;
+    double homeAppChevronAt_ = 0.0;
     LinearGradientSlot immKaraokeGrad_;
     float lyricsScrollPos_ = 0.0f;
     float lyricsScrollAnimStartPos_ = 0.0f;
@@ -30011,6 +30204,8 @@ class Renderer {
     LinearGradientSlot depthGrad_;
     LinearGradientSlot trackGrad_;
     LinearGradientSlot clipScrimGrad_;   // clipboard card-top legibility scrim
+    LinearGradientSlot clipDepthGrad_;   // clipboard card top-down depth shade
+    LinearGradientSlot clipBloomGrad_;   // clipboard card accent bloom
     RadialGradientSlot bloomGrad_;
     ShapeEntry shapeCache_[kShapeCacheSize];
     uint64_t shapeClock_ = 0;
@@ -31254,18 +31449,13 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
             }
             {
-                // Home-tab gear + moon hover. Same exchange-then-repaint pattern.
+                // Home-tab gear hover. Same exchange-then-repaint pattern.
                 bool onGear = false;
-                bool onDnd = false;
                 if (ExpandedTabIdAt(g_settings, currentTab) == 0) {
                     const HomeHit home = HomeTabHitTest(xPos, yPos, g_settings);
                     onGear = home.action == kDockSettingsHit;
-                    onDnd = home.action == kHomeDndHit;
                 }
                 if (g_hoveredHomeGear.exchange(onGear) != onGear) {
-                    g_layoutDirty = true;
-                }
-                if (g_hoveredHomeDnd.exchange(onDnd) != onDnd) {
                     g_layoutDirty = true;
                 }
                 // Empty-player play button + menu item hover (media tab, nothing
@@ -31309,9 +31499,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_layoutDirty = true;
             }
             if (g_hoveredHomeGear.exchange(false)) {
-                g_layoutDirty = true;
-            }
-            if (g_hoveredHomeDnd.exchange(false)) {
                 g_layoutDirty = true;
             }
             if (g_hoveredEmptyPlay.exchange(false)) {
@@ -31599,19 +31786,21 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     const int currentTabId = ExpandedTabIdAt(g_settings, currentTab);
                     if (currentTabId == 0) {
                         // Home tab chrome: gear opens the settings popup, the
-                        // moon toggles Do Not Disturb, the to-dos chip jumps to
-                        // the Calendar tab.
+                        // to-dos chip jumps to the Calendar tab, and the media
+                        // pill -- which reads "Play" while nothing is loaded --
+                        // launches the configured app and kicks playback.
                         const HomeHit home = HomeTabHitTest(xPos, yPos, g_settings);
                         if (home.action == kDockSettingsHit) {
                             g_settingsWindow.Toggle();
                             return 0;
                         }
-                        if (home.action == kHomeDndHit) {
-                            ToggleDoNotDisturb();
-                            return 0;
-                        }
                         if (home.action == kHomeTodosHit) {
                             SwitchToTabId(2);
+                            return 0;
+                        }
+                        if (home.action == kHomePlayHit) {
+                            LaunchMusicApp(
+                                g_homeSelectedApp.load(std::memory_order_relaxed));
                             return 0;
                         }
                     } else if (currentTabId == 1) {
@@ -31753,8 +31942,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if (delta == 0) return 0;
 
-            // Over the calendar to-do column or the clipboard carousel, the wheel
-            // scrolls that panel instead of switching tabs.
+            // The vertical wheel switches tabs everywhere; the clipboard carousel is
+            // driven by the HORIZONTAL gesture (WM_MOUSEHWHEEL) and its scrollbar, so
+            // a plain scroll over the clipboard moves to the next widget.
             {
                 POINT wpt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 ScreenToClient(hwnd, &wpt);
@@ -31764,35 +31954,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (tabId == 6) {
                     // Chat: the wheel scrolls the transcript, not the tabs.
                     if (HandleChatWheel(wpt.x, wpt.y, delta)) return 0;
-                } else if (tabId == 3) {
-                    // Any wheel over an open Clipboard tab drives the carousel,
-                    // wherever the cursor is on the panel. Gating this on the
-                    // published content rect made a trackpad gesture fall through
-                    // to vertical tab switching instead of scrolling the strip.
-                    {
-                        int count = 0;
-                        {
-                            std::lock_guard<std::mutex> lock(g_panelDataMutex);
-                            count = static_cast<int>(g_clipHistory.size());
-                        }
-                        const float contentW = count * (ClipboardLayout::kCardW + ClipboardLayout::kCardGap) -
-                                               ClipboardLayout::kCardGap;
-                        const float viewW = ClipboardLayout::kWidth - ClipboardLayout::kPadX * 2.0f;
-                        const float maxCards = std::max(0.0f, contentW - viewW) /
-                                               (ClipboardLayout::kCardW + ClipboardLayout::kCardGap);
-                        // Fractional steps so a touchpad's small deltas scroll
-                        // smoothly instead of jumping a whole card.
-                        const float steps = static_cast<float>(delta) / WHEEL_DELTA;
-                        // Only eat the notch when the carousel can actually move.
-                        // Swallowing it with nothing to scroll made the wheel/swipe
-                        // tab switch appear to stick on the clipboard tab forever.
-                        if (maxCards > 0.01f) {
-                            g_clipScrollTarget = Clamp(g_clipScrollTarget - steps,
-                                                       0.0f, maxCards);
-                            g_layoutDirty = true;
-                            return 0;
-                        }
-                    }
                 } else if (tabId == 2) {
                     const MediaContentPoint pp = PanelContentFromClient(wpt.x, wpt.y, 2);
                     const float rowsTop = CalendarLayout::kPadY + CalendarLayout::kHeaderH + 6.0f;
@@ -32718,7 +32879,8 @@ DWORD WINAPI RenderThreadProc(void*) {
             if (!isFullscreen && (pinned || isHoverExpanded)) {
                 const int tabId = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
                 float cw, ch;
-                ExpandedTabContentSize(g_settings, tabId, false, cw, ch);
+                ExpandedTabContentSize(g_settings, tabId, false,
+                                       !snapshot.media.available, cw, ch);
                 const float dockReserve = ChatMiniMode() ? 0.0f : DockLayout::kDockReserve;
                 primary.width = cw * g_settings.sizeScale;
                 primary.height = (ch + dockReserve) * g_settings.sizeScale;
@@ -32742,7 +32904,8 @@ DWORD WINAPI RenderThreadProc(void*) {
                     g_immersiveLyrics.load(std::memory_order_relaxed) &&
                     tabId == 1;
                 float cw, ch;
-                ExpandedTabContentSize(g_settings, tabId, lyricsPanelOn, cw, ch);
+                ExpandedTabContentSize(g_settings, tabId, lyricsPanelOn,
+                                       !snapshot.media.available, cw, ch);
                 const float dockReserve = ChatMiniMode() ? 0.0f : DockLayout::kDockReserve;
                 primary.width = cw * g_settings.sizeScale;
                 primary.height = (ch + dockReserve) * g_settings.sizeScale;
