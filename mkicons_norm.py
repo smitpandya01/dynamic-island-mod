@@ -8,7 +8,7 @@
 #   5. dock hit boxes shifted right                             -> DockHitTest ids[6] -> ids[8]
 import io, math, re
 
-CPP = "DynamicIsland (1).cpp"
+CPP = "DynamicIsland.cpp"
 TARGET_INK = 800.0   # 83% of the 960 box
 
 DOCK = [

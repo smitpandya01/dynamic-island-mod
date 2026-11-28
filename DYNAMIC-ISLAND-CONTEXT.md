@@ -9,7 +9,7 @@ assistant or dock code.**
 
 **TL;DR for the next agent**
 
-1. Edit only `DynamicIsland (1).cpp`, LF, via a written `.py` patch, then compile with
+1. Edit only `DynamicIsland.cpp`, LF, via a written `.py` patch, then compile with
    Windhawk clang (§2). Compile-clean is the bar before anything else.
 2. Chat lives in one conversation with two surfaces (tab 6 = 560×430, compact card =
    400×186 via `Ctrl+Alt+Space`); both read `MakeFrame`, both map clicks through
@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland (1).cpp` = **33,044 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **33,044 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 **REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
@@ -103,7 +103,7 @@ Project folder: `D:/Study/5th sem/gtu/dynamic-island/` (everything below is insi
 
 | Path | Role |
 |---|---|
-| `DynamicIsland (1).cpp` | **The only file to edit.** LF endings. Live source. |
+| `DynamicIsland.cpp` | **The only file to edit.** LF endings. Live source. |
 | `DynamicIsland.cpp` | CRLF reference copy of the original port. Never edit, never compile it. |
 | `DYNAMIC-ISLAND-CONTEXT.md` | This file. |
 | `ICON-LIST.txt` | **Source of truth for every icon**: use -> symbol file name. User-edited. |
@@ -116,7 +116,7 @@ Project folder: `D:/Study/5th sem/gtu/dynamic-island/` (everything below is insi
 - Repo root = this folder. `git init` done; first commit = last known good state.
 - After every user-verified PASS, the agent commits:
   `git add -A && git commit -m "<feature/fix>: PASS verified by user"`.
-- A failing change is rolled back with `git checkout -- "DynamicIsland (1).cpp"`
+- A failing change is rolled back with `git checkout -- "DynamicIsland.cpp"`
   (or `git revert` if already committed), never by hand-editing backwards.
 - The user may ask for a checkpoint commit anytime; agent never force-pushes or
   rewrites history.
@@ -132,7 +132,7 @@ Project folder: `D:/Study/5th sem/gtu/dynamic-island/` (everything below is insi
 ## 2. Build & verify loop
 
 ```bash
-cd /tmp/whbuild && cp "D:/Study/5th sem/gtu/dynamic-island/DynamicIsland (1).cpp" mod.wh.cpp
+cd /tmp/whbuild && cp "D:/Study/5th sem/gtu/dynamic-island/DynamicIsland.cpp" mod.wh.cpp
 "/c/Program Files/Windhawk/Compiler/bin/clang++.exe" -x c++ -std=c++23 \
   -target x86_64-w64-mingw32 -DUNICODE -D_UNICODE -DWINVER=0x0A00 \
   -D_WIN32_WINNT=0x0A00 -DWH_MOD -DWH_EDITING \
@@ -584,7 +584,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 1. `grep -n` the symbol(s) you are about to touch; confirm the anchor still matches §8.2.
 2. Write `.patch.py`; use `s.count(old) == 1` assertions so a stale anchor fails loudly.
 3. Run it, then the §2 compile. Fix forward (never batch three risky edits).
-4. `cp "DynamicIsland (1).cpp" .backup-<feature>.cpp` once the compile is clean.
+4. `cp "DynamicIsland.cpp" .backup-<feature>.cpp` once the compile is clean.
 5. Update §8.2 line numbers, the affected section, §12 status and §14 changelog.
 6. Report exactly what was verified (compile / logic harness) and what was **not**
    (visuals) — the user does the Windhawk build.

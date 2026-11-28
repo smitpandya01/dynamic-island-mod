@@ -5,7 +5,7 @@
 # centered, arcs converted to cubics) and patches the .cpp with count==1 checks.
 import io, math, re
 
-CPP = "DynamicIsland (1).cpp"
+CPP = "DynamicIsland.cpp"
 
 DOCK = [
     ("home",       "icons/house.fill.svg"),

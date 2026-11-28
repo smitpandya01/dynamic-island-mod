@@ -9,7 +9,7 @@
 # Media transport stays hand-built (morphing icons); its Segoe branch is dead code.
 import io, math, re
 
-CPP = "DynamicIsland (1).cpp"
+CPP = "DynamicIsland.cpp"
 
 BADGES = [
     ("volume_up",        "icons/speaker.wave.2.fill.svg"),
