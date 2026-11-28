@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **32,749 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **32,747 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**
 (`python verify.py` runs the whole gate).
 
@@ -647,6 +647,15 @@ writers remain because the DIWLIVE 1 save format carries it.
 ---
 
 ## 14. Changelog (newest first)
+
+### Chat bubble padding tightened (compile 0/0, pending PASS)
+- `ChatBubble::kPadX`/`kPadY` 16/11 → **12/8** — bubble width, height and the
+  text origin all read these constants, so painter and layout stay in lockstep.
+- Also removed the phantom **+15px `kNoteH` height term**: the note row stopped
+  drawing with the action system, but every assistant reply still carried
+  `tail.note = <model>` from the submit path, so all of them were 15px taller
+  than their content. The `note` field itself stays (the DIWLIVE 1 save format
+  carries it).
 
 ### Chat redesign round: white accent, pill composer, starters + "Answers appear here" gone, action system removed, chat-entry focus fix (compile 0/0, pending PASS)
 - **White is the chat accent** (user: "white as the accent color in chat bubbles to

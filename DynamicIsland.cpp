@@ -17805,14 +17805,13 @@ struct CollapsedLyricLine {
 // sender sits 4px apart and closes its touching corners to 8px; separate groups
 // keep 14px. Motion values are the tip's: response 0.42s, damping 0.86.
 namespace ChatBubble {
-constexpr float kPadX = 16.0f;
-constexpr float kPadY = 11.0f;
+constexpr float kPadX = 12.0f;
+constexpr float kPadY = 8.0f;
 constexpr float kRadius = 18.0f;
 constexpr float kRadiusJoin = 8.0f;
 constexpr float kGapJoin = 4.0f;
 constexpr float kGapGroup = 14.0f;
 constexpr float kMinWidth = 44.0f;
-constexpr float kNoteH = 15.0f;
 constexpr float kSpringResponse = 0.42f;
 constexpr float kSpringDamping = 0.86f;
 constexpr float kSendRise = 40.0f;
@@ -23010,8 +23009,7 @@ class Renderer {
                 c.bubbleW = maxBubbleW * 0.5f;
             }
             c.bubbleW = std::max(c.bubbleW, ChatBubble::kMinWidth);
-            c.bubbleH = h + ChatBubble::kPadY * 2.0f +
-                        (turn.note.empty() ? 0.0f : ChatBubble::kNoteH);
+            c.bubbleH = h + ChatBubble::kPadY * 2.0f;
         }
         // Bubbles need wrapping; the island's single-line labels do not, and the
         // format is shared. Hand it back the way brush setup left it or every other
