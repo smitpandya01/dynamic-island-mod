@@ -7763,35 +7763,58 @@ std::wstring JsonStringUnescape(const std::string& raw) {
 
 // Finds "fieldName":"....." in a JSON blob and returns the raw (still
 // escaped) contents between the quotes. Returns false if missing or null.
-bool ExtractJsonStringField(const std::string& json, const char* fieldKey, std::string* outRaw) {
-    const std::string key = std::string("\"") + fieldKey + "\":\"";
-    size_t pos = json.find(key);
-    if (pos == std::string::npos) {
+// Core quoted-string scanner: json[p] must be the opening quote. Returns the
+// raw (still-escaped) contents between the quotes — escape sequences are kept
+// verbatim because JsonStringUnescape decodes them downstream.
+bool ScanJsonRawString(const std::string& json, size_t p, std::string* out) {
+    if (p >= json.size() || json[p] != '"') {
         return false;
     }
-    pos += key.size();
-
+    ++p;
     std::string result;
-    bool escaped = false;
-    for (size_t i = pos; i < json.size(); ++i) {
-        char c = json[i];
-        if (escaped) {
-            result.push_back(c);
-            escaped = false;
-            continue;
-        }
+    for (size_t i = p; i < json.size(); ++i) {
+        const char c = json[i];
         if (c == '\\') {
             result.push_back(c);
-            escaped = true;
+            if (i + 1 < json.size()) {
+                result.push_back(json[++i]);
+            }
             continue;
         }
         if (c == '"') {
-            *outRaw = result;
+            *out = std::move(result);
             return true;
         }
         result.push_back(c);
     }
     return false;
+}
+
+// After a key at k of the given length: skips whitespace past the colon and
+// returns the index of the value's opening quote, or npos.
+size_t JsonValueQuoteAfterKey(const std::string& json, size_t k, size_t keyLen) {
+    size_t p = json.find(':', k + keyLen);
+    if (p == std::string::npos) {
+        return std::string::npos;
+    }
+    ++p;
+    while (p < json.size() &&
+           (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) {
+        ++p;
+    }
+    if (p >= json.size() || json[p] != '"') {
+        return std::string::npos;
+    }
+    return p;
+}
+
+bool ExtractJsonStringField(const std::string& json, const char* fieldKey, std::string* outRaw) {
+    const std::string key = std::string("\"") + fieldKey + "\":\"";
+    const size_t pos = json.find(key);
+    if (pos == std::string::npos) {
+        return false;
+    }
+    return ScanJsonRawString(json, pos + key.size(), outRaw);
 }
 
 // Splits a top-level JSON array "[ {...}, {...} ]" into the substrings for
@@ -11726,36 +11749,11 @@ bool ExtractJsonString(const std::string& json, const char* key, size_t from,
     if (k == std::string::npos) {
         return false;
     }
-    size_t p = json.find(':', k + needle.size());
-    if (p == std::string::npos) {
+    const size_t q = JsonValueQuoteAfterKey(json, k, needle.size());
+    if (q == std::string::npos) {
         return false;
     }
-    ++p;
-    while (p < json.size() &&
-           (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) {
-        ++p;
-    }
-    if (p >= json.size() || json[p] != '"') {
-        return false;
-    }
-    ++p;
-    std::string result;
-    for (size_t i = p; i < json.size(); ++i) {
-        const char c = json[i];
-        if (c == '\\') {  // keep the escape sequence; JsonStringUnescape decodes it
-            result.push_back(c);
-            if (i + 1 < json.size()) {
-                result.push_back(json[++i]);
-            }
-            continue;
-        }
-        if (c == '"') {
-            *out = std::move(result);
-            return true;
-        }
-        result.push_back(c);
-    }
-    return false;
+    return ScanJsonRawString(json, q, out);
 }
 
 // Pulls choices[0].message.content out of the response. Reasoning models put
@@ -12328,34 +12326,6 @@ void LookupUiEdited() {
     g_layoutDirty = true;
 }
 
-void InsertIntoLookupField(const std::wstring& raw) {
-    LookupUiState& ui = g_lookupUi;
-    std::wstring s;
-    s.reserve(raw.size());
-    for (wchar_t c : raw) {
-        s.push_back((c < 0x20 || c == 0x7F) ? L' ' : c);  // single-line field
-    }
-    if (s.empty()) return;
-
-    if (ui.selectAll) {
-        ui.text.clear();
-        ui.caret = 0;
-        ui.selectAll = false;
-    }
-    ui.caret = std::min(ui.caret, ui.text.size());
-
-    const size_t maxChars = QuickLookup::kMaxQueryChars;
-    const size_t room = maxChars > ui.text.size() ? maxChars - ui.text.size() : 0;
-    if (room == 0) return;
-    if (s.size() > room) {
-        s.resize(room);
-        if (!s.empty() && IS_HIGH_SURROGATE(s.back())) s.pop_back();
-    }
-    ui.text.insert(ui.caret, s);
-    ui.caret += s.size();
-    LookupUiEdited();
-}
-
 size_t LookupStepBack(const std::wstring& t, size_t i) {
     if (i == 0) return 0;
     --i;
@@ -12378,6 +12348,106 @@ size_t LookupNextWord(const std::wstring& t, size_t i) {
     while (i < t.size() && !iswspace(t[i])) ++i;
     while (i < t.size() && iswspace(t[i])) ++i;
     return i;
+}
+
+// ── Shared single-line editor primitives ─────────────────────────────────────
+// The lookup field, chat composer, settings fields and the todo inline editor
+// all keep (text, caret, selectAll) with identical caret/selection mechanics.
+// Each surface keeps its own WM_KEYDOWN dispatch (Enter/Esc/the up-down arrows
+// mean something different per surface) and its own edit-marking; only the text
+// mechanics live here. How a control character folds differs per surface:
+enum class LineEditFold { None, ControlToSpace, NewlineToSpace };
+
+// Clears an active selection. Returns true when the text changed.
+bool LineEditClearSelection(std::wstring& text, size_t& caret, bool& selectAll) {
+    if (!selectAll) return false;
+    text.clear();
+    caret = 0;
+    selectAll = false;
+    return true;
+}
+
+// LEFT/RIGHT/HOME/END, with optional word-wise jumps for the arrows. The caret
+// never lands on a surrogate half.
+bool LineEditMoveCaret(std::wstring& text, size_t& caret, bool& selectAll,
+                       int vk, bool ctrlWordStep) {
+    switch (vk) {
+        case VK_LEFT:
+            caret = selectAll ? 0 : (ctrlWordStep ? LookupPrevWord(text, caret)
+                                                  : LookupStepBack(text, caret));
+            break;
+        case VK_RIGHT:
+            caret = selectAll ? text.size() : (ctrlWordStep ? LookupNextWord(text, caret)
+                                                            : LookupStepForward(text, caret));
+            break;
+        case VK_HOME:
+            caret = 0;
+            break;
+        case VK_END:
+            caret = text.size();
+            break;
+        default:
+            return false;
+    }
+    selectAll = false;
+    return true;
+}
+
+// Removes before the caret. Returns false when there was nothing to remove —
+// callers swallow the key either way, but only mark an edit on true.
+bool LineEditBackspace(std::wstring& text, size_t& caret, bool& selectAll, bool ctrlWordStep) {
+    if (LineEditClearSelection(text, caret, selectAll)) return true;
+    if (caret == 0) return false;
+    const size_t from = ctrlWordStep ? LookupPrevWord(text, caret) : LookupStepBack(text, caret);
+    text.erase(from, caret - from);
+    caret = from;
+    return true;
+}
+
+// Removes after the caret.
+bool LineEditDeleteForward(std::wstring& text, size_t& caret, bool& selectAll, bool ctrlWordStep) {
+    if (LineEditClearSelection(text, caret, selectAll)) return true;
+    if (caret >= text.size()) return false;
+    const size_t to = ctrlWordStep ? LookupNextWord(text, caret) : LookupStepForward(text, caret);
+    text.erase(caret, to - caret);
+    return true;
+}
+
+// Inserts at the caret, replacing an active selection first. Folds characters
+// per the surface's rules, clamps to maxChars (0 = unlimited) and drops a
+// trailing high surrogate so a split pair never renders. Returns false when
+// nothing ended up inserted.
+bool LineEditInsert(std::wstring& text, size_t& caret, bool& selectAll,
+                    const std::wstring& raw, LineEditFold fold, size_t maxChars) {
+    std::wstring s;
+    s.reserve(raw.size());
+    for (const wchar_t c : raw) {
+        s.push_back(fold == LineEditFold::ControlToSpace && (c < 0x20 || c == 0x7F) ? L' '
+                    : fold == LineEditFold::NewlineToSpace && (c == L'\n' || c == L'\r') ? L' '
+                    : c);
+    }
+    if (s.empty()) return false;
+    LineEditClearSelection(text, caret, selectAll);
+    caret = std::min(caret, text.size());
+    if (maxChars > 0) {
+        const size_t room = maxChars > text.size() ? maxChars - text.size() : 0;
+        if (room == 0) return false;
+        if (s.size() > room) {
+            s.resize(room);
+            if (!s.empty() && IS_HIGH_SURROGATE(s.back())) s.pop_back();
+        }
+    }
+    text.insert(caret, s);
+    caret += s.size();
+    return true;
+}
+
+void InsertIntoLookupField(const std::wstring& raw) {
+    LookupUiState& ui = g_lookupUi;
+    if (LineEditInsert(ui.text, ui.caret, ui.selectAll, raw,
+                       LineEditFold::ControlToSpace, QuickLookup::kMaxQueryChars)) {
+        LookupUiEdited();
+    }
 }
 
 // Called on the render thread when the hotkey fires.
@@ -12503,52 +12573,18 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
             break;
         }
         case VK_LEFT:
-            ui.caret = ui.selectAll ? 0 : (ctrl ? LookupPrevWord(ui.text, ui.caret)
-                                                : LookupStepBack(ui.text, ui.caret));
-            ui.selectAll = false;
-            moved = true;
-            break;
         case VK_RIGHT:
-            ui.caret = ui.selectAll ? ui.text.size() : (ctrl ? LookupNextWord(ui.text, ui.caret)
-                                                             : LookupStepForward(ui.text, ui.caret));
-            ui.selectAll = false;
-            moved = true;
-            break;
         case VK_HOME:
-            ui.caret = 0;
-            ui.selectAll = false;
-            moved = true;
-            break;
         case VK_END:
-            ui.caret = ui.text.size();
-            ui.selectAll = false;
+            LineEditMoveCaret(ui.text, ui.caret, ui.selectAll, vk, ctrl);
             moved = true;
             break;
         case VK_BACK:
-            if (ui.selectAll) {
-                ui.text.clear();
-                ui.caret = 0;
-            } else if (ui.caret > 0) {
-                const size_t from = ctrl ? LookupPrevWord(ui.text, ui.caret)
-                                         : LookupStepBack(ui.text, ui.caret);
-                ui.text.erase(from, ui.caret - from);
-                ui.caret = from;
-            } else {
-                return true;
-            }
-            LookupUiEdited();
+            if (LineEditBackspace(ui.text, ui.caret, ui.selectAll, ctrl)) LookupUiEdited();
             return true;
         case VK_DELETE:
-            if (ui.selectAll) {
-                ui.text.clear();
-                ui.caret = 0;
-            } else if (ui.caret < ui.text.size()) {
-                const size_t to = LookupStepForward(ui.text, ui.caret);
-                ui.text.erase(ui.caret, to - ui.caret);
-            } else {
-                return true;
-            }
-            LookupUiEdited();
+            // Deliberately not ctrl-aware here, unlike the settings/todo fields.
+            if (LineEditDeleteForward(ui.text, ui.caret, ui.selectAll, false)) LookupUiEdited();
             return true;
         case 'A':
             if (!ctrl) return false;
@@ -13435,19 +13471,13 @@ void ChatInsertText(const std::wstring& raw) {
     // be stored and then never painted (the field lays the draft out flat), so a
     // multi-line paste or Shift+Enter looked like it had been swallowed. Fold the
     // breaks into spaces: the model reads the same words and the field shows them.
-    std::wstring text;
-    text.reserve(raw.size());
-    for (const wchar_t c : raw) text.push_back((c == L'\n' || c == L'\r') ? L' ' : c);
     ChatUiState& ui = g_chatUi;
-    if (ui.selectAll) {
-        ui.draft.clear();
-        ui.caret = 0;
-        ui.selectAll = false;
-    }
+    LineEditClearSelection(ui.draft, ui.caret, ui.selectAll);
     if (ui.draft.size() > 4000) return;
-    ui.draft.insert(ui.caret, text);
-    ui.caret += text.size();
-    ChatMarkEdited();
+    if (LineEditInsert(ui.draft, ui.caret, ui.selectAll, raw,
+                       LineEditFold::NewlineToSpace, 0)) {
+        ChatMarkEdited();
+    }
 }
 
 // Drops the oldest turns so the composer keeps its budget; the newest user turn
@@ -13609,55 +13639,18 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
             ui.scroll += 40.0f;
             return true;
         case VK_LEFT:
-            ui.caret = ui.selectAll ? 0 : (ctrl ? LookupPrevWord(ui.draft, ui.caret)
-                                                : LookupStepBack(ui.draft, ui.caret));
-            ui.selectAll = false;
-            moved = true;
-            break;
         case VK_RIGHT:
-            ui.caret = ui.selectAll ? ui.draft.size()
-                                    : (ctrl ? LookupNextWord(ui.draft, ui.caret)
-                                            : LookupStepForward(ui.draft, ui.caret));
-            ui.selectAll = false;
-            moved = true;
-            break;
         case VK_HOME:
-            ui.caret = 0;
-            ui.selectAll = false;
-            moved = true;
-            break;
         case VK_END:
-            ui.caret = ui.draft.size();
-            ui.selectAll = false;
+            LineEditMoveCaret(ui.draft, ui.caret, ui.selectAll, vk, ctrl);
             moved = true;
             break;
         case VK_BACK:
-            if (ui.selectAll) {
-                ui.draft.clear();
-                ui.caret = 0;
-                ui.selectAll = false;
-            } else if (ui.caret > 0) {
-                const size_t from = ctrl ? LookupPrevWord(ui.draft, ui.caret)
-                                         : LookupStepBack(ui.draft, ui.caret);
-                ui.draft.erase(from, ui.caret - from);
-                ui.caret = from;
-            } else {
-                return true;
-            }
-            ChatMarkEdited();
+            if (LineEditBackspace(ui.draft, ui.caret, ui.selectAll, ctrl)) ChatMarkEdited();
             return true;
         case VK_DELETE:
-            if (ui.selectAll) {
-                ui.draft.clear();
-                ui.caret = 0;
-                ui.selectAll = false;
-            } else if (ui.caret < ui.draft.size()) {
-                const size_t to = LookupStepForward(ui.draft, ui.caret);
-                ui.draft.erase(ui.caret, to - ui.caret);
-            } else {
-                return true;
-            }
-            ChatMarkEdited();
+            // Deliberately not ctrl-aware here, unlike the settings/todo fields.
+            if (LineEditDeleteForward(ui.draft, ui.caret, ui.selectAll, false)) ChatMarkEdited();
             return true;
         case 'A':
             if (!ctrl) return false;
@@ -14075,35 +14068,9 @@ bool ExtractJsonStringAfterKey(const std::string& json, const char* key, size_t 
                                std::string* outRaw) {
     const size_t k = json.find(key, from);
     if (k == std::string::npos) return false;
-    size_t p = json.find(':', k + strlen(key));
-    if (p == std::string::npos) return false;
-    ++p;
-    while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) {
-        ++p;
-    }
-    if (p >= json.size() || json[p] != '"') return false;
-    ++p;
-    std::string result;
-    bool escaped = false;
-    for (size_t i = p; i < json.size(); ++i) {
-        const char c = json[i];
-        if (escaped) {
-            result.push_back('\\');
-            result.push_back(c);
-            escaped = false;
-            continue;
-        }
-        if (c == '\\') {
-            escaped = true;
-            continue;
-        }
-        if (c == '"') {
-            *outRaw = result;
-            return true;
-        }
-        result.push_back(c);
-    }
-    return false;
+    const size_t q = JsonValueQuoteAfterKey(json, k, strlen(key));
+    if (q == std::string::npos) return false;
+    return ScanJsonRawString(json, q, outRaw);
 }
 
 void ChatPublishText(uint64_t id, const std::wstring& add) {
@@ -15528,7 +15495,7 @@ struct SettingsEditState {
     bool active = false;
     int rowId = -1;            // index into kSetRows
     std::wstring text;
-    int caret = 0;
+    size_t caret = 0;
     bool selectAll = false;
     double caretResetAt = 0.0;
     HWND prevForeground = nullptr;
@@ -15585,15 +15552,11 @@ void BeginSettingsEdit(HWND hwnd, int rowId) {
 bool HandleSettingsEditChar(wchar_t ch) {
     if (!g_setEdit.active) return false;
     if (ch < 0x20 || ch == 0x7F) return true;   // control keys live in WM_KEYDOWN
-    if (g_setEdit.selectAll) {
-        g_setEdit.text.clear();
-        g_setEdit.caret = 0;
-        g_setEdit.selectAll = false;
+    if (LineEditInsert(g_setEdit.text, g_setEdit.caret, g_setEdit.selectAll,
+                       std::wstring(1, ch), LineEditFold::None, 0)) {
+        g_setEdit.caretResetAt = NowSeconds();
+        g_layoutDirty = true;
     }
-    g_setEdit.text.insert(g_setEdit.caret, 1, ch);
-    ++g_setEdit.caret;
-    g_setEdit.caretResetAt = NowSeconds();
-    g_layoutDirty = true;
     return true;
 }
 
@@ -15609,45 +15572,23 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
             EndSettingsEdit(hwnd, true);   // cancel: the stored value stands
             return true;
         case VK_BACK:
-            if (e.selectAll) {
-                e.text.clear(); e.caret = 0; e.selectAll = false;
-            } else if (e.caret > 0) {
-                const size_t from = ctrl ? LookupPrevWord(e.text, e.caret)
-                                         : LookupStepBack(e.text, e.caret);
-                e.text.erase(from, e.caret - from);
-                e.caret = from;
-            }
+            LineEditBackspace(e.text, e.caret, e.selectAll, ctrl);
             e.caretResetAt = NowSeconds();
             g_layoutDirty = true;
             return true;
         case VK_DELETE:
-            if (e.selectAll) {
-                e.text.clear(); e.caret = 0; e.selectAll = false;
-            } else if (static_cast<size_t>(e.caret) < e.text.size()) {
-                const size_t to = ctrl ? LookupNextWord(e.text, e.caret)
-                                       : LookupStepForward(e.text, e.caret);
-                e.text.erase(e.caret, to - e.caret);
-            }
+            LineEditDeleteForward(e.text, e.caret, e.selectAll, ctrl);
             e.caretResetAt = NowSeconds();
             g_layoutDirty = true;
             return true;
         case VK_LEFT:
-            e.caret = e.selectAll ? 0 : (ctrl ? LookupPrevWord(e.text, e.caret)
-                                              : LookupStepBack(e.text, e.caret));
-            e.selectAll = false;
-            e.caretResetAt = NowSeconds();
-            g_layoutDirty = true;
-            return true;
         case VK_RIGHT:
-            e.caret = e.selectAll ? e.text.size()
-                                  : (ctrl ? LookupNextWord(e.text, e.caret)
-                                          : LookupStepForward(e.text, e.caret));
-            e.selectAll = false;
+        case VK_HOME:
+        case VK_END:
+            LineEditMoveCaret(e.text, e.caret, e.selectAll, vk, ctrl);
             e.caretResetAt = NowSeconds();
             g_layoutDirty = true;
             return true;
-        case VK_HOME: e.caret = 0; e.selectAll = false; e.caretResetAt = NowSeconds(); g_layoutDirty = true; return true;
-        case VK_END: e.caret = e.text.size(); e.selectAll = false; e.caretResetAt = NowSeconds(); g_layoutDirty = true; return true;
         case 'A':
             if (ctrl) { e.selectAll = !e.text.empty(); e.caretResetAt = NowSeconds(); g_layoutDirty = true; }
             return true;
@@ -16685,8 +16626,7 @@ class SettingsWindow {
                         const bool caretOn =
                             std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55;
                         if (caretOn) {
-                            const int upTo = std::min(g_setEdit.caret,
-                                                      static_cast<int>(shown.size()));
+                            const size_t upTo = std::min(g_setEdit.caret, shown.size());
                             const float cx = box.left + 8.0f +
                                 std::min(MeasureAdvance(shown.substr(0, upTo), tf),
                                          box.right - box.left - 14.0f);
@@ -24539,7 +24479,17 @@ class Renderer {
             if (imageCard && it.thumb) {
                 auto found = clipThumbs_.find(it.thumb->generation);
                 if (found == clipThumbs_.end()) {
-                    if (clipThumbs_.size() > 96) clipThumbs_.clear();
+                    if (clipThumbs_.size() > 96) {
+                        // Evict the oldest half by generation key instead of
+                        // wiping the whole cache — a full clear re-decoded every
+                        // visible thumbnail in one frame.
+                        size_t drop = clipThumbs_.size() / 2;
+                        auto it = clipThumbs_.begin();
+                        while (drop > 0 && it != clipThumbs_.end()) {
+                            it = clipThumbs_.erase(it);
+                            --drop;
+                        }
+                    }
                     found = clipThumbs_.emplace(it.thumb->generation, ClipThumbBitmap{}).first;
                 }
                 DrawCoverFitBitmapPixels(
@@ -29817,27 +29767,12 @@ void BeginNewTodoRow(HWND hwnd) {
 void InsertIntoTodoField(const std::wstring& raw) {
     TodoInputState& in = g_todoInput;
     if (!in.active) return;
-    std::wstring s;
-    s.reserve(raw.size());
-    for (wchar_t c : raw) s.push_back((c < 0x20 || c == 0x7F) ? L' ' : c);  // one line
-    if (s.empty()) return;
-    if (in.selectAll) {
-        in.text.clear();
-        in.caret = 0;
-        in.selectAll = false;
-    }
-    in.caret = std::min(in.caret, in.text.size());
     constexpr size_t kMaxTodoChars = 400;
-    const size_t room = kMaxTodoChars > in.text.size() ? kMaxTodoChars - in.text.size() : 0;
-    if (room == 0) return;
-    if (s.size() > room) {
-        s.resize(room);
-        if (!s.empty() && IS_HIGH_SURROGATE(s.back())) s.pop_back();
+    if (LineEditInsert(in.text, in.caret, in.selectAll, raw,
+                       LineEditFold::ControlToSpace, kMaxTodoChars)) {
+        in.caretResetAt = NowSeconds();
+        g_layoutDirty = true;
     }
-    in.text.insert(in.caret, s);
-    in.caret += s.size();
-    in.caretResetAt = NowSeconds();
-    g_layoutDirty = true;
 }
 
 bool HandleTodoKeyDown(HWND hwnd, WPARAM vk) {
@@ -29872,58 +29807,23 @@ bool HandleTodoKeyDown(HWND hwnd, WPARAM vk) {
             return true;
         }
         case VK_LEFT:
-            in.caret = in.selectAll ? 0 : (ctrl ? LookupPrevWord(in.text, in.caret)
-                                                : LookupStepBack(in.text, in.caret));
-            in.selectAll = false;
-            moved = true;
-            break;
         case VK_RIGHT:
-            in.caret = in.selectAll ? in.text.size()
-                                    : (ctrl ? LookupNextWord(in.text, in.caret)
-                                            : LookupStepForward(in.text, in.caret));
-            in.selectAll = false;
-            moved = true;
-            break;
         case VK_HOME:
-            in.caret = 0;
-            in.selectAll = false;
-            moved = true;
-            break;
         case VK_END:
-            in.caret = in.text.size();
-            in.selectAll = false;
+            LineEditMoveCaret(in.text, in.caret, in.selectAll, vk, ctrl);
             moved = true;
             break;
         case VK_BACK:
-            if (in.selectAll) {
-                in.text.clear();
-                in.caret = 0;
-                in.selectAll = false;
-            } else if (in.caret > 0) {
-                const size_t from = ctrl ? LookupPrevWord(in.text, in.caret)
-                                         : LookupStepBack(in.text, in.caret);
-                in.text.erase(from, in.caret - from);
-                in.caret = from;
-            } else {
-                return true;
+            if (LineEditBackspace(in.text, in.caret, in.selectAll, ctrl)) {
+                in.caretResetAt = NowSeconds();
+                g_layoutDirty = true;
             }
-            in.caretResetAt = NowSeconds();
-            g_layoutDirty = true;
             return true;
         case VK_DELETE:
-            if (in.selectAll) {
-                in.text.clear();
-                in.caret = 0;
-                in.selectAll = false;
-            } else if (in.caret < in.text.size()) {
-                const size_t to = ctrl ? LookupNextWord(in.text, in.caret)
-                                       : LookupStepForward(in.text, in.caret);
-                in.text.erase(in.caret, to - in.caret);
-            } else {
-                return true;
+            if (LineEditDeleteForward(in.text, in.caret, in.selectAll, ctrl)) {
+                in.caretResetAt = NowSeconds();
+                g_layoutDirty = true;
             }
-            in.caretResetAt = NowSeconds();
-            g_layoutDirty = true;
             return true;
         case 'A':
             if (!ctrl) return false;

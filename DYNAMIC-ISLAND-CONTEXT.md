@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **32,937 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **32,872 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
 
 **REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
@@ -679,6 +679,34 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Dedupe round: shared JSON scanner core, shared line-edit primitives, thumb-cache eviction (compile 0/0, pending PASS)
+- **JSON scanners unified** (~7766): new `ScanJsonRawString` (raw quoted-string
+  scan with verbatim escapes) + `JsonValueQuoteAfterKey` (colon/whitespace
+  skip). `ExtractJsonStringField`, `ExtractJsonString` and
+  `ExtractJsonStringAfterKey` are now thin key-locators over the one core;
+  their per-variant key forms and whitespace behaviour are byte-identical to
+  before (`ExtractJsonNumberField` kept — different output type, 10 lines).
+- **Line-edit primitives** (after `LookupNextWord`, ~12400): `LineEditClearSelection`,
+  `LineEditMoveCaret` (LEFT/RIGHT/HOME/END, optional word jumps),
+  `LineEditBackspace`, `LineEditDeleteForward`, `LineEditInsert` (fold mode +
+  maxChars + surrogate-safe clamp). The lookup field, chat composer, settings
+  fields and the todo editor now dispatch through them. Per-surface behaviour
+  preserved exactly: DELETE is ctrl-word-aware only in settings/todo (lookup
+  and chat pass `false`), fold mode is control→space (lookup/todo) vs
+  newline→space (chat) vs none (settings), caps are kMaxQueryChars / none (chat
+  keeps its >4000 gate) / 400, and each surface keeps its own edit-marking.
+  Two deliberate micro-fixes while unifying: a select-all + Backspace in the
+  lookup field now clears the highlight (it used to stay lit on the empty
+  field — the other three surfaces already cleared), and
+  `SettingsEditState::caret` is `size_t` like the other three states (draw site
+  cast removed).
+- **Thumb-cache eviction**: `clipThumbs_` above 96 entries now evicts the
+  oldest half by generation key instead of `clear()`-ing everything, so
+  scrolling the clipboard carousel no longer re-decodes every visible thumb in
+  one frame.
+- clang `-fsyntax-only` **0 errors / 0 warnings**; CRLF = 0; YAML block
+  byte-untouched.
 
 ### Cleanup round: ReadFileToString truncation, toast identity guard, tracked fire-and-forget workers, dead render code removed (compile 0/0, pending PASS)
 - **ReadFileToString** (~8138): a `ReadFile` failure mid-file ended the loop and
