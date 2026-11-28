@@ -616,6 +616,7 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 | Circular send button, empty state with ghosts, reduced motion | unverified | same |
 | Assistant actions (`timer/tab/media/todo/clipboard/island/theme/chat`) | unverified | **requestId-ordering bug fixed** — acts were never executed before; `tab.*` now sets `g_pinnedExpanded` too so the tab survives the cursor being elsewhere |
 | Settings popup window (dock gear button): sidebar categories, iOS toggles/dropdowns/sliders/steppers/fields, all settings via `Set.*` overrides, white accent | unverified | own layered window (class `SettingsWindow`), see the top §14 entry; overrides shadow the Windhawk editor per key, popup shows effective values |
+| FIX_TASKS round (overrides wired for 6 toggles + monitor + 2 steppers, Answer-source dd, styled progress bar, emoji surrogates, SSE CRLF, ModUninit order, locked g_settings reads, Space hotkey) | unverified | fixes.txt spec followed task-by-task, each compile-gated 0/0; Phase 1 crash fixes verified already present; details in the top §14 entry |
 | Audit round 2026-11-27 (assistant tab expansion, archive keeps newest 15, WM_MOUSELEAVE hover clears, carousel trap-14, dock chip hit geometry, CHATCLICK removed, misc cleanups) | unverified | all compile 0/0; details in the top §14 entry |
 | Dock timer chip (countdown, pause/resume/clear, eased width) | unverified | paint-time `g_layoutDirty` removed (flicker fix) |
 | Collapsed timer pill (elapsed ring + `m:ss`, measured width) | unverified | new; replaces the badge alert line; hover promotes to the Timer surface |
@@ -678,6 +679,52 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### FIX_TASKS round (fixes.txt): settings overrides wired, styled progress bar, emoji, SSE framing, shutdown order, Space hotkey (compile 0/0, pending PASS)
+- **Phase 0 gate PASS**: all five text-corruption signatures (`& &`, `fal se`,
+  `std::vector[`, `L "`, `reinterpret_cast<const int>`) = 0 hits, UTF-8 clean,
+  CRLF = 0. **PHASE 1 (T1–T4: `*bi = {}`, `uint8_t*` memcpy, WNF pointer deref,
+  `LyricsSnapshot*`/`LyricsPick*` params, `*out` stores, path escapes, PDH
+  `(*)` counters) verified ALREADY CORRECT in git — the spec was written against
+  a text-mangled copy of the file; zero edits needed there.**
+- **T5**: `LoadSettings` now reads six int toggles through `SetEffectiveInt` —
+  `Set.Shortcuts.ClipboardHotkeyEnabled`, `Set.Themes.AlbumArtBackdrop`,
+  `Set.Themes.AdaptiveText`, `Set.Themes.MaterialDepth`, `Set.Themes.DropShadow`,
+  `Set.Themes.ClockAccentGlow`. The popup wrote those overrides but the loader
+  ignored them (toggles silently did nothing).
+- **T6**: Target-monitor dropdown override `Set.Appearance.TargetMonitor` now read
+  (popup wrote it, loader read the raw YAML value).
+- **T7**: the two SET_STEPPER rows write INT into the values store but the loaders
+  read the STRING store — "Hide when idle after" and "Lyrics cache size" now parse
+  the YAML string first, then apply the `Set.*` int override (`SetEffectiveInt`).
+- **T8**: `kChoicesLookupSource` moved above `struct SetDdSpec`/`kSetDds` and the
+  Answer-source entry now `{kChoicesLookupSource, 2}` (was accent-mode with count 0
+  → wrong label, menu closed instantly).
+- **T9**: `DrawStyledProgress` was defined but never called — `DrawMedia` wraps the
+  neutral seek bar in `if (progressStyle != Slim) DrawStyledProgress(...) else
+  {…unchanged…}`; Wavy/Squiggle/Bar render for the first time, Slim byte-identical.
+- **T10**: `JsonStringUnescape` `case 'u'` combines high+low surrogate pairs into one
+  code point before `WideCharToMultiByte` (emoji in AI answers / lyrics / lookup no
+  longer silently dropped); lone surrogates still drop safely; `i += 11` skips pairs.
+- **T11**: the chat SSE drain normalises CRLF right after each `pending.append`, so
+  `\r\n\r\n`-framed providers stream token-by-token instead of falling back to one-shot.
+- **T12**: SKIPPED per the spec's own condition — this tree has `PositionCentred`,
+  no `PositionNearIsland`.
+- **T13**: `WhTool_ModUninit` order is now Hide → WM_CLOSE → StopThreads →
+  `g_settingsWindow.Shutdown()` — D2D/DWrite resources released only after the
+  render thread joined (no popup-present race on mod unload).
+- **T14**: four cross-thread `g_settings` reads take `g_settingsMutex` locals:
+  `DecodeImageBytesToPixels` (bgColor), `WnfDndCallback` (dndIndicator),
+  `NotificationThreadProc` (respectDnd), `MediaThreadProc` (autoExpand). The
+  low-level mouse hooks stay lock-free per the spec.
+- **T15**: `Space` appended to `kChoicesKeys` (37 entries; `{kChoicesKeys, 37}` ×3),
+  `SetDdCurrent` maps `VK_SPACE → 36` for LOOKUPKEY/CLIPKEY **and** HIDESHOWKEY, and
+  the HideShow (`'D'` fallback) + Clipboard (`'V'` fallback) parsers accept the
+  `"Space"` tag explicitly — the spec claimed the tag "already falls back to
+  VK_SPACE", true only for Lookup; these fallout edits make Space actually bind and
+  display in all three hotkey dropdowns.
+- Every task applied by an asserted `.py` patch and gated: clang `-fsyntax-only`
+  **0 errors / 0 warnings after each task**; CRLF = 0; YAML block byte-untouched.
 
 ### Settings POPUP window (gear button): sidebar, all settings, iOS widgets, white accent (compile 0/0, pending PASS)
 - **The settings UI lives in its own POPUP WINDOW, not an island tab** (user request:

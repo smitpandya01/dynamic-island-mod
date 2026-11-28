@@ -3890,7 +3890,8 @@ void LoadSettings() {
     }
     next.baseSizeScale = next.sizeScale;
 
-    std::wstring mon = GetStringSettingCopy(L"Appearance.TargetMonitor");
+    std::wstring mon = SetEffectiveString(L"Set.Appearance.TargetMonitor",
+                    GetStringSettingCopy(L"Appearance.TargetMonitor"));
     if (mon == L"primary") next.targetMonitor = 0;
     else if (mon == L"follow") next.targetMonitor = -1;
     else next.targetMonitor = _wtoi(mon.c_str());
@@ -4075,7 +4076,9 @@ void LoadSettings() {
     const std::wstring hotkeyKeyStr = SetEffectiveString(L"Set.Shortcuts.HideShowKey",
                        GetStringSettingCopy(L"Shortcuts.HideShowKey"));
     next.hideShowVk = 'D';
-    if (hotkeyKeyStr.size() == 1) {
+    if (hotkeyKeyStr == L"Space") {
+        next.hideShowVk = VK_SPACE;
+    } else if (hotkeyKeyStr.size() == 1) {
         const wchar_t ch = towupper(hotkeyKeyStr[0]);
         if ((ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9')) {
             next.hideShowVk = static_cast<UINT>(ch);
@@ -4152,7 +4155,8 @@ void LoadSettings() {
     }
 
     // ── Clipboard tab hotkey ─────────────────────────────────────────────────
-    next.clipboardHotkeyEnabled = Wh_GetIntSetting(L"Shortcuts.ClipboardHotkeyEnabled") != 0;
+    next.clipboardHotkeyEnabled = SetEffectiveInt(L"Set.Shortcuts.ClipboardHotkeyEnabled",
+                        Wh_GetIntSetting(L"Shortcuts.ClipboardHotkeyEnabled")) != 0;
     {
         const std::wstring clipMod = SetEffectiveString(L"Set.Shortcuts.ClipboardModifiers",
                        GetStringSettingCopy(L"Shortcuts.ClipboardModifiers"));
@@ -4177,7 +4181,9 @@ void LoadSettings() {
         } else {
             clipKey.clear();
         }
-        if (clipKey.size() == 1) {
+        if (clipKey == L"Space") {
+            next.clipboardVk = VK_SPACE;
+        } else if (clipKey.size() == 1) {
             const wchar_t ch = towupper(clipKey[0]);
             if ((ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9')) {
                 next.clipboardVk = static_cast<UINT>(ch);
@@ -4195,15 +4201,19 @@ void LoadSettings() {
                         Wh_GetIntSetting(L"Modules.NotificationRespectDnD")) != 0;
 
     // ── Premium material / redesign ──────────────────────────────────────────
-    next.artBackdrop = Wh_GetIntSetting(L"Themes.AlbumArtBackdrop") != 0;
+    next.artBackdrop = SetEffectiveInt(L"Set.Themes.AlbumArtBackdrop",
+                        Wh_GetIntSetting(L"Themes.AlbumArtBackdrop")) != 0;
     next.artBackdropBlur = Clamp(static_cast<float>(SetEffectiveInt(
         L"Set.Themes.AlbumArtBlur", Wh_GetIntSetting(L"Themes.AlbumArtBlur"))), 0.0f, 60.0f);
     next.artBackdropOpacity = Clamp(SetEffectiveInt(L"Set.Themes.AlbumArtBackdropOpacity",
         Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 1.0f);
-    next.adaptiveText = Wh_GetIntSetting(L"Themes.AdaptiveText") != 0;
+    next.adaptiveText = SetEffectiveInt(L"Set.Themes.AdaptiveText",
+                        Wh_GetIntSetting(L"Themes.AdaptiveText")) != 0;
 
-    next.materialDepth = Wh_GetIntSetting(L"Themes.MaterialDepth") != 0;
-    next.dropShadow = Wh_GetIntSetting(L"Themes.DropShadow") != 0;
+    next.materialDepth = SetEffectiveInt(L"Set.Themes.MaterialDepth",
+                        Wh_GetIntSetting(L"Themes.MaterialDepth")) != 0;
+    next.dropShadow = SetEffectiveInt(L"Set.Themes.DropShadow",
+                        Wh_GetIntSetting(L"Themes.DropShadow")) != 0;
     next.accentBloom = Clamp(SetEffectiveInt(L"Set.Themes.AccentBloom",
         Wh_GetIntSetting(L"Themes.AccentBloom")) / 100.0f, 0.0f, 2.0f);
     next.textScale = Clamp(SetEffectiveInt(L"Set.Themes.TextScale",
@@ -4299,8 +4309,7 @@ void LoadSettings() {
     next.lyricsCache = SetEffectiveInt(L"Set.Modules.LyricsCache",
                         Wh_GetIntSetting(L"Modules.LyricsCache")) != 0;
     {
-        const std::wstring capStr = SetEffectiveString(L"Set.Modules.LyricsCacheMaxMB",
-            GetStringSettingCopy(L"Modules.LyricsCacheMaxMB"));
+        const std::wstring capStr = GetStringSettingCopy(L"Modules.LyricsCacheMaxMB");
         int capMb = 25;  // default, also used if the value is unparsable
         if (capStr == L"0") {
             capMb = 0;
@@ -4308,12 +4317,13 @@ void LoadSettings() {
             const int parsed = _wtoi(capStr.c_str());
             if (parsed > 0) capMb = ClampInt(parsed, 1, 1024);
         }
-        next.lyricsCacheMaxMB = capMb;
+        next.lyricsCacheMaxMB = ClampInt(
+            SetEffectiveInt(L"Set.Modules.LyricsCacheMaxMB", capMb), 0, 1024);
     }
-    const std::wstring hideSec = SetEffectiveString(L"Set.Behavior.AutoHideIdleSeconds",
-        GetStringSettingWithFallback(L"Behavior.AutoHideIdleSeconds",
-                                     L"Appearance.AutoHideIdleSeconds"));
-    next.autoHideIdleSeconds = hideSec.empty() ? 0 : _wtoi(hideSec.c_str());
+    const std::wstring hideSec = GetStringSettingWithFallback(
+        L"Behavior.AutoHideIdleSeconds", L"Appearance.AutoHideIdleSeconds");
+    next.autoHideIdleSeconds = SetEffectiveInt(L"Set.Behavior.AutoHideIdleSeconds",
+        hideSec.empty() ? 0 : _wtoi(hideSec.c_str()));
     next.unhideOnHover = SetEffectiveInt(L"Set.Behavior.UnhideOnHover",
                         Wh_GetIntSetting(L"Behavior.UnhideOnHover")) != 0;
     next.alwaysOnTop = SetEffectiveInt(L"Set.Behavior.AlwaysOnTop",
@@ -4511,7 +4521,8 @@ void LoadSettings() {
         next.contourBorderEnabled = true;  // no such setting; the mode dropdown drives this
         next.contourBorderMode = next.contourBorderEnabled ? ContourBorderMode::Default : ContourBorderMode::Borderless;
     }
-    next.clockAccentGlow = Wh_GetIntSetting(L"Themes.ClockAccentGlow") != 0;
+    next.clockAccentGlow = SetEffectiveInt(L"Set.Themes.ClockAccentGlow",
+                        Wh_GetIntSetting(L"Themes.ClockAccentGlow")) != 0;
     bool settingsChangedWhileHidden = (g_autoHiddenParked.load() || g_manuallyHidden.load());
     bool unhideRequested = (next.autoHideIdleSeconds == 0) ||
                            (next.unhideOnHover && !g_settings.unhideOnHover);
@@ -5234,7 +5245,11 @@ bool DecodeImageBytesToPixels(const std::vector<uint8_t>& bytes, BitmapPixels* o
             const float rawG = static_cast<float>(poolG * invC) / 255.0f;
             const float rawB = static_cast<float>(poolB * invC) / 255.0f;
 
-            D2D1_COLOR_F bgColor = g_settings.pillBgColor;
+            D2D1_COLOR_F bgColor;
+            {
+                std::lock_guard lock(g_settingsMutex);
+                bgColor = g_settings.pillBgColor;
+            }
             if (bgColor.a <= 0.0f) {
                 bgColor = Ios::Color(0x000000);  // iOS Dark
             }
@@ -6390,7 +6405,12 @@ DWORD WINAPI MediaThreadProc(void*) {
 
         if (trackJustChanged) {
             g_layoutDirty = true;
-            if (g_settings.mediaAutoExpand) {
+            bool autoExpand;
+            {
+                std::lock_guard lock(g_settingsMutex);
+                autoExpand = g_settings.mediaAutoExpand;
+            }
+            if (autoExpand) {
                 TriggerNudge();
             }
         }
@@ -6448,6 +6468,11 @@ NTSTATUS NTAPI WnfDndCallback(
     ULONG bufferSize
 ) {
     if (stateName != kWnfQuietHoursActiveProfileChanged) return 0;
+    bool dndIndicator;
+    {
+        std::lock_guard lock(g_settingsMutex);
+        dndIndicator = g_settings.doNotDisturbIndicator;
+    }
     int val = 0;
     if (buffer && bufferSize >= sizeof(int)) {
         val = *reinterpret_cast<const int*>(buffer);
@@ -6460,7 +6485,7 @@ NTSTATUS NTAPI WnfDndCallback(
     }
 
     const bool prev = g_isDnDActive.exchange(active);
-    if (prev != active && g_settings.doNotDisturbIndicator) {
+    if (prev != active && dndIndicator) {
         {
             std::lock_guard lock(g_stateMutex);
             g_state.doNotDisturb.active = true;
@@ -6602,7 +6627,12 @@ DWORD WINAPI NotificationThreadProc(void*) {
                             // Immediately mark as seen so we don't process it again
                             seenIds.insert(id);
 
-                            if (g_settings.notificationRespectDnD && g_isDnDActive.load()) {
+                            bool respectDnd;
+                            {
+                                std::lock_guard lock(g_settingsMutex);
+                                respectDnd = g_settings.notificationRespectDnD;
+                            }
+                            if (respectDnd && g_isDnDActive.load()) {
                                 continue;
                             }
 
@@ -7603,16 +7633,27 @@ std::wstring JsonStringUnescape(const std::string& raw) {
                 case '/': out.push_back('/'); ++i; break;
                 case 'u': {
                     if (i + 5 < raw.size()) {
-                        std::string hexNarrow = raw.substr(i + 2, 4);
-                        std::wstring hexWide = AsciiToWide(hexNarrow);
+                        std::wstring hexWide = AsciiToWide(raw.substr(i + 2, 4));
                         wchar_t code = static_cast<wchar_t>(wcstoul(hexWide.c_str(), nullptr, 16));
-                        char utf8buf[4] = {};
-                        int outLen = WideCharToMultiByte(CP_UTF8, 0, &code, 1, utf8buf,
+                        wchar_t units[2] = {code, 0};
+                        int unitCount = 1;
+                        // Combine a high+low surrogate pair into one code point.
+                        if (code >= 0xD800 && code <= 0xDBFF && i + 11 < raw.size() &&
+                            raw[i + 6] == '\\' && raw[i + 7] == 'u') {
+                            std::wstring lowWide = AsciiToWide(raw.substr(i + 8, 4));
+                            wchar_t low = static_cast<wchar_t>(wcstoul(lowWide.c_str(), nullptr, 16));
+                            if (low >= 0xDC00 && low <= 0xDFFF) {
+                                units[1] = low;
+                                unitCount = 2;
+                            }
+                        }
+                        char utf8buf[8] = {};
+                        int outLen = WideCharToMultiByte(CP_UTF8, 0, units, unitCount, utf8buf,
                                                          sizeof(utf8buf), nullptr, nullptr);
                         if (outLen > 0) {
                             out.append(utf8buf, outLen);
                         }
-                        i += 5;
+                        i += (unitCount == 2) ? 11 : 5;
                     }
                     break;
                 }
@@ -14074,6 +14115,11 @@ bool ChatStreamRequest(const ChatJob& job) {
                         if (!WinHttpReadData(hRequest, buffer.data(), avail, &read)) break;
                         if (read == 0) break;
                         pending.append(buffer.data(), read);
+                        // Normalise CRLF so both "\n\n" and "\r\n\r\n" frame events.
+                        for (size_t cr = pending.find("\r\n"); cr != std::string::npos;
+                             cr = pending.find("\r\n", cr)) {
+                            pending.erase(cr, 1);
+                        }
                         if (rawAll.size() < 512u * 1024u) rawAll.append(buffer.data(), read);
 
                         for (;;) {
@@ -15170,10 +15216,15 @@ const SetChoice kChoicesKeys[] = {
     {L"Z", L"Z"}, {L"0", L"0"}, {L"1", L"1"}, {L"2", L"2"}, {L"3", L"3"},
     {L"4", L"4"}, {L"5", L"5"}, {L"6", L"6"}, {L"7", L"7"}, {L"8", L"8"},
     {L"9", L"9"},
+    {L"Space", L"Space"},
 };
 
 constexpr int kChoicesLanguage_count = 13;
 std::vector<std::wstring> g_setMenuModelIds;   // model dd: label->id at draw time
+
+const SetChoice kChoicesLookupSource[] = {
+    {L"AI (OpenAI-compatible)", L"ai"}, {L"Dictionary", L"dictionary"},
+};
 
 struct SetDdSpec { const SetChoice* items; int count; };
 const SetDdSpec kSetDds[] = {
@@ -15182,14 +15233,11 @@ const SetDdSpec kSetDds[] = {
     {kChoicesClockFormat, 3}, {kChoicesFirstDay, 3},
     {nullptr, 0},              // SET_DD_THEME: built from kThemePalettes
     {kChoicesLanguage, 13},
-    {kChoicesHotkeyMods, 5}, {kChoicesKeys, 36},
-    {kChoicesHotkeyMods, 5}, {kChoicesKeys, 36},
-    {kChoicesClipMods, 5}, {kChoicesKeys, 36},
+    {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
+    {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
+    {kChoicesClipMods, 5}, {kChoicesKeys, 37},
     {nullptr, 0},              // SET_DD_MODEL: built from the live catalog
-    {kChoicesAccentMode, 0},   // SET_DD_LOOKUPSOURCE: fixed two options below
-};
-const SetChoice kChoicesLookupSource[] = {
-    {L"AI (OpenAI-compatible)", L"ai"}, {L"Dictionary", L"dictionary"},
+    {kChoicesLookupSource, 2}, // SET_DD_LOOKUPSOURCE
 };
 
 // The selected item of a dropdown, in kChoices index units.
@@ -15250,6 +15298,7 @@ int SetDdCurrent(int dd) {
             const UINT vk = st.hideShowVk;
             if (vk >= 'A' && vk <= 'Z') return vk - 'A';
             if (vk >= '0' && vk <= '9') return 26 + (vk - '0');
+            if (vk == VK_SPACE) return 36;
             return 3;   // 'D' default
         }
         case SET_DD_LOOKUPKEY:
@@ -15257,6 +15306,7 @@ int SetDdCurrent(int dd) {
             const UINT vk = dd == SET_DD_LOOKUPKEY ? st.lookupVk : st.clipboardVk;
             if (vk >= 'A' && vk <= 'Z') return vk - 'A';
             if (vk >= '0' && vk <= '9') return 26 + (vk - '0');
+            if (vk == VK_SPACE) return 36;
             return 21;   // V default
         }
         case SET_DD_LOOKUPSOURCE: return st.lookupUseAi ? 0 : 1;
@@ -24816,6 +24866,10 @@ class Renderer {
                 }
 
                 // macOS-style bar: thick dim track with a fully opaque fill on top, no thumb.
+                if (settings.progressStyle != ProgressStyle::Slim) {
+                    DrawStyledProgress(settings.progressStyle, barLeft, barRight, scrubberY,
+                                       progress, isDraggingThisBar, state.media.playing, now);
+                } else {
                 {
                 {
                     const float dtS = scrubAnimLast_ > 0.0 ? Clamp(static_cast<float>(now - scrubAnimLast_), 0.001f, 0.05f) : 0.016f;
@@ -24838,6 +24892,7 @@ class Renderer {
                                           barHalf, barHalf), fillB);
                 }
                 }  // end neutral seek bar
+                }  // end styled-vs-neutral progress if/else
 
                 EndSwapGroup(timelineGrouped);
 
@@ -32695,11 +32750,12 @@ void WhTool_ModSettingsChanged() {
 }
 
 void WhTool_ModUninit() {
-    g_settingsWindow.Shutdown();
+    g_settingsWindow.Hide();          // stop presenting first
     if (g_hwnd) {
         PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
     }
-    StopThreads();
+    StopThreads();                    // render thread joined; no more popup Render
+    g_settingsWindow.Shutdown();      // now safe to release resources
     Wh_Log(L"Dynamic Island for Windows unloaded.");
 }
 
