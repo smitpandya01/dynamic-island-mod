@@ -83,7 +83,7 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **32,747 lines, see git for bytes,
+Snapshot at the last update: `DynamicIsland.cpp` = **33,586 lines, see git for bytes,
 LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**
 (`python verify.py` runs the whole gate).
 
@@ -647,6 +647,222 @@ writers remain because the DIWLIVE 1 save format carries it.
 ---
 
 ## 14. Changelog (newest first)
+
+### Home chrome round 6: "Play from" dropdown, settings multi-field app list, DND discovery fix (compile 0/0, pending PASS)
+- **"Play from" dropdown widget** (empty player): the chip row is replaced by a
+  pill — "Play from:  <active app>" + chevron, white 10% bg, white 100% text —
+  below the play button. Click toggles a dropdown menu (opens UPWARD from the
+  pill so it stays inside the card; 22px items on `material_.raised` with a
+  hairline border); the active app is highlighted, others brighten on hover.
+  Selecting sets `g_homeSelectedApp` and closes; the play button launches the
+  active app and kicks playback. Geometry publishes via `g_homeAppPillW` +
+  `g_homeAppChipCount`; `EmptyPlayerHitTest` returns `{button, pill, chip}` and
+  the hit test derives the menu from the pill width (menu items are pill-wide,
+  no per-item widths needed — `g_homeAppChipW[]` removed). Play button moved up
+  (centre −36px) to make room.
+- **Settings multi-field app list**: new row kind `SET_APPLIST` — the popup
+  expands it into **one text field per stored app plus an "+ Add app" row**
+  (virtual rows: `g_setVRows`/`g_setVRowCount` rebuilt each frame from the
+  category + the split list; layout/scroll/click math consumes the virtual
+  count). Clicking a field edits that entry (`BeginAppListEdit`), Enter /
+  click-away commits the entry back into the ";"-joined list
+  (`CommitSettingsEdit` app-list branch — an entry cleared to empty removes
+  itself), and "+ Add app" appends an empty entry and opens its editor
+  (`AddLaunchAppEntry`, cap `kSetApplistMax` = 5). Pasting a semicolon list
+  into one field also splits into entries on commit. `g_setEdit.rowId` is now
+  always the virtual row index; BeginSettingsEdit takes the virtual index.
+- **DND fallback fixed** (log-confirmed bug): the Notification Center flyout
+  never takes foreground, so `GetForegroundWindow` read the wrong window and
+  the "Do not disturb" button was never found. Now the UIA walk finds the flyout
+  **by name under the desktop root** ("Notification Center", two attempts with
+  a 700 ms gap — the flyout may still be animating), then descends for the
+  button. In-flight guard (`g_dndToggling`) stops rapid clicks from stacking
+  Win+N + Esc attempts, and every discovery step is logged.
+- **Pill widths**: `kChipPadH` 8 → 10 (battery + BT pills a little wider).
+- **BUG FIX (user report: the settings page rendered empty)**: the virtual-row
+  expansion (`RebuildSetVirtualRows`) was only called on commit/add — never in
+  the draw path — so the popup saw `g_setVRowCount == 0` and drew no rows. The
+  dashboard now rebuilds the virtual rows every frame before laying them out
+  (cheap: a split of a tiny string). The wheel handler consumes the count built
+  by the last frame of the same category.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  parses (7 top-level categories).
+
+### Home chrome round 5: multi-app play, DND fallback fix, battery width fix, settings paste (compile 0/0, pending PASS)
+- **Multi-app play**: `Media.LaunchCommand` now accepts a list (";" or newline
+  separated). The empty player shows the big play button plus a centred row of
+  app chips (names derived from the commands — basename / URI scheme,
+  capitalised) when there are two or more; click a chip to select it
+  (`g_homeSelectedApp`, highlighted bg), hit play to launch it and kick
+  playback. Chip widths are measured by the painter and published via
+  `g_homeAppChipCount` + `g_homeAppChipW[8]` (milli-px) so `EmptyPlayerHitTest`
+  rebuilds the row in lockstep; per-chip hover via `g_hoveredAppChip`. The
+  play button moved up (centre −36px) to make room; helpers return an
+  `EmptyPlayerHit {button, chip}`.
+- **DND toggle fixed**: the shell on new builds rejects the user WNF write, so
+  the optimistic flip is GONE (the moon only moves on a real, confirmed state
+  change via the WNF callback) and a fallback was added — when the write fails,
+  Win+N opens the Notification Center and UI Automation invokes its
+  "Do not disturb" button (`ToggleDndViaNotificationCenter`, name-match
+  "do not disturb", Invoke → Toggle pattern), then Esc closes the panel.
+  `RunDetached` is forward-declared above the WNF block (it is defined later).
+- **Battery pill width fixed**: the published content width now INCLUDES the
+  charging bolt + gap (it previously published text only, so the charging
+  state overflowed the pill). Same sizing rules apply to the BT battery pill.
+- **Settings text fields are pastable**: Ctrl+V inserts the clipboard (control
+  chars folded to spaces, `ReadClipboardText`), Ctrl+C copies the value, and
+  Ctrl+A now draws a selection wash over the field (it previously had no
+  visual). `CopyTextToClipboard` forward-declared above the keydown handler.
+- **Self-review bug fixes (same round)**: (a) the empty-player hover ran even
+  while a real session was active, churning repaints against the full player —
+  gated on `!mediaActive`; (b) the DND toggle now VERIFIES the WNF write ~0.9 s
+  later against the callback's state and falls back to the Notification Center
+  when the shell accepted but ignored it (the original "does nothing" report);
+  (c) the UIA fallback logs when no "Do not disturb" button is found.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  parses (7 top-level categories).
+
+### Feature: hit play → the music app opens and starts playing (compile 0/0, pending PASS)
+- **New setting** `Modules.LaunchCommand` (string, default `spotify:`) with a
+  "Music app (play button)" text row in the Modules category — what opens when
+  the empty player's play button is hit: a URI (`spotify:`), an exe path or an
+  app execution alias. Empty hides the button. Pipeline mirrors LookupBaseUrl
+  (`SetEffectiveString` + trimCopy; the lambda lives mid-LoadSettings, so the
+  read sits after it).
+- **Empty player play button** (`DrawEmptyPlayer`): a 56px circle (white 10%
+  fill, hover 18%) with the play.fill glyph (level-icon 12), replacing the
+  music-note icon when a command is configured. Geometry via
+  `EmptyPlayerButtonRect` — painter and `EmptyPlayerHitTest` share it; the hit
+  test re-derives the idle tab's clamped design box
+  (`max(MediaLayout::kExpandedWidth/Height, contentRect)`, centred — same math
+  as the draw site) from `MediaContentFromClient`. Hover via
+  `g_hoveredEmptyPlay` (WM_MOUSEMOVE when `currentTabId == 1`, cleared on
+  WM_MOUSELEAVE). Static button — no pulse, per the paused-media repaint trap.
+- **`LaunchMusicApp()`** (next to `SendMediaTransportCommand`): ShellExecuteW
+  "open" on the command, then a `RunDetached` worker sleeps ~2.2 s and reads
+  `g_state.media`: no session → global `VK_MEDIA_PLAY_PAUSE` key; session
+  paused → `SendMediaTransportCommand(1)` (SMTC toggle, keeping the keys-only-
+  when-SMTC-can't-act invariant); already playing → nothing (app auto-resumed).
+- **Dispatch**: new `currentTabId == 1` case in OverlayWndProc's per-tab block,
+  gated on `!mediaActive && g_settings.media && !mediaLaunchCommand.empty()`.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  parses (7 top-level categories).
+
+### Home chrome round 4: DND moon is a real toggle button, BT device battery pill, volume/brightness pills removed (compile 0/0, pending PASS)
+- **DND moon is now a button**: clicking it flips Windows' Do Not Disturb by
+  writing the same quiet-hours WNF state the mod subscribes to
+  (`NtUpdateWnfStateData` via ntdll GetProcAddress — mirrors the existing
+  `NtQueryWnfStateData` read; new `ToggleDoNotDisturb()` next to
+  `WnfDndCallback`). The local flag flips optimistically so the button feels
+  instant; the WNF callback confirms the real shell state, and a failed write
+  is logged. Moon states: **off = 50% white, on = 100% white**, hover lifts an
+  off moon to 68% (`g_hoveredHomeDnd`, same exchange-then-repaint pattern as
+  the gear). Hit id `kHomeDndHit = -5`, routed in OverlayWndProc's
+  `currentTabId == 0` case. The moon is now always visible (it's a button).
+- **BT device battery pill** (top-left, after the system battery): bluetooth
+  glyph (level-icon 9) + the connected device's battery %, shown while
+  `bluetoothDevice.connected && batteryPercent >= 0`. Same pill design
+  (fit-width, white 10% bg, white 80% text). Width publishes via
+  `g_homeChipBtW`.
+- **Volume and brightness pills removed** from the home tab along with their
+  paint blocks, HomeChromeBuild params/rects, hit-test args and
+  `g_homeChipVolumeW/BrightW` (the underlying volume/brightness tracking for
+  the flyouts and Hardware tab is untouched).
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched.
+
+### Home chrome round 3: play glyph, bottom-row swap, equal-width status pills, SVG tick + bolt.fill (compile 0/0, pending PASS)
+- **Media pill icon = play triangle**: icons/play.fill.svg → level-icon 12
+  (replacing the pause entry — the user wanted the arrow-type play, not ‖).
+  Media pill moved to **bottom-left**; the to-dos chip moved to **bottom-right**
+  (both right/left edges mirrored in HomeChromeBuild; the to-dos hit rect moved
+  with it).
+- **Equal-width status pills**: battery / volume / brightness share one width —
+  the widest of the three contents wins (`HomeChromeBuild` equalizes) — and the
+  icon+text group is centred horizontally inside each pill. Text stepped up to
+  `textFormat_` (`statusFmt`), heights measured for vertical centring, padding
+  tightened (kChipPadH 11 → 8).
+- **SVG swaps**: to-dos tick is now icons/checkmark.square.svg (level-icon 13,
+  replacing the two-stroke tick); the battery bolt is icons/bolt.fill.svg
+  (level-icon 11, replacing the outlined bolt.svg). Colours stay white @ 80%.
+  Glyph table now `kSvg[14]` / `levelIconGeom_[14]` / loop 14 / clamp 13.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched.
+
+### Home chrome polish: pause glyph + soft-fade media pill, all-white icons, text centring, bigger gear (compile 0/0, pending PASS)
+- **Media pill**: pause glyph (icons/pause.fill.svg → level-icon 12,
+  `kSvg[13]`/`levelIconGeom_[13]`) before the track name; background fill
+  removed; marquee runs with `fade=true` so long titles dissolve at both edges
+  (hold → scroll → hold) instead of hard-clipping; pill content width now
+  includes the pause icon (`g_homeChipNowW` publishes pause + gap + text).
+- **All home icons white @ 80%** — the charging bolt lost its yellow; every
+  glyph on the tab (moon, bolt, gear, volume, brightness, tick, pause) is
+  white 80% (gear 72% → 95% on hover).
+- **Text centring**: volume / brightness labels centre on their measured line
+  heights (battery already did); the measure lambda takes the format per call
+  (to-dos measures with the bigger `textFormat_`).
+- **Gear size**: drawn at `glyphS × 1.3` so it reads the same optical size as
+  the moon (the gearshape glyph has more whitespace in its 960 box).
+- **To-dos chip**: background removed; text drawn with `textFormat_` (bigger)
+  and the tick at `glyphS × 0.9` with 1.8px strokes.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched.
+
+### Home chrome layout round: bolt fixed, marquee centred, to-dos → bottom-left with tick, volume/brightness pills (compile 0/0, pending PASS)
+- **Row swap (user pass 2)**: battery / volume / brightness pills moved to the
+  **top-left** (left→right, stopping short of the moon/gear cluster with a
+  fit-check so they never collide), and the now-playing media pill moved to the
+  **bottom-right** (right-aligned, shrink-to-fit against the to-dos chip, still
+  marquee-capped at kNowMaxW). Top-right stays gear + moon; bottom-left stays
+  the to-dos chip. Painter/hit test untouched — only HomeChromeBuild changed.
+- **Bolt was never built** (the "missing icon"): `BuildLevelIconGeometries`'s
+  loop still stopped at 11 after the array went to 12 entries, so level-icon 11
+  (bolt) had no geometry and DrawLevelIcon silently drew nothing. Loop → 12.
+  (The parser handles commas fine — `skip()` eats them — so the comma-separated
+  path data was never the problem.)
+- **Now-playing pill text centred**: DrawMarqueeText draws from the rect's top,
+  so the line box rode high in the pill. The painter now insets the marquee rect
+  by the measured line height ((pillH − textH) / 2), same math as the privacy
+  pill.
+- **To-dos chip → bottom-left** with the calendar's two-stroke tick before the
+  text (same 0.27/0.52 → 0.43/0.68 → 0.74/0.31 fractions, white 80%). Click →
+  Calendar tab unchanged (kHomeTodosHit); the rect moved with the chip.
+- **Bottom-right: volume + brightness pills** (fit-width, white 10% bg / 80%
+  text, level-icon before the % — volume_up/volume_off by mute state, sun for
+  brightness). Gated on `settings.volume` / `settings.brightness`; values come
+  from `state.system.volumePercent`/`volumeMuted` and `state.brightness.percent`
+  (both already in the needsRender chain, so changes repaint).
+- Widths for the new pills publish through `g_homeChipVolumeW/BrightW` (same
+  milli-px pattern); `HomeChromeBuild` grew volume/brightness params and now
+  lays out two rows (top: now + gear/moon/battery; bottom: to-dos + volume +
+  brightness).
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched.
+
+### Home chrome restyle: fit-width pills, white-on-10% styling, gear hover, uniform row (compile 0/0, pending PASS)
+- **Uniform row height**: gear cell, moon cell and every pill are the same
+  `kRowH` (24) — the gear and moon glyphs both draw in an 18px box
+  (`kGlyphInset`), so they read optically identical.
+- **Fit-width pills**: battery / to-dos / now-playing pills size to their text
+  (`kChipPadH` padding a side, now-playing capped at `kNowMaxW`). The painter
+  measures the labels once per frame and publishes the widths via
+  `g_homeChipBatteryW/TodosW/NowW` (milli-px atomics); HomeTabHitTest lays the
+  row out from the same numbers, so paint and hit stay in lockstep without a
+  second text system.
+- **Styling**: all pill backgrounds are white @ 10%, all chrome text white @
+  80% (previously fixed-width pills with `material_.raised` bg and theme-muted
+  text).
+- **Order**: right→left is now gear, moon, battery, to-dos — the gear stays the
+  top-right-most thing, the moon sits right beside it.
+- **Gear hover**: `g_hoveredHomeGear` (published from WM_MOUSEMOVE when the home
+  tab is active, cleared on WM_MOUSELEAVE) brightens the gear 0.72 → 0.95 with
+  the exchange-then-repaint pattern.
+- **Bolt glyph**: the hand-rolled `DrawHomeBolt` path is gone; the charging
+  bolt is `bolt.svg` from the staged icons/ set, normalized with the
+  mkicons_ui.py transform and added as level-icon 11 (`kSvg[12]`,
+  `levelIconGeom_[12]`).
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  byte-untouched.
 
 ### Chat bubble padding tightened (compile 0/0, pending PASS)
 - `ChatBubble::kPadX`/`kPadY` 16/11 → **12/8** — bubble width, height and the
