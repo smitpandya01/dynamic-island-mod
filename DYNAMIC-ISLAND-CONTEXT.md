@@ -83,8 +83,9 @@ SCREENSHOT: <filename.png in this folder, if visual>
 | Record *why*, not just *what*. Every bug table row answers "symptom → root cause → fix". | Prevents the same bug being reintroduced from a different direction. |
 | §12 (feature status) must reflect reality: `done` only when the user has confirmed it in a Windhawk build, otherwise `unverified`. | There is no display/screenshot access here; compile-clean is not "works". |
 
-Snapshot at the last update: `DynamicIsland.cpp` = **32,872 lines, see git for bytes,
-LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**.
+Snapshot at the last update: `DynamicIsland.cpp` = **32,883 lines, see git for bytes,
+LF only (0 CRLF)**, Windhawk clang `-fsyntax-only` = **0 errors / 0 warnings**
+(`python verify.py` runs the whole gate).
 
 **REGRESSION NOTE (2026-11-27):** the two commits after `2c0a580` ("ai tab…", "motion
 pass…") were made from a stale pre-timer base, which silently dropped the typeable
@@ -679,6 +680,23 @@ through `Wh_SetIntValue` + `LoadSettings()`.
 ---
 
 ## 14. Changelog (newest first)
+
+### Polish round: layout constants shared by painter + hit test, silent catches logged, verify.py gate (compile 0/0, pending PASS)
+- **Contract-drift constants named**: `CalendarLayout::kBtnSize/kBtnGap` (the
+  + ‹ › header cluster was 22.0f/4.0f hardcoded once in the hit test and again
+  in the painter) and `kDatesTopExtra` (the +20.0f below the header, same
+  duplication); `ClipboardLayout::kBtnInset` (the 8.0f top-right button inset,
+  duplicated in hit test + painter). Both sides now derive from one constant —
+  the painter/hit-test contract in §7 can't drift again.
+- **Silent catches logged**: the UIA toast walk's `catch (...) {}` and
+  `SeekMediaToTicks`'s `catch (...) {}` now `Wh_Log` — the only two empty
+  catches in the file (the rest already comment or fall through on purpose).
+- **verify.py** (new): one command runs the §2 gate — CRLF scan, UTF-8 check,
+  settings-YAML parse (7 top-level categories), Windhawk clang `-fsyntax-only`
+  with the exact §2 flags, FAIL on any error/warning. Replaces the copy-paste
+  shell block for every round.
+- clang `-fsyntax-only` **0 errors / 0 warnings**; CRLF = 0; YAML block
+  byte-untouched.
 
 ### Dedupe round: shared JSON scanner core, shared line-edit primitives, thumb-cache eviction (compile 0/0, pending PASS)
 - **JSON scanners unified** (~7766): new `ScanJsonRawString` (raw quoted-string

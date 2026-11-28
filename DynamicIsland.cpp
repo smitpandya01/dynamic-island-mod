@@ -719,6 +719,12 @@ namespace CalendarLayout {
     constexpr float kHeaderH = 26.0f;
     constexpr float kTodoRowH = 38.0f;   // two wrapped lines of to-do text
     constexpr float kCheckboxSize = 15.0f;
+    // Header chevron / add buttons (the + ‹ › cluster, right-aligned in the left
+    // column). Shared by the painter and the hit test so they can never drift.
+    constexpr float kBtnSize = 22.0f;
+    constexpr float kBtnGap = 4.0f;
+    // Gap between the header row and the day/date rows below it.
+    constexpr float kDatesTopExtra = 20.0f;
     // "Today" pill in the month-grid header. Snapping back to the real date used
     // to require clicking the chevrons until you happened to land on it.
     constexpr float kTodayBtnW = 54.0f;
@@ -745,6 +751,8 @@ namespace ClipboardLayout {
     // themselves until the card is hovered (see DrawClipboardDashboard).
     constexpr float kBtnSize = 26.0f;
     constexpr float kBtnGap = 7.0f;
+    // Buttons sit inset from the card's top-right corner (painter + hit test).
+    constexpr float kBtnInset = 8.0f;
     // "Clear" pill in the header: drops every unpinned, unfavourited entry.
     constexpr float kClearBtnW = 58.0f;
     constexpr float kClearBtnH = 20.0f;
@@ -2988,7 +2996,7 @@ CalHit CalendarHitTest(int clientX, int clientY) {
     const float leftRight = CalendarLayout::kPadX + CalendarLayout::kLeftWidth;
     const float headerY = CalendarLayout::kPadY;
     const float headerH = CalendarLayout::kHeaderH;
-    const float btn = 22.0f, btnGap = 4.0f;
+    const float btn = CalendarLayout::kBtnSize, btnGap = CalendarLayout::kBtnGap;
     const float btnY = headerY + (headerH - btn) * 0.5f;
     const float addX = leftRight - btn;
     const float nextX = addX - btn - btnGap;
@@ -3035,7 +3043,7 @@ CalHit CalendarHitTest(int clientX, int clientY) {
     const float gridW = CalendarLayout::kWidth - CalendarLayout::kPadX * 2 -
                         CalendarLayout::kLeftWidth - CalendarLayout::kColGap;
     const float colW = gridW / 7.0f;
-    const float datesTop = CalendarLayout::kPadY + CalendarLayout::kHeaderH + 20.0f;
+    const float datesTop = CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra;
     const float gridBottom = CalendarLayout::kHeight - CalendarLayout::kPadY;
     SYSTEMTIME sel = g_calSel;
     const int firstDay = CalendarFirstDayOfWeek();
@@ -3283,8 +3291,8 @@ ClipHit ClipboardHitTest(int clientX, int clientY) {
     hit.id = g_clipHistory[index].id;
     const float btn = ClipboardLayout::kBtnSize;
     const float btnGap = ClipboardLayout::kBtnGap;
-    const float btnY = cardsTop + 8.0f;   // buttons sit at the card's top-right
-    const float menuX = cardLeft + cardW - btn - 8.0f;
+    const float btnY = cardsTop + ClipboardLayout::kBtnInset;
+    const float menuX = cardLeft + cardW - btn - ClipboardLayout::kBtnInset;
     const float favX = menuX - btn - btnGap;
     const float pinX = favX - btn - btnGap;
     auto inBox = [&](float x, float y, float w, float h) {
@@ -10708,6 +10716,7 @@ void CaptureShellNotification(HWND hwnd) {
                 CoUninitialize();
             }
         } catch (...) {
+            Wh_Log(L"UIA toast body walk threw.");
         }
     });
 }
@@ -17006,7 +17015,9 @@ void SeekMediaToTicks(int64_t targetTicks) {
                     session.TryChangePlaybackPositionAsync(targetTicks).get();
                 }
             }
-        } catch (...) {}
+        } catch (...) {
+            Wh_Log(L"SeekMediaToTicks: SMTC threw.");
+        }
     });
 }
 
@@ -19991,7 +20002,7 @@ class Renderer {
         GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &sel, L"ddd", dowBuf, ARRAYSIZE(dowBuf), nullptr);
         std::wstring dowUpper = dowBuf;
         for (auto& ch : dowUpper) ch = towupper(ch);
-        const float btn = 22.0f * scale, btnGap = 4.0f * scale;
+        const float btn = CalendarLayout::kBtnSize * scale, btnGap = CalendarLayout::kBtnGap * scale;
         const float btnY = headerY + (headerH - btn) * 0.5f;
         const float addX = leftRight - btn;
         const float nextX = addX - btn - btnGap;
@@ -20274,7 +20285,7 @@ class Renderer {
             smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
-        const float datesTop = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + 20.0f) * scale;
+        const float datesTop = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra) * scale;
         const float gridBottom = T + (CalendarLayout::kHeight - CalendarLayout::kPadY) * scale;
         const int startIdx = (CalDayOfWeek(sel.wYear, sel.wMonth, 1) - firstDay + 7) % 7;
         const int monthDays = CalDaysInMonth(sel.wYear, sel.wMonth);
@@ -24379,7 +24390,7 @@ class Renderer {
 
         const float btn = ClipboardLayout::kBtnSize;
         const float btnGap = ClipboardLayout::kBtnGap;
-        const float btnY = cardsTop + 8.0f;   // buttons at the card's top-right
+        const float btnY = cardsTop + ClipboardLayout::kBtnInset;   // buttons at the card's top-right
         const D2D1_COLOR_F pinColor = WithAlpha(Ios::Color(Ios::kRed), 0.95f * settingsOpacity_);
         const D2D1_COLOR_F favColor = WithAlpha(D2D1::ColorF(1.0f, 0.78f, 0.2f), 0.95f * settingsOpacity_);
 
@@ -24617,7 +24628,7 @@ class Renderer {
                 }
             }
 
-            const float menuX = cardLeft + cardW - btn - 8.0f;
+            const float menuX = cardLeft + cardW - btn - ClipboardLayout::kBtnInset;
             const float favX = menuX - btn - btnGap;
             const float pinX = favX - btn - btnGap;
             // Quiet until hovered: the buttons stay hittable, they just stop
