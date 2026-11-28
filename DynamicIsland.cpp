@@ -15944,48 +15944,60 @@ void EndSettingsEdit(HWND hwnd, bool restoreFocus) {
     g_layoutDirty = true;
 }
 
+// Writes one edited app-list entry back into the ";"-joined list (an entry
+// cleared to empty removes itself). Persisted under the OVERRIDE key: the
+// loader reads this setting through SetEffectiveString(L"Set.Modules.LaunchCommand"),
+// which prefers the override, so a write to the YAML key alone was shadowed by
+// a stale override and every edit reverted on reload.
+void CommitAppListEntry(HWND hwnd, bool restoreFocus) {
+    std::wstring entry = g_setEdit.text;
+    const size_t first = entry.find_first_not_of(L" \t\r\n");
+    if (first == std::wstring::npos) {
+        entry.clear();
+    } else {
+        entry = entry.substr(first, entry.find_last_not_of(L" \t\r\n") - first + 1);
+    }
+    std::vector<std::wstring> apps = SplitAppList(GetSettingsCopy().mediaLaunchCommand);
+    const int idx = g_setEdit.appIndex;
+    if (idx >= 0 && idx < static_cast<int>(apps.size())) {
+        if (entry.empty()) {
+            apps.erase(apps.begin() + idx);
+        } else {
+            apps[idx] = entry;
+        }
+    } else if (!entry.empty()) {
+        apps.push_back(entry);
+    }
+    std::wstring joined;
+    for (size_t i = 0; i < apps.size(); ++i) {
+        if (i) joined += L"; ";
+        joined += apps[i];
+    }
+    EndSettingsEdit(hwnd, restoreFocus);
+    Wh_SetStringValue(L"Set.Modules.LaunchCommand", joined.c_str());
+    LoadSettings();
+    g_layoutDirty = true;
+}
+
 void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
     if (!g_setEdit.active) return;
+    if (g_setEdit.appList) {
+        // App-list entries are identified by their ENTRY index, never the
+        // virtual row: the virtual rows are rebuilt every frame and shift when
+        // the list changes, which detached the editor from its own row.
+        if (g_setEdit.appIndex >= 0) {
+            CommitAppListEntry(hwnd, restoreFocus);
+        } else {
+            EndSettingsEdit(hwnd, restoreFocus);
+        }
+        return;
+    }
     if (g_setEdit.rowId < 0 || g_setEdit.rowId >= g_setVRowCount) {
         EndSettingsEdit(hwnd, restoreFocus);
         return;
     }
     const SetVRow& vrow = g_setVRows[g_setEdit.rowId];
     const SetRowDef& def = kSetRows[vrow.def];
-    if (g_setEdit.appList) {
-        // Write the edited entry back into the ";"-joined list. An entry
-        // cleared to empty removes itself from the list.
-        std::wstring entry = g_setEdit.text;
-        const size_t first = entry.find_first_not_of(L" \t\r\n");
-        if (first == std::wstring::npos) {
-            entry.clear();
-        } else {
-            entry = entry.substr(first, entry.find_last_not_of(L" \t\r\n") - first + 1);
-        }
-        std::vector<std::wstring> apps =
-            SplitAppList(GetSettingsCopy().mediaLaunchCommand);
-        const int idx = ClampInt(g_setEdit.appIndex, 0, static_cast<int>(apps.size()));
-        if (idx < static_cast<int>(apps.size())) {
-            if (entry.empty()) {
-                apps.erase(apps.begin() + idx);
-            } else {
-                apps[idx] = entry;
-            }
-        } else if (!entry.empty()) {
-            apps.push_back(entry);
-        }
-        std::wstring joined;
-        for (size_t i = 0; i < apps.size(); ++i) {
-            if (i) joined += L"; ";
-            joined += apps[i];
-        }
-        EndSettingsEdit(hwnd, restoreFocus);
-        Wh_SetStringValue(L"Modules.LaunchCommand", joined.c_str());
-        LoadSettings();
-        RebuildSetVirtualRows(g_setCategory);
-        g_layoutDirty = true;
-        return;
-    }
     std::wstring text = g_setEdit.text;
     // Trim like the loader does: a stray newline pasted into a field must not
     // reach an HTTP header.
@@ -16021,18 +16033,20 @@ void BeginSettingsEdit(HWND hwnd, int vRow) {
     g_layoutDirty = true;
 }
 
-// Opens the editor for one entry of the SET_APPLIST row.
+// Opens the editor for one entry of the SET_APPLIST row. The editor is keyed by
+// the ENTRY index (appIndex); rowId is only a hint for drawing and is refreshed
+// every frame, because the virtual rows shift when the list changes.
 void BeginAppListEdit(HWND hwnd, int vRow, int sub) {
-    if (g_setEdit.active && g_setEdit.rowId == vRow && g_setEdit.appIndex == sub) return;
+    if (g_setEdit.active && g_setEdit.appList && g_setEdit.appIndex == sub) return;
     CommitSettingsEdit(hwnd, true);
     const std::vector<std::wstring> apps =
         SplitAppList(GetSettingsCopy().mediaLaunchCommand);
     g_setEdit.active = true;
     g_setEdit.rowId = vRow;
     g_setEdit.appList = true;
-    g_setEdit.appIndex = ClampInt(sub, 0, static_cast<int>(apps.size()) - 1);
-    g_setEdit.text = apps.empty() ? std::wstring()
-                                  : apps[ClampInt(sub, 0, static_cast<int>(apps.size()) - 1)];
+    g_setEdit.appIndex = sub;
+    g_setEdit.text = (sub >= 0 && sub < static_cast<int>(apps.size()))
+                         ? apps[sub] : std::wstring();
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
@@ -16055,7 +16069,8 @@ void AddLaunchAppEntry(HWND hwnd) {
         if (i) joined += L"; ";
         joined += apps[i];
     }
-    Wh_SetStringValue(L"Modules.LaunchCommand", joined.c_str());
+    // Override key — see the note in CommitSettingsEdit's app-list branch.
+    Wh_SetStringValue(L"Set.Modules.LaunchCommand", joined.c_str());
     LoadSettings();
     RebuildSetVirtualRows(g_setCategory);
     const int last = static_cast<int>(apps.size()) - 1;
@@ -16174,9 +16189,17 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
     // An open text editor commits when the click lands anywhere else (the
     // to-do inline-edit rule), including on another field row.
     if (g_setEdit.active) {
-        const bool onEditingRow = hit.action == 2 && hit.row >= 0 &&
-                                  hit.row < g_setRowCount &&
-                                  g_setRowIds[hit.row] == g_setEdit.rowId;
+        // An open text editor commits when the click lands anywhere else (the
+        // to-do inline-edit rule), including on another field row. App-list
+        // editors are keyed by entry index; the row id is not stable.
+        const bool onEditingRow =
+            g_setEdit.appList
+                ? (hit.action == 2 && hit.row >= 0 && hit.row < g_setVRowCount &&
+                   g_setVRows[hit.row].sub == g_setEdit.appIndex &&
+                   kSetRows[g_setVRows[hit.row].def].kind == SET_APPLIST)
+                : (hit.action == 2 && hit.row >= 0 && hit.row < g_setRowCount &&
+                   g_setVRows[hit.row].sub == -1 &&
+                   static_cast<int>(hit.row) == g_setEdit.rowId);
         if (!onEditingRow) {
             CommitSettingsEdit(hwnd, true);
         }
@@ -17143,8 +17166,12 @@ class SettingsWindow {
                 // Single-line text box: card fill, caret while editing, dots
                 // for a masked value at rest, placeholder when empty. App-list
                 // rows share the same box; their value comes from the split
-                // list.
-                const bool editing = g_setEdit.active && g_setEdit.rowId == i;
+                // list and their editor is matched by ENTRY index.
+                const bool editing = applistRow
+                                         ? (g_setEdit.active && g_setEdit.appList &&
+                                            g_setEdit.appIndex == sub)
+                                         : (g_setEdit.active && !g_setEdit.appList &&
+                                            g_setEdit.rowId == i);
                 const D2D1_RECT_F box = D2D1::RectF(row.right - 310.0f, midY - 13.0f,
                                                     row.right - 4.0f, midY + 13.0f);
                 DrawCard(box, 8.0f, editing);
@@ -17418,8 +17445,8 @@ class SettingsWindow {
             }
             case WM_LBUTTONUP: {
                 if (g_setDragging) {
-                    if (g_setDragRow >= 0 && g_setDragRow < g_setRowCount) {
-                        const SetRowDef& def = kSetRows[g_setRowIds[g_setDragRow]];
+                    if (g_setDragRow >= 0 && g_setDragRow < g_setVRowCount) {
+                        const SetRowDef& def = kSetRows[g_setVRows[g_setDragRow].def];
                         const float v = def.lo + g_setDragFrac * (def.hi - def.lo);
                         if (def.scale == 0.0f) {
                             wchar_t buf[32] = {};
@@ -31345,8 +31372,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_LBUTTONUP:
             {
                 if (g_setDragging) {
-                    if (g_setDragRow >= 0 && g_setDragRow < g_setRowCount) {
-                        const SetRowDef& def = kSetRows[g_setRowIds[g_setDragRow]];
+                    if (g_setDragRow >= 0 && g_setDragRow < g_setVRowCount) {
+                        const SetRowDef& def = kSetRows[g_setVRows[g_setDragRow].def];
                         const float v = def.lo + g_setDragFrac * (def.hi - def.lo);
                         if (def.scale == 0.0f) {
                             wchar_t buf[32] = {};

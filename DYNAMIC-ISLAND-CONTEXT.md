@@ -648,6 +648,24 @@ writers remain because the DIWLIVE 1 save format carries it.
 
 ## 14. Changelog (newest first)
 
+### Bug-fix round (user report: "editing an app path just reverts"): three stacked causes, all fixed (compile 0/0, pending PASS)
+- **(1) Commit wrote the wrong key**: app-list commits wrote the YAML key
+  (`Modules.LaunchCommand`) while the loader reads through
+  `SetEffectiveString(L"Set.Modules.LaunchCommand", …)` — the stale `Set.*`
+  override (the BitChord path typed into the old single-field row) shadowed
+  every write and the edit reverted on reload. Commits and `AddLaunchAppEntry`
+  now write the OVERRIDE key (`Set.Modules.LaunchCommand`).
+- **(2) Editor keyed by a shifting index**: app-list editors were identified by
+  virtual row index, which shifts on every rebuild — the edit detached from its
+  own row mid-typing. Editors are now keyed by ENTRY index
+  (`g_setEdit.appIndex`); the draw and click-outside checks match by entry, not
+  row.
+- **(3) Pre-virtual row resolution**: both slider-drag sites and the IBEAM
+  cursor check still resolved rows via `g_setRowIds` (now the virtual index) —
+  all resolve through `g_setVRows[…].def` now.
+- clang `-fsyntax-only` **0 errors / 0 warnings** (verify.py); CRLF = 0; YAML
+  parses (7 top-level categories).
+
 ### Home chrome round 6: "Play from" dropdown, settings multi-field app list, DND discovery fix (compile 0/0, pending PASS)
 - **"Play from" dropdown widget** (empty player): the chip row is replaced by a
   pill — "Play from:  <active app>" + chevron, white 10% bg, white 100% text —
