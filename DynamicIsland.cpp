@@ -270,9 +270,9 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
     $description: Gently fades the dots in and out while a device is in use. Off by default; iOS shows a steady dot.
   $name: Privacy Indicators
 - Modules:
-  - Media: true
-    $name: Media module
-    $description: Shows album art, song info, and playback controls when music is playing.
+  - TabLayout: "home;music;calendar;clipboard;stats;timer;ask"
+    $name: Tabs (add, remove, reorder)
+    $description: 'Semicolon-separated tab list: home, music, calendar, clipboard, stats, lyrics, ask, timer. Home is always first and cannot be removed. Removing a tab also turns off that feature, including its hotkey. Editable here or in the island Settings page under Modules.'
   - MediaAutoExpand: false
     $name: Auto-expand on track change
     $description: Automatically expand the island when a new song or video starts playing. If disabled, album art updates smoothly in the collapsed pill without unprompted expansion.
@@ -303,9 +303,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - TimerModule: true
     $name: Focus Timer module
     $description: Enables a Pomodoro-style focus/break timer, startable from the right-click menu or the Timer tab, with a live chip in the dock pill while a session runs.
-  - Clipboard: true
-    $name: Clipboard module
-    $description: Shows a quick preview of the text or images you just copied.
   - StatusCountdownProgress: false
     $name: Status countdown progress bar
     $description: Shows a subtle countdown progress bar at the bottom of temporary status alert cards (such as Clipboard, Notifications, and Device alerts). Disabled by default.
@@ -315,15 +312,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - NotificationRespectDnD: true
     $name: Notifications respect Do Not Disturb
     $description: Suppresses Dynamic Island notification alerts when Windows Do Not Disturb is active.
-  - HardwareMonitorModule: true
-    $name: Include Hardware Monitor in scroll loop
-    $description: Add CPU, GPU, RAM, FPS and Network stats card to mouse-wheel scroll loop.
-  - AiTab: true
-    $name: AI chat tab
-    $description: Adds an Ask tab (sparkle button in the tab pill) for a full chat with history, model switching and thinking levels. The Ctrl+Alt+Space quick panel keeps working whether this tab is on or off, and shares the same conversation.
-  - TimerTab: true
-    $name: Timer tab
-    $description: Adds a Timer tab to the island's dock with presets, custom minutes, focus/break mode and start/pause/reset controls.
   - ChatThinking: fast
     $name: AI thinking level
     $description: How much work the model is allowed to do before answering. Off and Fast answer immediately, Think and Deep give the model more room before it replies.
@@ -335,9 +323,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - MediaTabLyrics: false
     $name: Lyrics in the media tab
     $description: Adds a lyrics button to the media player controls to toggle an immersive lyrics view over the media tab. Can also be toggled from the right-click menu.
-  - Lyrics: false
-    $name: Lyrics module
-    $description: Shows synced lyrics for the current track (fetched from LRCLIB, a free open-source lyrics database) while the island is expanded. Scroll to the Lyrics tab to view them.
   - LyricsVisualizer: true
     $name: Show visualizer in Lyrics tab
     $description: Shows a small live audio waveform next to the Lyrics title while a track is playing.
@@ -691,7 +676,7 @@ namespace DockLayout {
     // Tab IDs shown in the dock, in order. Lyrics (5) is reached by wheel/pin only.
     // The gear (pseudo-slot -3, kDockSettingsHit) rides after the tabs and opens
     // the settings POPUP window; DrawDock and DockHitTest append it.
-    constexpr int kDockTabs[] = {0, 1, 2, 3, 4, 7, 6};
+    [[maybe_unused]] constexpr int kDockTabs[] = {0, 1, 2, 3, 4, 7, 6};
     constexpr float RowWidth(int count) {
         return count <= 0 ? 0.0f : count * kBtnSize + (count - 1) * kBtnGap;
     }
@@ -1312,6 +1297,8 @@ struct Settings {
     bool pillCoverAnim = false;      // collapsed pill: cover spin/drop
     float animationSpeed = 1.0f;
     bool media = true;
+    std::wstring tabLayout = L"home;music;calendar;clipboard;stats;timer;ask";
+    std::vector<int> tabIds = {0, 1, 2, 3, 4, 7, 6};
     bool mediaAutoExpand = false;
     std::wstring mediaLaunchCommand = L"spotify:";
     bool clipboard = true;
@@ -2040,6 +2027,8 @@ std::atomic<int> g_idleTab = 0;
 // True while a media pill exists, i.e. while the Lyrics tab can be shown.
 // Set by the render loop; read by ActiveTabCount().
 std::atomic<bool> g_lyricsTabAvailable{false};
+int g_plainLyricsScroll = 0;
+int g_plainLyricsVisible = 6;
 
 // Lyrics sync offset. Written rarely (settings load, right-click nudge, default-output
 // change) and only read by draw code, so no locks are needed.
@@ -2109,6 +2098,7 @@ std::atomic<double> g_tabLastPaintAt{0.0};    // last time the tab view painted 
 std::atomic<bool> g_tabAnimating{false};      // a tab transition is in motion (render loop paces frames for it)
 std::atomic<bool> g_scrubbing = false;           // true while press-dragging the media timeline scrubber
 std::atomic<float> g_scrubDragFraction = 0.0f;   // live 0..1 drag position while g_scrubbing is true
+std::atomic<int64_t> g_seekGeneration{0};         // newest seek wins; stale async seeks are dropped
 std::atomic<double> g_lastLiveSeekTime = 0.0;    // throttle gate for live seeks while dragging
 std::atomic<bool> g_audioCaptureNeeded = false;  // gates the WASAPI loopback thread
 std::atomic<bool> g_spectrumBandsNeeded = false; // only Pulse Orb / Plasma Thread read the frequency bands
@@ -2357,24 +2347,104 @@ void RequestMediaSourceSwitch(const std::wstring& aumid) {
 }
 
 // ── Dashboard tab loop ───────────────────────────────────────────────────────
-// Single source of truth for how many tabs are in the mouse-wheel scroll loop.
-// The first tab's meaning depends on context -- the media view when something is
-// playing, the clock when idle -- but the *count* is identical, which is why the
-// renderer, the scroll handler and the hit tests can all share this. That
-// arithmetic used to be copy-pasted in seven places, which is exactly how they
-// drifted out of sync.
-// Unified expanded tab order, shared by both dashboards, the dock, the render-loop
-// sizing and every hit test so they can never drift apart. Tab IDs:
-//   0 Home (clock)  1 Music (player)  2 Calendar  3 Clipboard  4 Stats  5 Lyrics
-// Order: [Lyrics if pinned first] Home, Music, Calendar, [Clipboard], [Stats], [Lyrics].
+// Tab layout: one canonical list drives the wheel loop, the dock and the
+// feature toggles. Home is permanent and always first; every other tab is
+// user-addable, removable and reorderable.
+struct TabSpec {
+    const wchar_t* token;
+    int id;
+    const wchar_t* label;
+};
+constexpr TabSpec kTabSpecs[] = {
+    {L"home", 0, L"Home"},
+    {L"music", 1, L"Music"},
+    {L"calendar", 2, L"Calendar"},
+    {L"clipboard", 3, L"Clipboard"},
+    {L"stats", 4, L"Stats"},
+    {L"lyrics", 5, L"Lyrics"},
+    {L"ask", 6, L"Ask"},
+    {L"timer", 7, L"Timer"},
+};
+constexpr int kTabSpecCount = 8;
+
+int TabIdFromToken(const std::wstring& token) {
+    for (const TabSpec& t : kTabSpecs) {
+        if (_wcsicmp(token.c_str(), t.token) == 0) return t.id;
+    }
+    return -1;
+}
+
+const wchar_t* TabTokenForId(int id) {
+    for (const TabSpec& t : kTabSpecs) {
+        if (t.id == id) return t.token;
+    }
+    return L"";
+}
+
+[[maybe_unused]] const wchar_t* TabLabelForId(int id) {
+    for (const TabSpec& t : kTabSpecs) {
+        if (t.id == id) return t.label;
+    }
+    return L"";
+}
+
+bool TabInLayout(const std::vector<int>& ids, int id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+// Parse ";", "," or newline separated tokens. Unknown tokens and duplicates are
+// dropped; home is forced first and the dock caps the list at eight tabs.
+std::vector<int> ParseTabLayout(const std::wstring& raw) {
+    std::vector<int> out;
+    out.push_back(0);
+    size_t start = 0;
+    while (start < raw.size()) {
+        const size_t end = raw.find_first_of(L";,\n", start);
+        const size_t stop = end == std::wstring::npos ? raw.size() : end;
+        std::wstring token = raw.substr(start, stop - start);
+        start = stop + 1;
+        const size_t first = token.find_first_not_of(L" \t\r");
+        if (first == std::wstring::npos) continue;
+        token = token.substr(first, token.find_last_not_of(L" \t\r") - first + 1);
+        const int id = TabIdFromToken(token);
+        if (id > 0 && !TabInLayout(out, id)) out.push_back(id);
+        if (out.size() >= kTabSpecCount) break;
+    }
+    return out;
+}
+
+std::wstring JoinTabLayout(const std::vector<int>& ids) {
+    std::wstring out;
+    for (int id : ids) {
+        if (!out.empty()) out += L"; ";
+        out += TabTokenForId(id);
+    }
+    return out;
+}
+
+[[maybe_unused]] void TabLayoutAdd(std::vector<int>& ids, int id) {
+    if (id <= 0 || ids.size() >= kTabSpecCount || TabInLayout(ids, id)) return;
+    ids.push_back(id);
+}
+
+[[maybe_unused]] void TabLayoutRemove(std::vector<int>& ids, int id) {
+    if (id <= 0) return;
+    ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+}
+
+// Move one slot up/down. Home never leaves index 0.
+[[maybe_unused]] void TabLayoutMove(std::vector<int>& ids, int id, bool up) {
+    const auto it = std::find(ids.begin(), ids.end(), id);
+    if (it == ids.end() || id <= 0) return;
+    const size_t at = static_cast<size_t>(it - ids.begin());
+    const size_t dest = up ? at - 1 : at + 1;
+    if (up && at <= 1) return;
+    if (!up && dest >= ids.size()) return;
+    std::swap(ids[at], ids[dest]);
+}
+
 int ActiveTabCount(const Settings& settings) {
-    int count = 3;  // Home + Music + Calendar are always present
-    if (settings.clipboard) ++count;
-    if (settings.hardwareMonitorModule) ++count;
-    if (settings.timerTab) ++count;
-    if (settings.aiTab) ++count;
-    if (settings.lyrics && g_lyricsTabAvailable.load(std::memory_order_relaxed)) ++count;
-    return count;
+    return std::max(1, static_cast<int>(settings.tabIds.size()));
 }
 
 int NormalizedTabIndex(const Settings& settings) {
@@ -2383,92 +2453,33 @@ int NormalizedTabIndex(const Settings& settings) {
     return ((raw % total) + total) % total;
 }
 
-// "Pin lyrics as first tab" shifts every other tab one position later.
-static int ExpandedBaseOffset(const Settings& settings) {
-    return (settings.lyricsPinnedFirst && settings.lyrics &&
-            g_lyricsTabAvailable.load(std::memory_order_relaxed)) ? 1 : 0;
+int TabIndexOfId(const Settings& settings, int tabId) {
+    for (size_t i = 0; i < settings.tabIds.size(); ++i) {
+        if (settings.tabIds[i] == tabId) return static_cast<int>(i);
+    }
+    return -1;
 }
 
-int HomeTabIndex(const Settings& settings) { return ExpandedBaseOffset(settings); }
-int MediaTabIndex(const Settings& settings) { return 1 + ExpandedBaseOffset(settings); }
-int CalendarTabIndex(const Settings& settings) { return 2 + ExpandedBaseOffset(settings); }
-int ClipboardTabIndex(const Settings& settings) {
-    return settings.clipboard ? 3 + ExpandedBaseOffset(settings) : -1;
-}
-int HardwareMonitorTabIndex(const Settings& settings) {
-    if (!settings.hardwareMonitorModule) return -1;
-    return (settings.clipboard ? 4 : 3) + ExpandedBaseOffset(settings);
-}
-int TimerTabIndex(const Settings& settings) {
-    if (!settings.timerTab) return -1;
-    int base = 3;
-    if (settings.clipboard) ++base;
-    if (settings.hardwareMonitorModule) ++base;
-    return base + ExpandedBaseOffset(settings);
-}
-
-int AiTabIndex(const Settings& settings) {
-    if (!settings.aiTab) return -1;
-    int base = 3;
-    if (settings.clipboard) ++base;
-    if (settings.hardwareMonitorModule) ++base;
-    if (settings.timerTab) ++base;   // timer sits before Ask (ExpandedTabIdAt order)
-    return base + ExpandedBaseOffset(settings);
-}
-int LyricsTabIndex(const Settings& settings) {
-    if (!(settings.lyrics && g_lyricsTabAvailable.load(std::memory_order_relaxed))) return -1;
-    return settings.lyricsPinnedFirst ? 0 : ActiveTabCount(settings) - 1;
-}
-
-// The tab ID drawn at a normalized index. Must match BuildExpandedTabs() order.
 int ExpandedTabIdAt(const Settings& settings, int index) {
     const int count = std::max(1, ActiveTabCount(settings));
     index = ((index % count) + count) % count;
-    const bool lyricsFirst = ExpandedBaseOffset(settings) == 1;
-    if (lyricsFirst && index == 0) return 5;
-    const int base = index - (lyricsFirst ? 1 : 0);
-    if (base == 0) return 0;
-    if (base == 1) return 1;
-    if (base == 2) return 2;
-    int next = 3;
-    if (settings.clipboard) { if (base == next) return 3; ++next; }
-    if (settings.hardwareMonitorModule) { if (base == next) return 4; ++next; }
-    if (settings.timerTab) { if (base == next) return 7; ++next; }
-    if (settings.aiTab) { if (base == next) return 6; ++next; }
-    return 5;  // lyrics is the only remaining tab
+    return settings.tabIds[static_cast<size_t>(index)];
 }
 
-int TabIndexOfId(const Settings& settings, int tabId) {
-    switch (tabId) {
-        case 0: return HomeTabIndex(settings);
-        case 1: return MediaTabIndex(settings);
-        case 2: return CalendarTabIndex(settings);
-        case 3: return ClipboardTabIndex(settings);
-        case 4: return HardwareMonitorTabIndex(settings);
-        case 5: return LyricsTabIndex(settings);
-        case 6: return AiTabIndex(settings);
-        case 7: return TimerTabIndex(settings);
-        default: return -1;
-    }
-}
+[[maybe_unused]] int HomeTabIndex(const Settings& settings) { return TabIndexOfId(settings, 0); }
+int MediaTabIndex(const Settings& settings) { return TabIndexOfId(settings, 1); }
+[[maybe_unused]] int CalendarTabIndex(const Settings& settings) { return TabIndexOfId(settings, 2); }
+[[maybe_unused]] int ClipboardTabIndex(const Settings& settings) { return TabIndexOfId(settings, 3); }
+int HardwareMonitorTabIndex(const Settings& settings) { return TabIndexOfId(settings, 4); }
+[[maybe_unused]] int LyricsTabIndex(const Settings& settings) { return TabIndexOfId(settings, 5); }
+[[maybe_unused]] int AiTabIndex(const Settings& settings) { return TabIndexOfId(settings, 6); }
+[[maybe_unused]] int TimerTabIndex(const Settings& settings) { return TabIndexOfId(settings, 7); }
 
 // Ordered list of tab IDs the expanded card cycles through.
 std::vector<int> BuildExpandedTabs(const Settings& settings) {
-    std::vector<int> tabs;
-    const bool lyricsAvail = settings.lyrics &&
-                             g_lyricsTabAvailable.load(std::memory_order_relaxed);
-    const bool lyricsFirst = settings.lyricsPinnedFirst && lyricsAvail;
-    if (lyricsFirst) tabs.push_back(5);
-    tabs.push_back(0);
-    tabs.push_back(1);
-    tabs.push_back(2);
-    if (settings.clipboard) tabs.push_back(3);
-    if (settings.hardwareMonitorModule) tabs.push_back(4);
-    if (settings.timerTab) tabs.push_back(7);
-    if (settings.aiTab) tabs.push_back(6);
-    if (lyricsAvail && !lyricsFirst) tabs.push_back(5);
-    return tabs;
+    return settings.tabIds;
 }
+
 
 // Settings page (tab 8): a sidebar of categories on the left (white selection
 // pill is the page's accent) and a scrollable list of rows on the right, iOS
@@ -2488,7 +2499,7 @@ namespace SettingsUiLayout {
     constexpr float kTitleH = 28.0f;
     constexpr float kRowH = 40.0f;
     constexpr float kRowGap = 2.0f;
-    constexpr int kCategoryCount = 10;
+    constexpr int kCategoryCount = 11;
 
     struct Frame {
         float padX, sidebarL, sidebarR, contentL, contentR, titleTop, listTop, listBottom;
@@ -2998,8 +3009,8 @@ int DockHitTest(int clientX, int clientY, const Settings& settings) {
     const float py = (static_cast<float>(clientY) - cy) / scale + cy - top;
 
     int ids[8]; int n = 0;
-    for (int t : DockLayout::kDockTabs) {
-        if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
+    for (int t : settings.tabIds) {
+        if (n < 8) ids[n++] = t;
     }
     if (n <= 0) return -1;
     // The timer block eases in and out, so the hit geometry follows the same
@@ -3234,7 +3245,9 @@ HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
     const HomeChromeRects chrome = HomeChromeBuild(
         D2D1::RectF(0.0f, 0.0f, pt.width, pt.height),
         g_isDnDActive.load(std::memory_order_relaxed),
-        settings.battery && batteryPresent, btBattery, todosLeft > 0, true,
+        settings.battery && batteryPresent, btBattery,
+        todosLeft > 0 && TabIndexOfId(settings, 2) >= 0,
+        TabIndexOfId(settings, 1) >= 0,
         batteryTextW, btTextW, todosTextW, nowTextW);
 
     const float px = pt.x, py = pt.y;
@@ -4966,6 +4979,23 @@ void LoadSettings() {
     std::wstring camHexStr = GetStringSettingWithFallback(L"Indicators.PrivacyDotsCamHex", L"Indicators.CamDotHex", L"Modules.PrivacyDotsCamHex");
     next.privacyDotsCamHex = ColorFromHex(camHexStr, D2D1::ColorF(0.204f, 0.780f, 0.349f, 1.0f));
 
+    // Tab layout is canonical: membership decides which features exist, so
+    // removing a tab also kills its hotkey and menu entries in one place.
+    {
+        const std::wstring raw =
+            SetEffectiveString(L"Set.Modules.TabLayout",
+                               GetStringSettingCopy(L"Modules.TabLayout"));
+        next.tabIds = ParseTabLayout(raw.empty() ? L"home;music;calendar;clipboard;stats;timer;ask"
+                                                 : raw);
+        next.tabLayout = JoinTabLayout(next.tabIds);
+        next.media = TabInLayout(next.tabIds, 1);
+        next.clipboard = TabInLayout(next.tabIds, 3);
+        next.hardwareMonitorModule = TabInLayout(next.tabIds, 4);
+        next.lyrics = TabInLayout(next.tabIds, 5);
+        next.aiTab = TabInLayout(next.tabIds, 6);
+        next.timerTab = TabInLayout(next.tabIds, 7);
+    }
+
     // Compatibility aliases: always keep in sync
     next.privacyDotsEnabled = next.privacyDots;
     next.privacyDotPulsing = next.privacyDotsPulse;
@@ -4989,6 +5019,7 @@ void LoadSettings() {
             next.hideShowModifiers != g_settings.hideShowModifiers ||
             next.hideShowVk != g_settings.hideShowVk ||
             next.quickLookup != g_settings.quickLookup ||
+            next.aiTab != g_settings.aiTab ||
             next.lookupModifiers != g_settings.lookupModifiers ||
             next.lookupVk != g_settings.lookupVk ||
             next.clipboardHotkeyEnabled != g_settings.clipboardHotkeyEnabled ||
@@ -6787,7 +6818,8 @@ DWORD WINAPI MediaThreadProc(void*) {
             if (isDifferentTrack) {
                 next.titleChangedAt = NowSeconds();
                 trackJustChanged = true;
-                g_idleTab = MediaTabIndex(GetSettingsCopy());
+                const int mediaTab = MediaTabIndex(GetSettingsCopy());
+                g_idleTab = mediaTab >= 0 ? mediaTab : 0;
             }
 
             if (g_state.media.art &&
@@ -8287,6 +8319,113 @@ std::vector<std::string> SplitJsonObjectArray(const std::string& json) {
     return objects;
 }
 
+// Many providers embed a translation right after the original line (sometimes
+// at the same timestamp). Keep the script that dominates the song and drop the
+// other one. Punctuation-only lines are always kept; if filtering would empty
+// the result, the original lines are returned unchanged.
+int LyricScript(const std::wstring& text) {
+    bool latin = false, other = false;
+    for (wchar_t c : text) {
+        if (c < 0x20 || c == L'\u00b7' || c == L'\u266a' || c == L'\u2018' ||
+            c == L'\u2019' || c == L'\u201c' || c == L'\u201d' || c == L'\u3001') continue;
+        if (c < 0x0250) latin = true;
+        else other = true;
+    }
+    if (other) return 1;
+    if (latin) return 0;
+    return -1;   // no script: marker / instrumental line
+}
+
+int LyricTokenCount(const std::wstring& text) {
+    int tokens = 0;
+    bool inWord = false;
+    for (wchar_t c : text) {
+        const bool wordChar = (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+                              (c >= L'0' && c <= L'9');
+        if (wordChar && !inWord) ++tokens;
+        inWord = wordChar;
+    }
+    return tokens;
+}
+
+bool LooksLikeEnglish(const std::wstring& text) {
+    static const wchar_t* const kWords[] = {
+        L"i", L"you", L"my", L"the", L"a", L"an", L"is", L"are", L"was", L"were", L"be",
+        L"to", L"of", L"and", L"for", L"in", L"it", L"this", L"that", L"cant", L"cannot",
+        L"without", L"live", L"what", L"whats", L"me", L"we", L"us", L"your", L"our", L"do",
+        L"dont", L"does", L"not", L"so", L"but", L"if", L"with", L"on", L"at", L"by", L"from",
+        L"have", L"has", L"had", L"will", L"would", L"just", L"like", L"know", L"love", L"one",
+        L"all", L"now", L"life", L"there", L"here", L"when", L"where", L"why", L"how", L"going",
+        L"gone", L"never", L"always", L"again", L"take", L"make", L"let", L"feel", L"need",
+        L"want", L"say", L"said", L"see", L"come", L"go", L"away", L"back", L"over", L"under",
+        L"through", L"because", L"than", L"then", L"into", L"about", L"after", L"before",
+        L"something", L"someone", L"nothing", L"everything", L"without", L"every", L"other",
+    };
+    int tokens = 0, hits = 0;
+    std::wstring word;
+    auto check = [&]() {
+        if (word.empty()) return;
+        ++tokens;
+        for (const wchar_t* w : kWords) {
+            if (word == w) { ++hits; break; }
+        }
+        word.clear();
+    };
+    for (wchar_t c : text) {
+        if (c >= L'A' && c <= L'Z') c += 32;
+        if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) {
+            word.push_back(c);
+        } else if (c == L'\'' ) {
+            // apostrophes are part of a word ("cant", "whats")
+        } else {
+            check();
+        }
+    }
+    check();
+    return tokens >= 3 && hits >= 2 && hits * 3 >= tokens;
+}
+
+std::vector<LyricsLine> FilterLyricTranslations(std::vector<LyricsLine> lines) {
+    if (lines.size() < 2) return lines;
+    int nonLatin = 0, english = 0, strongForeign = 0;
+    for (const LyricsLine& l : lines) {
+        const int sc = LyricScript(l.text);
+        if (sc == 1) { ++nonLatin; ++strongForeign; }
+        else if (sc == 0) {
+            if (LooksLikeEnglish(l.text)) ++english;
+            else {
+                if (LyricTokenCount(l.text) >= 5) ++strongForeign;
+            }
+        }
+    }
+    // 0 = drop every Latin line (native script + English translation),
+    // 2 = drop only the English-looking lines (romanized original + translation).
+    int dropKind = -1;
+    if (nonLatin > english) dropKind = 0;
+    else if (strongForeign > 0 && english > 0) dropKind = 2;
+    if (dropKind < 0) return lines;
+
+    auto dropped = [&](const LyricsLine& l) {
+        const int sc = LyricScript(l.text);
+        if (sc != 0) return false;
+        return dropKind == 0 || (dropKind == 2 && LooksLikeEnglish(l.text));
+    };
+
+    std::vector<LyricsLine> out;
+    out.reserve(lines.size());
+    for (LyricsLine& l : lines) {
+        if (dropped(l)) continue;
+        // A translated line often reuses the original timestamp.
+        if (!out.empty() && l.timeMs >= 0 && out.back().timeMs >= 0 &&
+            l.timeMs - out.back().timeMs <= 250) {
+            if (dropped(out.back()) && !dropped(l)) out.back() = std::move(l);
+            continue;
+        }
+        out.push_back(std::move(l));
+    }
+    return out.empty() ? lines : out;
+}
+
 std::vector<LyricsLine> ParseSyncedLyrics(const std::wstring& text) {
     std::vector<LyricsLine> lines;
     size_t start = 0;
@@ -9191,6 +9330,9 @@ bool ParseEntry(const std::string& data, Entry* out) {
 
     e.looseHash = HashKey(e.looseKey);
     e.fullHash = HashKey(e.fullKey);
+    // Old cached entries may still contain embedded translations; filter them
+    // on load too instead of asking the user to clear the cache.
+    e.lines = FilterLyricTranslations(std::move(e.lines));
     *out = std::move(e);
     return true;
 }
@@ -9709,11 +9851,11 @@ void ConsiderLyricsBody(const std::string& body, const std::wstring& wantTitle,
         std::vector<LyricsLine> lines;
         bool synced = false;
         if (hasSynced) {
-            lines = ParseSyncedLyrics(JsonStringUnescape(syncedRaw));
+            lines = FilterLyricTranslations(ParseSyncedLyrics(JsonStringUnescape(syncedRaw)));
             synced = !lines.empty();
         }
         if (!synced && hasPlain) {
-            lines = ParsePlainLyrics(JsonStringUnescape(plainRaw));
+            lines = FilterLyricTranslations(ParsePlainLyrics(JsonStringUnescape(plainRaw)));
         }
         if (lines.empty()) continue;
 
@@ -9755,6 +9897,210 @@ void ConsiderLyricsBody(const std::string& body, const std::wstring& wantTitle,
 // Tries exact lookups first, then tolerant searches. Returns true if usable lyrics
 // were found. *definitive becomes false when a request failed (timeout / 429 / 5xx),
 // meaning "no lyrics" can't be trusted and the caller should retry later.
+bool FetchLyricsFromLrclib(const std::wstring& title, const std::wstring& artist,
+                            const std::wstring& album, int durationSec,
+                            LyricsPick* pick, bool* definitive);
+
+// ── Extra keyless lyric sources ──────────────────────────────────────────────
+// Every provider below fills a LyricsPick the same way LRCLIB does. A missing
+// result is only "definitive" when the server actually answered; transport
+// failures are reported back so the caller can retry instead of caching a lie.
+bool ExtractFirstJsonNumber(const std::string& json, const char* key, long long* out) {
+    const std::string k = std::string("\"") + key + "\":";
+    const size_t pos = json.find(k);
+    if (pos == std::string::npos) return false;
+    size_t at = pos + k.size();
+    while (at < json.size() && (json[at] == ' ' || json[at] == '\t')) ++at;
+    char* end = nullptr;
+    const long long v = strtoll(json.c_str() + at, &end, 10);
+    if (end == json.c_str() + at) return false;
+    *out = v;
+    return true;
+}
+
+std::string DecodeBase64(const std::string& in) {
+    static const char* table =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    unsigned int acc = 0;
+    int bits = 0;
+    for (unsigned char c : in) {
+        if (c == '=' || c == '\r' || c == '\n' || c == ' ') break;
+        const char* p = strchr(table, c);
+        if (!p) continue;
+        acc = (acc << 6) | static_cast<unsigned int>(p - table);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((acc >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+std::wstring HtmlUnescape(const std::wstring& in) {
+    std::wstring out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] != L'&') { out.push_back(in[i]); continue; }
+        const size_t semi = in.find(L';', i);
+        if (semi == std::wstring::npos || semi - i > 10) { out.push_back(in[i]); continue; }
+        const std::wstring ent = in.substr(i, semi - i + 1);
+        if (ent == L"&amp;") out.push_back(L'&');
+        else if (ent == L"&quot;") out.push_back(L'"');
+        else if (ent == L"&apos;" || ent == L"&#39;") out.push_back(L'\'');
+        else if (ent == L"&lt;") out.push_back(L'<');
+        else if (ent == L"&gt;") out.push_back(L'>');
+        else if (ent == L"&#10;") out.push_back(L'\n');
+        else if (ent == L"&nbsp;") out.push_back(L' ');
+        else { out.append(ent); }
+        i = semi;
+    }
+    return out;
+}
+
+// NetEase Cloud Music: keyless search + /api/song/lyric. lrc is line-timed;
+// yrc is syllable-timed and is kept for a later renderer upgrade.
+bool FetchLyricsFromNetEase(const std::wstring& title, const std::wstring& artist,
+                            int durationSec, LyricsPick* pick, bool* definitive) {
+    *definitive = true;
+    auto enc = [](const std::wstring& v) { return AsciiToWide(UrlEncodeComponent(v)); };
+    const std::wstring query = title + L" " + artist;
+    const std::wstring searchPath =
+        L"/api/search/get/web?s=" + enc(query) + L"&type=1&offset=0&limit=6";
+    HttpResult search = HttpGetEx(L"music.163.com", searchPath.c_str(), true, kLyricsUserAgent);
+    if (!search.IsDefinitive() || search.status != 200) {
+        *definitive = search.IsDefinitive();
+        return false;
+    }
+    const size_t songs = search.body.find("\"songs\":[");
+    if (songs == std::string::npos) return false;
+    long long id = 0;
+    if (!ExtractFirstJsonNumber(search.body.substr(songs), "id", &id) || id <= 0) return false;
+    const std::wstring lyricPath =
+        L"/api/song/lyric?id=" + std::to_wstring(id) + L"&lv=1&kv=1&tv=-1";
+    HttpResult r = HttpGetEx(L"music.163.com", lyricPath.c_str(), true, kLyricsUserAgent);
+    if (!r.IsDefinitive()) { *definitive = false; return false; }
+    if (r.status != 200) return false;
+    std::string raw;
+    if (!ExtractJsonStringField(r.body, "lyric", &raw) || raw.empty()) return false;
+    std::vector<LyricsLine> lines =
+        FilterLyricTranslations(ParseSyncedLyrics(JsonStringUnescape(raw)));
+    if (lines.empty()) return false;
+    pick->found = true;
+    pick->synced = true;
+    pick->score = 80;
+    pick->lines = std::move(lines);
+    return true;
+}
+
+// KuGou: keyless search, then an lrc-format download (base64, no KRC cipher).
+bool FetchLyricsFromKugou(const std::wstring& title, const std::wstring& artist,
+                          int durationSec, LyricsPick* pick, bool* definitive) {
+    *definitive = true;
+    auto enc = [](const std::wstring& v) { return AsciiToWide(UrlEncodeComponent(v)); };
+    const std::wstring query = title + L" " + artist;
+    std::wstring path = L"/search?ver=1&man=yes&client=pc&keyword=" + enc(query);
+    if (durationSec > 0) path += L"&duration=" + std::to_wstring(durationSec * 1000);
+    HttpResult search = HttpGetEx(L"lyrics.kugou.com", path.c_str(), true, kLyricsUserAgent);
+    if (!search.IsDefinitive()) {
+        // Some KuGou deployments are HTTP-only; one plain retry before giving up.
+        search = HttpGetEx(L"lyrics.kugou.com", path.c_str(), false, kLyricsUserAgent);
+    }
+    if (!search.IsDefinitive() || search.status != 200) {
+        *definitive = search.IsDefinitive();
+        return false;
+    }
+    long long id = 0;
+    std::string accessRaw;
+    if (!ExtractFirstJsonNumber(search.body, "id", &id) || id <= 0 ||
+        !ExtractJsonStringField(search.body, "accesskey", &accessRaw)) return false;
+    const std::wstring access = JsonStringUnescape(accessRaw);
+    const std::wstring dl = L"/download?ver=1&client=pc&id=" + std::to_wstring(id) +
+                            L"&accesskey=" + AsciiToWide(UrlEncodeComponent(access)) +
+                            L"&fmt=lrc&charset=utf8";
+    HttpResult r = HttpGetEx(L"lyrics.kugou.com", dl.c_str(), true, kLyricsUserAgent);
+    if (!r.IsDefinitive()) { *definitive = false; return false; }
+    if (r.status != 200) return false;
+    std::string content;
+    if (!ExtractJsonStringField(r.body, "content", &content) || content.empty()) return false;
+    const std::wstring lrc = LyricsCache::Utf8ToWide(DecodeBase64(content));
+    std::vector<LyricsLine> lines = FilterLyricTranslations(ParseSyncedLyrics(lrc));
+    if (lines.empty()) return false;
+    pick->found = true;
+    pick->synced = true;
+    pick->score = 70;
+    pick->lines = std::move(lines);
+    return true;
+}
+
+// Genius: keyless search API, then the page's meta description. Plain only.
+bool FetchLyricsFromGenius(const std::wstring& title, const std::wstring& artist,
+                           int durationSec, LyricsPick* pick, bool* definitive) {
+    *definitive = true;
+    auto enc = [](const std::wstring& v) { return AsciiToWide(UrlEncodeComponent(v)); };
+    const std::wstring q = title + L" " + artist;
+    const std::wstring path = L"/api/search/multi?q=" + enc(q);
+    HttpResult search = HttpGetEx(L"genius.com", path.c_str(), true, kLyricsUserAgent);
+    if (!search.IsDefinitive() || search.status != 200) {
+        *definitive = search.IsDefinitive();
+        return false;
+    }
+    std::string urlRaw;
+    if (!ExtractJsonStringField(search.body, "url", &urlRaw)) return false;
+    const std::wstring url = JsonStringUnescape(urlRaw);
+    const std::wstring marker = L"https://genius.com";
+    if (url.rfind(marker, 0) != 0) return false;
+    HttpResult page = HttpGetEx(L"genius.com", url.substr(marker.size()).c_str(),
+                                true, kLyricsUserAgent);
+    if (!page.IsDefinitive()) { *definitive = false; return false; }
+    if (page.status != 200) return false;
+    const std::string metaKey = "name=\"description\" content=\"";
+    const size_t at = page.body.find(metaKey);
+    if (at == std::string::npos) return false;
+    const size_t begin = at + metaKey.size();
+    const size_t end = page.body.find('"', begin);
+    if (end == std::string::npos) return false;
+    const std::wstring desc = HtmlUnescape(LyricsCache::Utf8ToWide(page.body.substr(begin, end - begin)));
+    std::vector<LyricsLine> lines = FilterLyricTranslations(ParsePlainLyrics(desc));
+    if (lines.empty()) return false;
+    pick->found = true;
+    pick->synced = false;
+    pick->score = 20;
+    pick->lines = std::move(lines);
+    return true;
+}
+
+// Synced first: a plain result is kept but never stops the search for timings.
+bool FetchLyricsChained(const std::wstring& title, const std::wstring& artist,
+                        const std::wstring& album, int durationSec,
+                        LyricsPick* out, bool* definitive) {
+    LyricsPick bestPlain;
+    bool anyDefinitive = false;
+    auto absorb = [&](const LyricsPick& p, bool def) {
+        if (def) anyDefinitive = true;
+        if (p.found && p.synced) { *out = p; return true; }
+        if (p.found && !p.synced && p.lines.size() > bestPlain.lines.size()) bestPlain = p;
+        return false;
+    };
+    LyricsPick p;
+    bool def = true;
+    FetchLyricsFromLrclib(title, artist, album, durationSec, &p, &def);
+    if (absorb(p, def)) { *definitive = true; return true; }
+    p = LyricsPick{}; def = true;
+    FetchLyricsFromNetEase(title, artist, durationSec, &p, &def);
+    if (absorb(p, def)) { *definitive = true; return true; }
+    p = LyricsPick{}; def = true;
+    FetchLyricsFromKugou(title, artist, durationSec, &p, &def);
+    if (absorb(p, def)) { *definitive = true; return true; }
+    p = LyricsPick{}; def = true;
+    FetchLyricsFromGenius(title, artist, durationSec, &p, &def);
+    if (absorb(p, def)) { *definitive = true; return true; }
+    if (bestPlain.found) { *out = bestPlain; *definitive = true; return true; }
+    *definitive = anyDefinitive;
+    return false;
+}
+
 bool FetchLyricsFromLrclib(const std::wstring& title, const std::wstring& artist,
                            const std::wstring& album, int durationSec,
                            LyricsPick* pick, bool* definitive) {
@@ -9930,7 +10276,7 @@ DWORD WINAPI LyricsThreadProc(void*) {
 
         LyricsPick pick;
         bool definitive = true;
-        FetchLyricsFromLrclib(title, artist, album, durationSec, &pick, &definitive);
+        FetchLyricsChained(title, artist, album, durationSec, &pick, &definitive);
 
         LyricsSnapshot snap;
         snap.matchedTitle = title;
@@ -15546,6 +15892,36 @@ int g_setRowIds[kSetMaxRows] = {};
 struct SetVRow { int def; int sub; };
 SetVRow g_setVRows[128] = {};
 int g_setVRowCount = 0;
+int g_setVRowCat[128] = {};
+D2D1_RECT_F g_setSearchRect = {};
+D2D1_RECT_F g_setResetRect = {};
+D2D1_RECT_F g_setTooltipRow = {};
+const wchar_t* g_setTooltipText = nullptr;
+D2D1_RECT_F g_setInfoRects[kSetMaxRows] = {};
+D2D1_RECT_F g_setInfoStageRects[kSetMaxRows] = {};
+const wchar_t* g_setInfoTips[kSetMaxRows] = {};
+int g_setInfoHover = -1;
+D2D1_RECT_F g_setUndoRect = {};
+std::vector<int> g_setTabUndoOrder;
+double g_setTabUndoAt = -1e9;
+std::wstring g_setSearchText;      // committed query
+std::wstring g_setSearchLive;      // while the search field is being typed into
+bool g_setSearchEditing = false;
+std::wstring ActiveSearchText() {
+    return g_setSearchEditing ? g_setSearchLive : g_setSearchText;
+}
+bool SearchMatches(const std::wstring& text, const std::wstring& query) {
+    if (query.empty()) return true;
+    if (query.size() > text.size()) return false;
+    for (size_t i = 0; i + query.size() <= text.size(); ++i) {
+        bool hit = true;
+        for (size_t j = 0; j < query.size(); ++j) {
+            if (towlower(text[i + j]) != towlower(query[j])) { hit = false; break; }
+        }
+        if (hit) return true;
+    }
+    return false;
+}
 constexpr int kSetApplistAdd = -1;
 // Index of an app-list entry that is being typed but is NOT in the stored list
 // yet (-1 = none). An empty slot cannot survive the ";"-joined format, so the
@@ -15562,7 +15938,7 @@ int g_setRowCount = 0;                     // setting rows published this frame
 // value as a STRING override (float settings stored as text).
 enum SetRowKind {
     SET_TOGGLE = 0, SET_CHOICE = 1, SET_SLIDER = 2, SET_STEPPER = 3, SET_FIELD = 4,
-    SET_APPLIST = 5,
+    SET_APPLIST = 5, SET_TABLIST = 6, SET_SECTION = 7,
 };
 
 // Dropdown ids (SetDdCurrent / SetDdApply switch on these).
@@ -15622,15 +15998,13 @@ const SetRowDef kSetRows[] = {
     {L"Clock accent glow", SET_TOGGLE, L"Set.Themes.ClockAccentGlow", 0, &Settings::clockAccentGlow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Contour border", SET_CHOICE, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Modules ─────────────────────────────────────────────────────────
-    {L"Media", SET_TOGGLE, L"Set.Modules.Media", 0, &Settings::media, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"MEDIA", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Music app (play button)", SET_APPLIST, L"Set.Modules.LaunchCommand", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Clock in the media pill", SET_TOGGLE, L"Set.Modules.MediaPillClock", 0, &Settings::mediaPillClock, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"STATUS INDICATORS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Volume", SET_TOGGLE, L"Set.Modules.Volume", 0, &Settings::volume, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Brightness", SET_TOGGLE, L"Set.Modules.Brightness", 0, &Settings::brightness, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Clipboard", SET_TOGGLE, L"Set.Modules.Clipboard", 0, &Settings::clipboard, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Ask tab", SET_TOGGLE, L"Set.Modules.AiTab", 0, &Settings::aiTab, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Timer tab", SET_TOGGLE, L"Set.Modules.TimerTab", 0, &Settings::timerTab, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Countdown in the status pill", SET_TOGGLE, L"Set.Modules.StatusCountdownProgress", 0, &Settings::statusCountdownProgress, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Battery", SET_TOGGLE, L"Set.Modules.Battery", 0, &Settings::battery, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Progress", SET_TOGGLE, L"Set.Modules.Progress", 0, &Settings::progress, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -15638,21 +16012,20 @@ const SetRowDef kSetRows[] = {
     {L"Quick Lookup", SET_TOGGLE, L"Set.Modules.QuickLookup", 0, &Settings::quickLookup, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Bluetooth indicator", SET_TOGGLE, L"Set.Modules.BluetoothIndicator", 0, &Settings::bluetoothIndicator, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Bluetooth battery", SET_TOGGLE, L"Set.Modules.BluetoothShowBattery", 0, &Settings::bluetoothShowBattery, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"NOTIFICATIONS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Do Not Disturb", SET_TOGGLE, L"Set.Modules.DoNotDisturbIndicator", 0, &Settings::doNotDisturbIndicator, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Respect Do Not Disturb", SET_TOGGLE, L"Set.Modules.NotificationRespectDnD", 0, &Settings::notificationRespectDnD, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Lyrics", SET_TOGGLE, L"Set.Modules.Lyrics", 0, &Settings::lyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"LYRICS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Lyrics visualizer", SET_TOGGLE, L"Set.Modules.LyricsVisualizer", 0, &Settings::lyricsVisualizer, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Karaoke wipe", SET_TOGGLE, L"Set.Modules.KaraokeLyrics", 0, &Settings::karaokeLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Karaoke letter glow", SET_TOGGLE, L"Set.Modules.KaraokeLetterGlow", 0, &Settings::karaokeLetterGlow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Lyrics disk cache", SET_TOGGLE, L"Set.Modules.LyricsCache", 0, &Settings::lyricsCache, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Hardware monitor", SET_TOGGLE, L"Set.Modules.HardwareMonitorModule", 0, &Settings::hardwareMonitorModule, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Media & Lyrics ──────────────────────────────────────────────────
     {L"Neighbor lyric lines", SET_TOGGLE, L"Set.Modules.LyricsNeighborLinesVisible", 0, &Settings::lyricsNeighborLinesVisible, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Lyrics offset (speakers)", SET_SLIDER, L"Set.Modules.LyricsOffsetMs", 0, nullptr, &Settings::lyricsOffsetMs, nullptr, nullptr, false, -3000.0f, 3000.0f, 0, 1, L"ms"},
     {L"Lyrics offset (Bluetooth)", SET_SLIDER, L"Set.Modules.LyricsOffsetBluetoothMs", 0, nullptr, &Settings::lyricsOffsetBtMs, nullptr, nullptr, false, -3000.0f, 3000.0f, 0, 1, L"ms"},
     {L"Lyrics cache size", SET_STEPPER, L"Set.Modules.LyricsCacheMaxMB", 0, nullptr, &Settings::lyricsCacheMaxMB, nullptr, nullptr, false, 0.0f, 500.0f, 25.0f, 1, L"mb"},
     {L"Lyrics in the collapsed pill", SET_TOGGLE, L"CollapsedLyrics", 0, &Settings::collapsedLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Lyrics tab first", SET_TOGGLE, L"LyricsPinnedFirst", 0, &Settings::lyricsPinnedFirst, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Lyrics beside the player", SET_TOGGLE, L"Set.Modules.MediaTabLyrics", 0, &Settings::mediaTabLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Clock & Date ────────────────────────────────────────────────────
     {L"Clock format", SET_CHOICE, L"Set.Modules.ClockFormat", SET_DD_CLOCKFORMAT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -15686,24 +16059,87 @@ const SetRowDef kSetRows[] = {
     {L"Collapsed pill cover spin", SET_TOGGLE, L"Set.Animations.PillCoverSpin", 0, &Settings::pillCoverAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Language ────────────────────────────────────────────────────────
     {L"Language", SET_CHOICE, L"Set.Modules.Language", SET_DD_LANGUAGE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    // ── Tabs ─────────────────────────────────────────────────────────────────
+    {L"Tabs (add / remove / drag)", SET_TABLIST, L"Set.Modules.TabLayout", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
 };
 
 struct SetCategorySpec { int firstRow; int rowCount; };
 const SetCategorySpec kSetCategories[SettingsUiLayout::kCategoryCount] = {
     {0, 11},    // Appearance
-    {11, 15},   // Theme
-    {26, 23},   // Modules
-    {49, 7},    // Media & Lyrics
-    {56, 4},    // Clock & Date
-    {60, 6},    // Assistant
-    {66, 8},    // Hotkeys
-    {74, 5},    // Behavior
-    {79, 2},    // Animations
-    {81, 1},    // Language
+    {11, 15},    // Theme
+    {26, 22},    // Modules
+    {48, 6},    // Media & Lyrics
+    {54, 4},    // Clock & Date
+    {58, 6},    // Assistant
+    {64, 8},    // Hotkeys
+    {72, 5},    // Behavior
+    {77, 2},    // Animations
+    {79, 1},    // Language
+    {80, 1},    // Tabs
 };
 
 // Dropdown options. `tag` is the stored token for string overrides; int-only
 // dropdowns (shape, theme, keys) ignore it and switch on the item index.
+bool SetRowModified(const SetRowDef& def) {
+    if (!def.setKey || wcsncmp(def.setKey, L"Set.", 4) != 0) return false;
+    const std::wstring yamlKey = def.setKey + 4;
+    if (def.kind == SET_TOGGLE || def.kind == SET_SLIDER || def.kind == SET_STEPPER) {
+        const int fallback = Wh_GetIntSetting(yamlKey.c_str());
+        return Wh_GetIntValue(def.setKey, fallback) != fallback;
+    }
+    if (def.kind == SET_FIELD || def.kind == SET_APPLIST || def.kind == SET_TABLIST) {
+        const std::wstring fallback = GetStringSettingCopy(yamlKey.c_str());
+        return SetEffectiveString(def.setKey, fallback) != fallback;
+    }
+    return false;
+}
+
+const wchar_t* RowTooltip(const SetRowDef& def, const Settings& settings) {
+    if (!def.setKey) return nullptr;
+    if (wcscmp(def.setKey, L"Set.Modules.LookupBaseUrl") == 0) {
+        if (!settings.lookupBaseUrl.empty() &&
+            settings.lookupBaseUrl.find(L"http://") != 0 &&
+            settings.lookupBaseUrl.find(L"https://") != 0) {
+            return L"Use http:// or https:// for the API base URL.";
+        }
+        return L"OpenAI-compatible base URL, e.g. https://api.openai.com/v1";
+    }
+    if (wcscmp(def.setKey, L"Set.Modules.LookupApiKey") == 0) {
+        if (!settings.lookupApiKey.empty() && settings.lookupApiKey.size() < 8) {
+            return L"This key looks too short. Check the value from your provider.";
+        }
+        return L"Bearer key sent to the API. Optional for local servers.";
+    }
+    if (wcscmp(def.setKey, L"Set.Modules.LookupModel") == 0) {
+        return L"Model name exactly as your provider expects it.";
+    }
+    if (wcscmp(def.setKey, L"Set.Modules.LaunchCommand") == 0) {
+        return L"Apps the play button opens, in order. First working one wins.";
+    }
+    if (wcscmp(def.setKey, L"Set.Modules.TabLayout") == 0) {
+        return L"Tabs shown on the island. Drag a row to reorder it.";
+    }
+    return nullptr;   // everything else says what it does
+}
+
+void ResetCategoryRows(int cat) {
+    if (cat < 0 || cat >= static_cast<int>(SettingsUiLayout::kCategoryCount)) return;
+    const SetCategorySpec& spec = kSetCategories[cat];
+    for (int r = 0; r < spec.rowCount; ++r) {
+        const SetRowDef& def = kSetRows[spec.firstRow + r];
+        if (!def.setKey || wcsncmp(def.setKey, L"Set.", 4) != 0) continue;
+        const std::wstring yamlKey = def.setKey + 4;
+        if (def.kind == SET_TOGGLE || def.kind == SET_SLIDER || def.kind == SET_STEPPER) {
+            Wh_SetIntValue(def.setKey, Wh_GetIntSetting(yamlKey.c_str()));
+        } else if (def.kind == SET_FIELD || def.kind == SET_APPLIST || def.kind == SET_TABLIST) {
+            const std::wstring fallback = GetStringSettingCopy(yamlKey.c_str());
+            Wh_SetStringValue(def.setKey, fallback.c_str());
+        }
+    }
+    LoadSettings();
+    g_layoutDirty = true;
+}
+
 struct SetChoice { const wchar_t* label; const wchar_t* tag; };
 const SetChoice kChoicesShape[] = {
     {L"iPhone pill", L"pill"}, {L"Windows 11", L"w11"}, {L"macOS notch", L"notch"},
@@ -15907,6 +16343,19 @@ float g_setDragFrac = 0.0f;
 D2D1_RECT_F g_setSliderRects[kSetMaxRows] = {};
 D2D1_RECT_F g_setStepMinusRects[kSetMaxRows] = {};
 D2D1_RECT_F g_setStepPlusRects[kSetMaxRows] = {};
+D2D1_RECT_F g_setTabToggleRects[kSetMaxRows] = {};
+bool g_setTabDragging = false;
+int g_setTabDragId = -1;
+std::vector<int> g_setTabDragOrder;
+bool g_setTabPressPending = false;
+int g_setTabPressId = -1;
+int g_setTabPressY = 0;
+float g_setTabListTop = 0.0f;
+std::vector<int> g_setTabFromOrder;
+std::vector<int> g_setTabToOrder;
+double g_setTabAnimAt = -1e9;
+void SetTabOrderAnimation(const std::vector<int>& to, double now);
+std::vector<int> TabTargetOrder();
 
 // Splits the Media.LaunchCommand list (";" or newline separated entries) and
 // trims each one.
@@ -15957,36 +16406,165 @@ std::wstring AppDisplayName(const std::wstring& command) {
 void RebuildSetVirtualRows(int cat) {
     g_setVRowCount = 0;
     if (cat < 0 || cat >= static_cast<int>(SettingsUiLayout::kCategoryCount)) return;
-    const SetCategorySpec& spec = kSetCategories[cat];
+    const std::wstring query = ActiveSearchText();
+    const bool searching = !query.empty();
+    const int firstRow = searching ? 0 : kSetCategories[cat].firstRow;
+    const int rowCount = searching
+                             ? static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]))
+                             : kSetCategories[cat].rowCount;
     const std::vector<std::wstring> apps =
         SplitAppList(GetSettingsCopy().mediaLaunchCommand);
-    for (int r = 0; r < spec.rowCount && g_setVRowCount < 120; ++r) {
-        const SetRowDef& def = kSetRows[spec.firstRow + r];
+    auto emit = [&](int def, int sub, int owner) {
+        if (g_setVRowCount >= 120) return;
+        g_setVRows[g_setVRowCount].def = def;
+        g_setVRows[g_setVRowCount].sub = sub;
+        g_setVRowCat[g_setVRowCount] = owner;
+        ++g_setVRowCount;
+    };
+    auto ownerOf = [&](int ri) {
+        for (int c = 0; c < static_cast<int>(SettingsUiLayout::kCategoryCount); ++c) {
+            if (ri >= kSetCategories[c].firstRow &&
+                ri < kSetCategories[c].firstRow + kSetCategories[c].rowCount) return c;
+        }
+        return cat;
+    };
+    for (int r = 0; r < rowCount; ++r) {
+        const int ri = firstRow + r;
+        const SetRowDef& def = kSetRows[ri];
+        if (searching && def.kind == SET_TABLIST) {
+            for (const TabSpec& t : kTabSpecs) {
+                if (SearchMatches(t.label, query)) emit(ri, t.id, ownerOf(ri));
+            }
+            continue;
+        }
+        if (searching && !SearchMatches(def.label, query)) continue;
         if (def.kind == SET_APPLIST) {
             for (size_t a = 0;
                  a < apps.size() && a < kSetApplistMax && g_setVRowCount < 120; ++a) {
-                g_setVRows[g_setVRowCount].def = spec.firstRow + r;
-                g_setVRows[g_setVRowCount].sub = static_cast<int>(a);
-                ++g_setVRowCount;
+                emit(ri, static_cast<int>(a), ownerOf(ri));
             }
             if (g_setPendingNewAppIndex >= 0 && g_setVRowCount < 120 &&
                 apps.size() < static_cast<size_t>(kSetApplistMax)) {
-                g_setVRows[g_setVRowCount].def = spec.firstRow + r;
-                g_setVRows[g_setVRowCount].sub = g_setPendingNewAppIndex;
-                ++g_setVRowCount;
+                emit(ri, g_setPendingNewAppIndex, ownerOf(ri));
             }
-            if (g_setVRowCount < 120) {
-                g_setVRows[g_setVRowCount].def = spec.firstRow + r;
-                g_setVRows[g_setVRowCount].sub = kSetApplistAdd;
-                ++g_setVRowCount;
+            if (g_setVRowCount < 120) emit(ri, kSetApplistAdd, ownerOf(ri));
+        } else if (def.kind == SET_TABLIST) {
+            const std::vector<int> shown = TabTargetOrder();
+            for (int id : shown) emit(ri, id, ownerOf(ri));
+            for (const TabSpec& t : kTabSpecs) {
+                if (!TabInLayout(shown, t.id)) emit(ri, t.id, ownerOf(ri));
             }
         } else {
-            g_setVRows[g_setVRowCount].def = spec.firstRow + r;
-            g_setVRows[g_setVRowCount].sub = -1;
-            ++g_setVRowCount;
+            emit(ri, -1, ownerOf(ri));
         }
     }
 }
+
+// ── Tab editor drag ──────────────────────────────────────────────────────────
+// Rows are stable (one per possible tab), so a drag only needs the dragged id
+// and the row under the pointer; Home is forced back to index 0 on every step.
+void BeginTabDrag(int id) {
+    if (id <= 0) return;
+    g_setTabUndoOrder = GetSettingsCopy().tabIds;
+    g_setTabUndoAt = NowSeconds();
+    g_setTabDragId = id;
+    g_setTabDragging = true;
+    g_setTabDragOrder = GetSettingsCopy().tabIds;
+}
+
+void UpdateTabDrag(int clientY) {
+    if (!g_setTabDragging) return;
+    // Use the unanimated row grid: animated row rects make the target swap back
+    // while the pointer sits still, which reads as the list fighting the drag.
+    const float rowH = SettingsUiLayout::kRowH + SettingsUiLayout::kRowGap;
+    const int scroll = g_setScroll[g_setCategory];
+    const int visible = static_cast<int>(std::floor((clientY - g_setTabListTop) / rowH)) + scroll;
+    if (visible < 0 || visible >= g_setRowCount) return;
+    const int virt = g_setRowIds[visible];
+    if (virt < 0 || virt >= g_setVRowCount) return;
+    if (kSetRows[g_setVRows[virt].def].kind != SET_TABLIST) return;
+    const int targetId = g_setVRows[virt].sub;
+    if (targetId <= 0 || targetId == g_setTabDragId) return;
+    auto& ids = g_setTabDragOrder;
+    const auto from = std::find(ids.begin(), ids.end(), g_setTabDragId);
+    if (from == ids.end()) return;
+    const int dragged = *from;
+    ids.erase(from);
+    const auto to = std::find(ids.begin(), ids.end(), targetId);
+    if (to == ids.end()) return;
+    ids.insert(to, dragged);
+    if (ids.size() > 1 && ids[0] != 0) {
+        ids.erase(std::find(ids.begin(), ids.end(), 0));
+        ids.insert(ids.begin(), 0);
+    }
+    SetTabOrderAnimation(g_setTabDragOrder, NowSeconds());
+    g_layoutDirty = true;
+}
+
+void CommitTabDrag() {
+    if (!g_setTabDragging) return;
+    Wh_SetStringValue(L"Set.Modules.TabLayout", JoinTabLayout(g_setTabDragOrder).c_str());
+    LoadSettings();
+    g_setTabDragging = false;
+    g_setTabDragId = -1;
+    g_setTabDragOrder.clear();
+    g_layoutDirty = true;
+}
+
+
+std::vector<int> FullTabOrder(const std::vector<int>& ids) {
+    std::vector<int> out = ids;
+    for (const TabSpec& t : kTabSpecs) {
+        if (!TabInLayout(out, t.id)) out.push_back(t.id);
+    }
+    return out;
+}
+
+// Fractional slot of a tab while the row order eases from one layout to the next.
+float TabSlotForId(int id, double now) {
+    int toIdx = 0;
+    if (!g_setTabToOrder.empty()) {
+        const auto it = std::find(g_setTabToOrder.begin(), g_setTabToOrder.end(), id);
+        toIdx = it == g_setTabToOrder.end() ? 0 : static_cast<int>(it - g_setTabToOrder.begin());
+    }
+    if (g_setTabFromOrder.empty() || g_setTabToOrder.empty() ||
+        now - g_setTabAnimAt >= 0.20) {
+        return static_cast<float>(toIdx);
+    }
+    const float t = Clamp(static_cast<float>((now - g_setTabAnimAt) / 0.20), 0.0f, 1.0f);
+    const float e = t * t * (3.0f - 2.0f * t);
+    const auto fromIt = std::find(g_setTabFromOrder.begin(), g_setTabFromOrder.end(), id);
+    const int fromIdx = fromIt == g_setTabFromOrder.end()
+                            ? toIdx
+                            : static_cast<int>(fromIt - g_setTabFromOrder.begin());
+    return fromIdx + (toIdx - fromIdx) * e;
+}
+
+std::vector<int> TabVisualOrder(double now) {
+    std::vector<std::pair<float, int>> items;
+    for (int id : g_setTabToOrder) items.emplace_back(TabSlotForId(id, now), id);
+    std::sort(items.begin(), items.end(),
+              [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
+                  return a.first < b.first;
+              });
+    std::vector<int> out;
+    for (const auto& it : items) out.push_back(it.second);
+    return out;
+}
+
+void SetTabOrderAnimation(const std::vector<int>& to, double now) {
+    if (g_setTabToOrder == to) return;
+    g_setTabFromOrder = g_setTabToOrder.empty() ? to : TabVisualOrder(now);
+    g_setTabToOrder = to;
+    g_setTabAnimAt = now;
+}
+
+std::vector<int> TabTargetOrder() {
+    if (g_setTabDragging) return g_setTabDragOrder;
+    if (!g_setTabToOrder.empty()) return g_setTabToOrder;
+    return FullTabOrder(GetSettingsCopy().tabIds);
+}
+
 
 void SetMenuClose() {
     g_setMenu = -1;
@@ -16009,10 +16587,29 @@ struct SettingsEditState {
     std::wstring text;
     size_t caret = 0;
     bool selectAll = false;
+    bool hasRangeSel = false;      // Shift+arrow selection
+    size_t selAnchor = 0;
     double caretResetAt = 0.0;
     HWND prevForeground = nullptr;
 };
 SettingsEditState g_setEdit;
+
+void SetSettingsSelection(SettingsEditState& e, size_t a, size_t b) {
+    e.selAnchor = a;
+    e.hasRangeSel = a != b;
+    e.caret = b;
+    e.selectAll = e.hasRangeSel && a == 0 && b == e.text.size();
+}
+
+size_t SettingsCaretStep(const std::wstring& text, size_t caret, int vk, bool word) {
+    switch (vk) {
+        case VK_LEFT:  return word ? LookupPrevWord(text, caret) : LookupStepBack(text, caret);
+        case VK_RIGHT: return word ? LookupNextWord(text, caret) : LookupStepForward(text, caret);
+        case VK_HOME:  return 0;
+        case VK_END:   return text.size();
+        default:       return caret;
+    }
+}
 
 void EndSettingsEdit(HWND hwnd, bool restoreFocus) {
     // The popup is activatable, so there is no WS_EX_NOACTIVATE dance here:
@@ -16071,6 +16668,13 @@ void CommitAppListEntry(HWND hwnd, bool restoreFocus) {
 
 void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
     if (!g_setEdit.active) return;
+    if (g_setEdit.rowId == -2) {
+        g_setSearchText = g_setEdit.text;
+        g_setSearchLive = g_setEdit.text;
+        g_setSearchEditing = false;
+        EndSettingsEdit(hwnd, restoreFocus);
+        return;
+    }
     if (g_setEdit.appList) {
         // App-list entries are identified by their ENTRY index, never the
         // virtual row: the virtual rows are rebuilt every frame and shift when
@@ -16100,6 +16704,26 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
     EndSettingsEdit(hwnd, restoreFocus);
     Wh_SetStringValue(def.setKey, text.c_str());
     LoadSettings();
+    g_layoutDirty = true;
+}
+
+void BeginSearchEdit(HWND hwnd) {
+    if (g_setEdit.active && g_setEdit.rowId == -2) return;
+    CommitSettingsEdit(hwnd, true);
+    g_setEdit.active = true;
+    g_setEdit.rowId = -2;
+    g_setEdit.appList = false;
+    g_setEdit.appIndex = -1;
+    g_setEdit.text = g_setSearchText;
+    g_setEdit.caret = g_setEdit.text.size();
+    g_setEdit.selectAll = false;
+    g_setEdit.caretResetAt = NowSeconds();
+    g_setSearchEditing = true;
+    g_setSearchLive = g_setSearchText;
+    if (hwnd) {
+        if (GetForegroundWindow() != hwnd) ForceForeground(hwnd);
+        SetFocus(hwnd);
+    }
     g_layoutDirty = true;
 }
 
@@ -16177,11 +16801,20 @@ void AddLaunchAppEntry(HWND hwnd) {
 bool HandleSettingsEditChar(wchar_t ch) {
     if (!g_setEdit.active) return false;
     if (ch < 0x20 || ch == 0x7F) return true;   // control keys live in WM_KEYDOWN
-    if (LineEditInsert(g_setEdit.text, g_setEdit.caret, g_setEdit.selectAll,
-                       std::wstring(1, ch), LineEditFold::None, 0)) {
-        g_setEdit.caretResetAt = NowSeconds();
-        g_layoutDirty = true;
+    if (g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
+        const size_t a = std::min(g_setEdit.selAnchor, g_setEdit.caret);
+        const size_t b = std::max(g_setEdit.selAnchor, g_setEdit.caret);
+        g_setEdit.text.erase(a, b - a);
+        g_setEdit.text.insert(a, 1, ch);
+        g_setEdit.caret = a + 1;
+        g_setEdit.hasRangeSel = false;
+    } else {
+        LineEditInsert(g_setEdit.text, g_setEdit.caret, g_setEdit.selectAll,
+                       std::wstring(1, ch), LineEditFold::None, 0);
     }
+    g_setEdit.caretResetAt = NowSeconds();
+    if (g_setEdit.rowId == -2) g_setSearchLive = g_setEdit.text;
+    g_layoutDirty = true;
     return true;
 }
 
@@ -16196,28 +16829,64 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
             CommitSettingsEdit(hwnd, true);
             return true;
         case VK_ESCAPE:
+            if (e.rowId == -2) {
+                g_setSearchText.clear();
+                g_setSearchLive.clear();
+                g_setSearchEditing = false;
+            }
             EndSettingsEdit(hwnd, true);   // cancel: the stored value stands
             return true;
         case VK_BACK:
-            LineEditBackspace(e.text, e.caret, e.selectAll, ctrl);
+            if (e.hasRangeSel && !e.selectAll) {
+                const size_t a = std::min(e.selAnchor, e.caret);
+                const size_t b = std::max(e.selAnchor, e.caret);
+                e.text.erase(a, b - a);
+                e.caret = a;
+                e.hasRangeSel = false;
+            } else {
+                LineEditBackspace(e.text, e.caret, e.selectAll, ctrl);
+            }
             e.caretResetAt = NowSeconds();
+            if (e.rowId == -2) g_setSearchLive = e.text;
             g_layoutDirty = true;
             return true;
         case VK_DELETE:
-            LineEditDeleteForward(e.text, e.caret, e.selectAll, ctrl);
+            if (e.hasRangeSel && !e.selectAll) {
+                const size_t a = std::min(e.selAnchor, e.caret);
+                const size_t b = std::max(e.selAnchor, e.caret);
+                e.text.erase(a, b - a);
+                e.caret = a;
+                e.hasRangeSel = false;
+            } else {
+                LineEditDeleteForward(e.text, e.caret, e.selectAll, ctrl);
+            }
             e.caretResetAt = NowSeconds();
+            if (e.rowId == -2) g_setSearchLive = e.text;
             g_layoutDirty = true;
             return true;
         case VK_LEFT:
         case VK_RIGHT:
         case VK_HOME:
-        case VK_END:
-            LineEditMoveCaret(e.text, e.caret, e.selectAll, vk, ctrl);
+        case VK_END: {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (shift) {
+                const size_t anchor = e.hasRangeSel ? e.selAnchor : e.caret;
+                const size_t next = SettingsCaretStep(e.text, e.caret, vk, ctrl);
+                SetSettingsSelection(e, anchor, next);
+            } else {
+                e.hasRangeSel = false;
+                LineEditMoveCaret(e.text, e.caret, e.selectAll, vk, ctrl);
+            }
             e.caretResetAt = NowSeconds();
             g_layoutDirty = true;
             return true;
+        }
         case 'A':
-            if (ctrl) { e.selectAll = !e.text.empty(); e.caretResetAt = NowSeconds(); g_layoutDirty = true; }
+            if (ctrl) {
+                SetSettingsSelection(e, 0, e.text.size());
+                e.caretResetAt = NowSeconds();
+                g_layoutDirty = true;
+            }
             return true;
         case 'V':
             if (ctrl) {
@@ -16228,7 +16897,11 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
             }
             return true;
         case 'C':
-            if (ctrl) CopyTextToClipboard(hwnd, e.text);
+            if (ctrl) {
+                const size_t a = e.hasRangeSel ? std::min(e.selAnchor, e.caret) : 0;
+                const size_t b = e.hasRangeSel ? std::max(e.selAnchor, e.caret) : e.text.size();
+                CopyTextToClipboard(hwnd, e.text.substr(a, b - a));
+            }
             return true;
         default:
             // The island owns the keyboard while a field is being edited.
@@ -16252,6 +16925,24 @@ SetHit SettingsTabHitTest(int clientX, int clientY) {
         px >= g_setCloseRect.left && px <= g_setCloseRect.right &&
         py >= g_setCloseRect.top && py <= g_setCloseRect.bottom) {
         hit.action = 3;
+        return hit;
+    }
+    if (g_setSearchRect.right > g_setSearchRect.left &&
+        px >= g_setSearchRect.left && px <= g_setSearchRect.right &&
+        py >= g_setSearchRect.top && py <= g_setSearchRect.bottom) {
+        hit.action = 4;   // search field
+        return hit;
+    }
+    if (g_setResetRect.right > g_setResetRect.left &&
+        px >= g_setResetRect.left && px <= g_setResetRect.right &&
+        py >= g_setResetRect.top && py <= g_setResetRect.bottom) {
+        hit.action = 5;   // reset current page
+        return hit;
+    }
+    if (g_setUndoRect.right > g_setUndoRect.left &&
+        px >= g_setUndoRect.left && px <= g_setUndoRect.right &&
+        py >= g_setUndoRect.top && py <= g_setUndoRect.bottom) {
+        hit.action = 6;   // undo tab edit
         return hit;
     }
     for (int i = 0; i < g_setCategoryCount && i < SettingsUiLayout::kCategoryCount; ++i) {
@@ -16283,14 +16974,15 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
         // An open text editor commits when the click lands anywhere else (the
         // to-do inline-edit rule), including on another field row. App-list
         // editors are keyed by entry index; the row id is not stable.
+        const int editVirt = (hit.action == 2 && hit.row >= 0 && hit.row < kSetMaxRows)
+                                 ? g_setRowIds[hit.row] : -1;
         const bool onEditingRow =
             g_setEdit.appList
-                ? (hit.action == 2 && hit.row >= 0 && hit.row < g_setVRowCount &&
-                   g_setVRows[hit.row].sub == g_setEdit.appIndex &&
-                   kSetRows[g_setVRows[hit.row].def].kind == SET_APPLIST)
-                : (hit.action == 2 && hit.row >= 0 && hit.row < g_setRowCount &&
-                   g_setVRows[hit.row].sub == -1 &&
-                   static_cast<int>(hit.row) == g_setEdit.rowId);
+                ? (editVirt >= 0 && editVirt < g_setVRowCount &&
+                   g_setVRows[editVirt].sub == g_setEdit.appIndex &&
+                   kSetRows[g_setVRows[editVirt].def].kind == SET_APPLIST)
+                : (editVirt >= 0 && editVirt < g_setVRowCount &&
+                   g_setVRows[editVirt].sub == -1 && editVirt == g_setEdit.rowId);
         if (!onEditingRow) {
             CommitSettingsEdit(hwnd, true);
         }
@@ -16323,6 +17015,23 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
         g_setCloseClicked = true;   // the popup WndProc owns Hide()
         return true;
     }
+    if (hit.action == 4) {
+        BeginSearchEdit(hwnd);
+        return true;
+    }
+    if (hit.action == 5) {
+        ResetCategoryRows(g_setCategory);
+        return true;
+    }
+    if (hit.action == 6) {
+        Wh_SetStringValue(L"Set.Modules.TabLayout", JoinTabLayout(g_setTabUndoOrder).c_str());
+        g_setTabUndoOrder.clear();
+        g_setTabUndoAt = -1e9;
+        g_setUndoRect = {};
+        LoadSettings();
+        g_layoutDirty = true;
+        return true;
+    }
     // Header band (not the X): drag the window like a normal title bar. The
     // HTCAPTION hand-off runs the system move loop, so the drag is native.
     if (hit.action == 0 && clientY < SettingsUiLayout::kHeaderH) {
@@ -16334,6 +17043,8 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
         return true;
     }
     if (hit.action == 1 && hit.category >= 0 && hit.category != g_setCategory) {
+        g_setInfoHover = -1;
+        g_setTooltipText = nullptr;
         g_setCategory = hit.category;
         SetMenuClose();
         if (g_setCategory == 5) {
@@ -16345,14 +17056,80 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
         g_layoutDirty = true;
         return true;
     }
-    if (hit.action == 2 && hit.row >= 0 && hit.row < g_setVRowCount) {
-        const SetVRow& vrow = g_setVRows[hit.row];
+    if (hit.action == 2 && hit.row >= 0 && hit.row < g_setRowCount) {
+        const int virt = g_setRowIds[hit.row];
+        if (virt < 0 || virt >= g_setVRowCount) return true;
+        const SetVRow& vrow = g_setVRows[virt];
         const SetRowDef& row = kSetRows[vrow.def];
+        if (!ActiveSearchText().empty() && g_setVRowCat[virt] != g_setCategory) {
+            const int owner = g_setVRowCat[virt];
+            const int resultDef = vrow.def, resultSub = vrow.sub;
+            g_setSearchText.clear();
+            g_setSearchLive.clear();
+            g_setSearchEditing = false;
+            g_setEdit = SettingsEditState{};
+            g_setCategory = owner;
+            RebuildSetVirtualRows(owner);
+            int resultVirt = -1;
+            for (int k = 0; k < g_setVRowCount; ++k) {
+                if (g_setVRows[k].def == resultDef && g_setVRows[k].sub == resultSub) {
+                    resultVirt = k;
+                    break;
+                }
+            }
+            if (resultVirt >= 0) {
+                const float rh = SettingsUiLayout::kRowH + SettingsUiLayout::kRowGap;
+                g_setScroll[owner] = std::max(0, static_cast<int>(resultVirt * rh) - 40);
+            }
+            g_layoutDirty = true;
+            return true;
+        }
         if (row.kind == SET_APPLIST) {
             if (vrow.sub == kSetApplistAdd) {
                 AddLaunchAppEntry(hwnd);
             } else {
                 BeginAppListEdit(hwnd, hit.row, vrow.sub);
+            }
+            return true;
+        }
+        if (hit.row >= 0 && hit.row < kSetMaxRows &&
+            g_setInfoRects[hit.row].right > g_setInfoRects[hit.row].left &&
+            clientX >= g_setInfoRects[hit.row].left &&
+            clientX <= g_setInfoRects[hit.row].right &&
+            clientY >= g_setInfoRects[hit.row].top &&
+            clientY <= g_setInfoRects[hit.row].bottom) {
+            g_setTooltipRow = g_setInfoStageRects[hit.row];
+            g_setTooltipText = g_setInfoTips[hit.row];
+            g_layoutDirty = true;
+            return true;
+        }
+        if (row.kind == SET_TABLIST) {
+            const int virtRow = (hit.row >= 0 && hit.row < kSetMaxRows)
+                                    ? g_setRowIds[hit.row] : -1;
+            if (virtRow < 0 || virtRow >= g_setVRowCount) return true;
+            const int id = g_setVRows[virtRow].sub;
+            if (id <= 0) return true;
+            auto insideTabButton = [&](const D2D1_RECT_F& r) {
+                return r.right > r.left && clientX >= r.left && clientX <= r.right &&
+                       clientY >= r.top && clientY <= r.bottom;
+            };
+            std::vector<int> ids = GetSettingsCopy().tabIds;
+            const bool present = TabInLayout(ids, id);
+            if (insideTabButton(g_setTabToggleRects[hit.row])) {
+                g_setTabUndoOrder = ids;
+                g_setTabUndoAt = NowSeconds();
+                if (present) TabLayoutRemove(ids, id);
+                else TabLayoutAdd(ids, id);
+                Wh_SetStringValue(L"Set.Modules.TabLayout", JoinTabLayout(ids).c_str());
+                LoadSettings();
+                g_layoutDirty = true;
+                return true;
+            }
+            if (present) {   // press anywhere on the row; drag starts on movement
+                g_setTabPressPending = true;
+                g_setTabPressId = id;
+                g_setTabPressY = clientY;
+                if (hwnd) SetCapture(hwnd);
             }
             return true;
         }
@@ -16526,6 +17303,8 @@ class SettingsWindow {
         g_setDragRow = -1;
         g_setHoverCat = -1;
         g_setHoverRow = -1;
+        g_setInfoHover = -1;
+        g_setTooltipText = nullptr;
         if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
         visible_ = false;
         g_setPopupVisible.store(false, std::memory_order_relaxed);
@@ -16778,16 +17557,18 @@ class SettingsWindow {
             // media
             "M813.57 -660.21Q813.57 -652.25 808.95 -646.85Q804.32 -641.46 796.62 -639.66L649.93 -607.55Q637.35 -604.72 633.24 -599.71Q629.12 -594.7 629.12 -580.83L629.12 -280.78Q629.12 -245.33 617.56 -220.54Q606 -195.75 587.64 -180.47Q569.27 -165.18 548.72 -158.12Q528.17 -151.05 510.18 -151.05Q483.21 -151.05 462.53 -161.71Q441.85 -172.37 430.16 -191.26Q418.47 -210.14 418.47 -234.8Q418.47 -271.79 441.85 -295.94Q465.23 -320.09 514.04 -330.1L566.7 -341.15Q578 -343.46 583.91 -351.81Q589.82 -360.16 589.05 -373.01L588.28 -738.3Q588.28 -763.99 618.34 -770.41L784.03 -806.64Q796.1 -808.95 804.84 -802.01Q813.57 -795.08 813.57 -782.75ZM165.95 -646.85Q157.99 -646.85 152.21 -652.63Q146.43 -658.41 146.43 -666.37Q146.43 -674.34 152.21 -679.99Q157.99 -685.64 165.95 -685.64L466.51 -685.64Q474.73 -685.64 480.39 -679.99Q486.04 -674.34 486.04 -666.37Q486.04 -658.41 480.39 -652.63Q474.73 -646.85 466.51 -646.85ZM165.95 -530.74Q157.73 -530.74 152.08 -536.39Q146.43 -542.04 146.43 -550.26Q146.43 -558.22 152.21 -563.75Q157.99 -569.27 165.95 -569.27L466.51 -569.27Q474.73 -569.27 480.39 -563.75Q486.04 -558.22 486.04 -550.26Q486.04 -542.04 480.39 -536.39Q474.73 -530.74 466.51 -530.74ZM165.95 -414.36Q157.73 -414.36 152.08 -420.02Q146.43 -425.67 146.43 -433.89Q146.43 -441.85 152.21 -447.5Q157.99 -453.15 165.95 -453.15L466.51 -453.15Q474.73 -453.15 480.39 -447.5Q486.04 -441.85 486.04 -433.89Q486.04 -425.67 480.39 -420.02Q474.73 -414.36 466.51 -414.36Z",
             // clock
-            "M303.43 -446.47Q295.01 -446.47 289.4 -452.21Q283.79 -457.94 283.79 -466.36Q283.79 -474.52 289.4 -480.25Q295.01 -485.99 303.43 -485.99L459.98 -485.99L459.98 -693.8Q459.98 -701.96 465.72 -707.7Q471.46 -713.43 479.62 -713.43Q488.03 -713.43 493.77 -707.7Q499.51 -701.96 499.51 -693.8L499.51 -466.36Q499.51 -457.94 493.77 -452.21Q488.03 -446.47 479.62 -446.47ZM479.87 -147.89Q425.05 -147.89 375.2 -164.59Q325.35 -181.29 283.92 -211.89Q242.49 -242.49 211.89 -283.92Q181.29 -325.35 164.59 -375.2Q147.89 -425.05 147.89 -479.87Q147.89 -534.95 164.59 -584.67Q181.29 -634.39 211.89 -675.95Q242.49 -717.51 283.92 -747.98Q325.35 -778.45 375.2 -795.28Q425.05 -812.11 479.87 -812.11Q534.95 -812.11 584.67 -795.28Q634.39 -778.45 675.95 -747.98Q717.51 -717.51 747.98 -675.95Q778.45 -634.39 795.28 -584.67Q812.11 -534.95 812.11 -479.87Q812.11 -425.05 795.28 -375.2Q778.45 -325.35 747.98 -283.92Q717.51 -242.49 675.95 -211.89Q634.39 -181.29 584.67 -164.59Q534.95 -147.89 479.87 -147.89ZM479.87 -195.31Q527.04 -195.31 569.75 -209.72Q612.46 -224.13 648.03 -250.26Q683.6 -276.4 709.74 -311.97Q735.87 -347.54 750.15 -390.12Q764.43 -432.7 764.43 -479.87Q764.43 -527.04 750.15 -569.75Q735.87 -612.46 709.74 -648.03Q683.6 -683.6 648.03 -709.74Q612.46 -735.87 569.75 -750.15Q527.04 -764.43 479.87 -764.43Q432.7 -764.43 390.12 -750.15Q347.54 -735.87 311.97 -709.74Q276.4 -683.6 250.26 -648.03Q224.13 -612.46 209.72 -569.75Q195.31 -527.04 195.31 -479.87Q195.31 -432.7 209.72 -390.12Q224.13 -347.54 250.26 -311.97Q276.4 -276.4 311.97 -250.26Q347.54 -224.13 390.12 -209.72Q432.7 -195.31 479.87 -195.31Z",
+            "M 303.43 -446.47 L 479.62 -446.47 Q 488.03 -446.47 493.77 -452.21 Q 499.51 -457.94 499.51 -466.36 L 499.51 -693.80 Q 499.51 -701.96 493.77 -707.70 Q 488.03 -713.43 479.62 -713.43 Q 471.46 -713.43 465.72 -707.70 Q 459.98 -701.96 459.98 -693.80 L 459.98 -485.99 L 303.43 -485.99 Q 295.01 -485.99 289.40 -480.25 Q 283.79 -474.52 283.79 -466.36 Q 283.79 -457.94 289.40 -452.21 Q 295.01 -446.47 303.43 -446.47 Z M 479.87 -147.89 Q 425.05 -147.89 375.33 -164.72 Q 325.61 -181.55 284.05 -212.02 Q 242.49 -242.49 212.02 -284.05 Q 181.55 -325.61 164.72 -375.33 Q 147.89 -425.05 147.89 -479.87 Q 147.89 -534.95 164.72 -584.67 Q 181.55 -634.39 212.02 -675.82 Q 242.49 -717.26 284.05 -747.86 Q 325.61 -778.45 375.33 -795.28 Q 425.05 -812.11 479.87 -812.11 Q 534.95 -812.11 584.67 -795.28 Q 634.39 -778.45 675.82 -747.86 Q 717.26 -717.26 747.86 -675.82 Q 778.45 -634.39 795.28 -584.67 Q 812.11 -534.95 812.11 -479.87 Q 812.11 -425.05 795.28 -375.33 Q 778.45 -325.61 747.86 -284.05 Q 717.26 -242.49 675.82 -212.02 Q 634.39 -181.55 584.67 -164.72 Q 534.95 -147.89 479.87 -147.89 Z",
             // ai
-            "M519.95 -143.78Q514.69 -143.78 511.14 -147.1Q507.59 -150.42 506.67 -155.92Q501.41 -197.36 495.23 -227.46Q489.04 -257.57 480 -278.52Q470.96 -299.47 457.1 -313.21Q443.25 -326.94 422.42 -335.65Q401.58 -344.35 371.82 -350.3Q342.06 -356.25 301.3 -361.52Q295.81 -361.97 292.26 -365.64Q288.71 -369.3 288.71 -374.57Q288.71 -380.06 292.26 -383.61Q295.81 -387.16 301.3 -387.85Q342.28 -392.2 372.16 -397.58Q402.04 -402.96 422.99 -411.77Q443.94 -420.59 457.91 -434.67Q471.87 -448.75 480.8 -469.93Q489.73 -491.1 495.68 -521.44Q501.64 -551.78 506.67 -593.45Q507.59 -598.71 511.14 -602.15Q514.69 -605.58 519.95 -605.58Q525.45 -605.58 529 -602.15Q532.54 -598.71 533.23 -593.45Q538.27 -551.78 544.22 -521.44Q550.17 -491.1 559.1 -469.93Q568.03 -448.75 582.11 -434.67Q596.19 -420.59 617.14 -411.77Q638.09 -402.96 667.86 -397.58Q697.62 -392.2 738.6 -387.85Q744.33 -387.16 747.76 -383.61Q751.19 -380.06 751.19 -374.57Q751.19 -369.3 747.76 -365.64Q744.33 -361.97 738.6 -361.52Q697.62 -357.17 667.86 -351.67Q638.09 -346.18 617.14 -337.48Q596.19 -328.78 582.11 -314.7Q568.03 -300.62 559.1 -279.44Q550.17 -258.26 544.22 -227.92Q538.27 -197.59 533.23 -155.92Q532.54 -150.42 529 -147.1Q525.45 -143.78 519.95 -143.78ZM319.62 -472.1Q316.18 -472.1 313.78 -474.39Q311.38 -476.68 310.92 -480.34Q307.94 -504.15 304.97 -519.27Q301.99 -534.38 296.84 -543.53Q291.69 -552.69 282.3 -557.84Q272.91 -563 257.34 -566.54Q241.77 -570.09 217.51 -573.99Q208.81 -575.36 208.81 -582.69Q208.81 -586.35 211.09 -588.52Q213.38 -590.7 216.59 -591.39Q240.86 -595.96 256.66 -599.63Q272.45 -603.29 281.96 -608.33Q291.46 -613.37 296.61 -622.29Q301.76 -631.22 304.85 -646.33Q307.94 -661.45 310.92 -685.03Q311.38 -688.92 313.78 -691.09Q316.18 -693.27 319.62 -693.27Q323.05 -693.27 325.46 -691.09Q327.86 -688.92 328.32 -685.26Q331.52 -661.22 334.61 -645.76Q337.71 -630.31 342.86 -621.15Q348.01 -611.99 357.4 -606.84Q366.78 -601.69 382.47 -598.37Q398.15 -595.05 422.65 -591.39Q425.85 -590.93 428.14 -588.64Q430.43 -586.35 430.43 -582.69Q430.43 -579.02 428.14 -576.85Q425.85 -574.67 422.65 -573.99Q398.15 -569.41 382.47 -565.74Q366.78 -562.08 357.4 -556.93Q348.01 -551.78 342.86 -542.73Q337.71 -533.69 334.61 -518.69Q331.52 -503.7 328.32 -479.89Q327.86 -476.45 325.46 -474.28Q323.05 -472.1 319.62 -472.1ZM463.63 -673.81Q458.59 -673.81 457.45 -679.53Q454.47 -697.16 451.95 -707.58Q449.43 -718 444.28 -723.61Q439.13 -729.22 428.37 -732.42Q417.61 -735.63 397.92 -739.06Q392.43 -739.98 392.43 -745.01Q392.43 -750.28 397.92 -751.19Q417.61 -754.4 428.37 -757.61Q439.13 -760.81 444.28 -766.53Q449.43 -772.26 451.95 -782.68Q454.47 -793.09 457.45 -810.72Q458.59 -816.22 463.63 -816.22Q468.67 -816.22 469.81 -810.72Q472.79 -793.09 475.31 -782.68Q477.82 -772.26 482.98 -766.53Q488.13 -760.81 498.89 -757.61Q509.65 -754.4 529.34 -751.19Q534.83 -750.28 534.83 -745.01Q534.83 -739.98 529.34 -739.06Q509.65 -735.63 498.89 -732.42Q488.13 -729.22 482.98 -723.61Q477.82 -718 475.31 -707.58Q472.79 -697.16 469.81 -679.53Q468.67 -673.81 463.63 -673.81Z",
+            "M 480.13 -143.05 Q 471.01 -143.05 464.43 -148.95 Q 457.86 -154.86 456.25 -164.52 Q 448.47 -224.10 439.88 -267.04 Q 431.29 -309.98 418.67 -339.50 Q 406.06 -369.02 386.33 -388.48 Q 366.61 -407.94 337.09 -420.15 Q 307.56 -432.36 265.43 -440.68 Q 223.29 -449.00 165.32 -456.25 Q 155.39 -457.59 149.09 -464.03 Q 142.78 -470.47 142.78 -479.87 Q 142.78 -489.26 149.09 -495.97 Q 155.39 -502.68 165.32 -503.48 Q 223.29 -509.66 265.70 -517.31 Q 308.10 -524.95 337.76 -537.17 Q 367.41 -549.38 387.27 -569.24 Q 407.13 -589.10 419.75 -619.29 Q 432.36 -649.48 440.68 -692.69 Q 449.00 -735.90 456.25 -795.21 Q 457.86 -804.88 464.43 -810.91 Q 471.01 -816.95 480.13 -816.95 Q 489.26 -816.95 495.83 -810.91 Q 502.41 -804.88 503.75 -795.21 Q 511.00 -735.90 519.32 -692.69 Q 527.64 -649.48 540.39 -619.29 Q 553.13 -589.10 572.86 -569.24 Q 592.59 -549.38 622.24 -537.17 Q 651.90 -524.95 694.30 -517.31 Q 736.71 -509.66 794.95 -503.48 Q 804.61 -502.68 810.91 -495.97 Q 817.22 -489.26 817.22 -479.87 Q 817.22 -470.47 810.91 -463.90 Q 804.61 -457.32 794.95 -456.25 Q 736.71 -450.34 694.30 -442.69 Q 651.90 -435.05 622.24 -422.70 Q 592.59 -410.36 572.86 -390.63 Q 553.13 -370.90 540.39 -340.71 Q 527.64 -310.52 519.32 -267.31 Q 511.00 -224.10 503.75 -164.52 Q 502.41 -154.86 495.83 -148.95 Q 489.26 -143.05 480.13 -143.05 Z",
             // hotkeys
             "M177.7 -230.53Q129.68 -230.53 105.55 -254.54Q81.42 -278.55 81.42 -326.06L81.42 -633.94Q81.42 -681.45 105.55 -705.46Q129.68 -729.47 177.7 -729.47L782.3 -729.47Q830.07 -729.47 854.32 -705.34Q878.58 -681.21 878.58 -633.94L878.58 -326.06Q878.58 -278.79 854.32 -254.66Q830.07 -230.53 782.3 -230.53ZM178.69 -274.34L781.31 -274.34Q806.81 -274.34 820.79 -287.95Q834.77 -301.56 834.77 -328.29L834.77 -631.71Q834.77 -658.44 820.79 -671.93Q806.81 -685.41 781.31 -685.41L178.69 -685.41Q152.7 -685.41 138.96 -671.93Q125.23 -658.44 125.23 -631.71L125.23 -328.29Q125.23 -301.56 138.96 -287.95Q152.7 -274.34 178.69 -274.34ZM208.14 -555.48Q194.28 -555.48 194.28 -569.34L194.28 -597.31Q194.28 -611.42 208.14 -611.42L236.1 -611.42Q249.96 -611.42 249.96 -597.31L249.96 -569.34Q249.96 -555.48 236.1 -555.48ZM310.84 -555.48Q296.98 -555.48 296.98 -569.34L296.98 -597.31Q296.98 -611.42 310.84 -611.42L338.81 -611.42Q352.92 -611.42 352.92 -597.31L352.92 -569.34Q352.92 -555.48 338.81 -555.48ZM413.55 -555.48Q399.69 -555.48 399.69 -569.34L399.69 -597.31Q399.69 -611.42 413.55 -611.42L441.52 -611.42Q455.62 -611.42 455.62 -597.31L455.62 -569.34Q455.62 -555.48 441.52 -555.48ZM516.26 -555.48Q502.4 -555.48 502.4 -569.34L502.4 -597.31Q502.4 -611.42 516.26 -611.42L544.22 -611.42Q558.33 -611.42 558.33 -597.31L558.33 -569.34Q558.33 -555.48 544.22 -555.48ZM618.96 -555.48Q605.1 -555.48 605.1 -569.34L605.1 -597.31Q605.1 -611.42 618.96 -611.42L646.93 -611.42Q661.04 -611.42 661.04 -597.31L661.04 -569.34Q661.04 -555.48 646.93 -555.48ZM721.67 -555.48Q707.81 -555.48 707.81 -569.34L707.81 -597.31Q707.81 -611.42 721.67 -611.42L749.64 -611.42Q763.74 -611.42 763.74 -597.31L763.74 -569.34Q763.74 -555.48 749.64 -555.48ZM208.14 -452.78Q194.28 -452.78 194.28 -466.64L194.28 -494.6Q194.28 -508.46 208.14 -508.46L236.1 -508.46Q249.96 -508.46 249.96 -494.6L249.96 -466.64Q249.96 -452.78 236.1 -452.78ZM310.84 -452.78Q296.98 -452.78 296.98 -466.64L296.98 -494.6Q296.98 -508.46 310.84 -508.46L338.81 -508.46Q352.92 -508.46 352.92 -494.6L352.92 -466.64Q352.92 -452.78 338.81 -452.78ZM413.55 -452.78Q399.69 -452.78 399.69 -466.64L399.69 -494.6Q399.69 -508.46 413.55 -508.46L441.52 -508.46Q455.62 -508.46 455.62 -494.6L455.62 -466.64Q455.62 -452.78 441.52 -452.78ZM516.26 -452.78Q502.4 -452.78 502.4 -466.64L502.4 -494.6Q502.4 -508.46 516.26 -508.46L544.22 -508.46Q558.33 -508.46 558.33 -494.6L558.33 -466.64Q558.33 -452.78 544.22 -452.78ZM618.96 -452.78Q605.1 -452.78 605.1 -466.64L605.1 -494.6Q605.1 -508.46 618.96 -508.46L646.93 -508.46Q661.04 -508.46 661.04 -494.6L661.04 -466.64Q661.04 -452.78 646.93 -452.78ZM721.67 -452.78Q707.81 -452.78 707.81 -466.64L707.81 -494.6Q707.81 -508.46 721.67 -508.46L749.64 -508.46Q763.74 -508.46 763.74 -494.6L763.74 -466.64Q763.74 -452.78 749.64 -452.78ZM208.14 -349.82Q194.28 -349.82 194.28 -363.93L194.28 -391.89Q194.28 -405.75 208.14 -405.75L236.1 -405.75Q249.96 -405.75 249.96 -391.89L249.96 -363.93Q249.96 -349.82 236.1 -349.82ZM313.32 -349.82Q296.98 -349.82 296.98 -366.4L296.98 -389.42Q296.98 -405.75 313.32 -405.75L644.45 -405.75Q661.04 -405.75 661.04 -389.42L661.04 -366.4Q661.04 -349.82 644.45 -349.82ZM721.67 -349.82Q707.81 -349.82 707.81 -363.93L707.81 -391.89Q707.81 -405.75 721.67 -405.75L749.64 -405.75Q763.74 -405.75 763.74 -391.89L763.74 -363.93Q763.74 -349.82 749.64 -349.82Z",
             // behavior
             "M326.83 -837.82Q359.36 -837.82 387.92 -825.53Q416.48 -813.23 438.12 -791.59Q459.77 -769.95 472.06 -741.39Q484.35 -712.83 484.35 -680.04Q484.35 -677.23 484.35 -675.18Q484.35 -673.13 484.1 -671.59Q483.59 -663.91 477.82 -659.42Q472.06 -654.94 464.89 -654.94Q458.23 -654.94 452.59 -659.42Q446.96 -663.91 446.7 -673.38Q446.7 -675.69 446.7 -677.1Q446.7 -678.51 446.7 -680.04Q446.7 -713.34 430.57 -740.62Q414.43 -767.9 387.15 -784.03Q359.87 -800.17 326.83 -800.17Q293.28 -800.17 266 -784.03Q238.72 -767.9 222.45 -740.62Q206.19 -713.34 206.19 -680.04Q206.19 -658.01 213.49 -638.29Q220.79 -618.57 234.11 -602.95Q240 -595.77 238.98 -588.73Q237.95 -581.69 232.44 -576.95Q226.94 -572.21 220.02 -572.21Q215.67 -572.21 211.44 -574.13Q207.21 -576.05 203.63 -580.41Q186.98 -601.15 177.76 -626.64Q168.54 -652.12 168.54 -680.04Q168.54 -712.83 180.83 -741.39Q193.13 -769.95 214.9 -791.59Q236.67 -813.23 265.36 -825.53Q294.04 -837.82 326.83 -837.82ZM640.6 -139.85Q591.93 -122.18 543.14 -125.25Q494.34 -128.32 447.6 -154.83Q400.85 -181.34 358.85 -234.36L252.81 -367.81Q250.25 -371.4 247.68 -375.37Q245.12 -379.34 243.33 -384.46Q238.46 -397.78 244.1 -410.59Q249.73 -423.39 265.87 -429.28Q275.86 -432.87 285.59 -430.44Q295.33 -428 304.8 -417.76L389.07 -328.11Q393.94 -322.99 398.04 -321.58Q402.13 -320.17 405.72 -321.71Q409.82 -322.99 412 -327.34Q414.17 -331.7 411.87 -337.84L289.95 -672.61Q283.8 -690.03 289.82 -703.74Q295.84 -717.44 311.21 -723.07Q325.81 -728.45 339.25 -721.79Q352.7 -715.13 359.1 -697.72L443.63 -465.66Q446.7 -457.2 451.95 -454.39Q457.2 -451.57 462.84 -453.62Q467.96 -455.41 470.14 -461.05Q472.32 -466.68 469.24 -474.88L443.12 -546.6Q440.3 -554.28 443.5 -560.04Q446.7 -565.81 455.67 -569.14Q475.9 -576.31 494.47 -568.37Q513.04 -560.43 522.77 -533.28L535.33 -499.21Q538.4 -490.76 543.78 -487.81Q549.16 -484.87 554.54 -486.92Q559.66 -488.96 561.84 -494.47Q564.01 -499.98 560.94 -508.43L547.36 -545.57Q541.73 -561.45 559.91 -567.85Q580.66 -575.54 599.74 -566.06Q618.83 -556.58 627.53 -532.51L634.45 -514.07Q637.27 -505.61 642.65 -502.8Q648.03 -499.98 653.4 -501.77Q658.53 -503.82 660.7 -509.33Q662.88 -514.83 659.81 -523.29L649.82 -550.95Q646.23 -560.68 656.48 -564.53Q671.33 -569.9 687.98 -564.01Q704.63 -558.12 719.49 -541.47Q734.34 -524.82 744.33 -497.67L765.08 -440.81Q791.46 -368.32 785.83 -309.16Q780.19 -249.99 743.56 -207.09Q706.94 -164.18 640.6 -139.85Z",
             // animations
-            "M409.4 -168.66Q403.05 -160.49 395.55 -158.68Q388.06 -156.86 382.05 -160.04Q376.03 -163.22 373.65 -170.25Q371.27 -177.29 374.9 -187.28L463.2 -417.91L296.81 -417.91Q288.64 -417.91 283.76 -422.79Q278.87 -427.68 278.87 -434.71Q278.87 -442.66 285.91 -451.28L550.6 -791.11Q556.95 -799.28 564.45 -801.21Q571.94 -803.14 577.95 -799.96Q583.97 -796.78 586.35 -789.63Q588.73 -782.48 585.1 -772.49L496.8 -541.86L663.42 -541.86Q671.36 -541.86 676.24 -537.09Q681.13 -532.32 681.13 -525.29Q681.13 -517.12 674.09 -508.49ZM424.84 -236.99L417.8 -240.85L618.25 -504.4L439.14 -504.4L534.93 -722.78L541.97 -718.92L341.53 -455.37L520.63 -455.37Z",
+            "M 278.83 -442.99 Q 278.83 -447.53 280.76 -451.50 Q 282.69 -455.48 285.87 -459.79 L 550.84 -791.30 Q 557.20 -799.47 564.69 -801.29 Q 572.19 -803.10 578.20 -800.04 Q 584.22 -796.97 586.49 -789.82 Q 588.76 -782.67 585.13 -772.68 L 496.80 -533.81 L 663.46 -533.81 Q 671.41 -533.81 676.29 -528.93 Q 681.17 -524.05 681.17 -517.01 Q 681.17 -512.70 679.36 -508.61 Q 677.54 -504.52 674.36 -500.21 L 409.39 -168.70 Q 403.03 -160.76 395.53 -158.83 Q 388.04 -156.90 382.02 -160.08 Q 376.01 -163.25 373.62 -170.29 Q 371.24 -177.33 375.10 -187.32 L 463.20 -426.41 L 296.76 -426.41 Q 288.59 -426.41 283.71 -431.18 Q 278.83 -435.95 278.83 -442.99 Z",
             // language
+            // tabs
+            "M201.57 -512.39Q168 -512.39 150.92 -529.18Q133.84 -545.96 133.84 -581.01L133.84 -757.4Q133.84 -792.44 150.92 -809.23Q168 -826.01 201.57 -826.01L380.02 -826.01Q413.6 -826.01 430.67 -809.23Q447.75 -792.44 447.75 -757.4L447.75 -581.01Q447.75 -545.96 430.67 -529.18Q413.6 -512.39 380.02 -512.39ZM579.98 -512.39Q546.11 -512.39 529.18 -529.18Q512.25 -545.96 512.25 -581.01L512.25 -757.4Q512.25 -792.44 529.18 -809.23Q546.11 -826.01 579.98 -826.01L758.43 -826.01Q792 -826.01 809.08 -809.23Q826.16 -792.44 826.16 -757.4L826.16 -581.01Q826.16 -545.96 809.08 -529.18Q792 -512.39 758.43 -512.39ZM201.57 -133.99Q168 -133.99 150.92 -150.77Q133.84 -167.56 133.84 -202.6L133.84 -378.99Q133.84 -414.04 150.92 -430.97Q168 -447.9 201.57 -447.9L380.02 -447.9Q413.6 -447.9 430.67 -430.97Q447.75 -414.04 447.75 -378.99L447.75 -202.6Q447.75 -167.56 430.67 -150.77Q413.6 -133.99 380.02 -133.99ZM579.98 -133.99Q546.11 -133.99 529.18 -150.77Q512.25 -167.56 512.25 -202.6L512.25 -378.99Q512.25 -414.04 529.18 -430.97Q546.11 -447.9 579.98 -447.9L758.43 -447.9Q792 -447.9 809.08 -430.97Q826.16 -414.04 826.16 -378.99L826.16 -202.6Q826.16 -167.56 809.08 -150.77Q792 -133.99 758.43 -133.99Z",
             "M493.39 -229.99Q482.93 -229.99 472.86 -235.73Q462.79 -241.47 456.03 -250.14Q449.27 -258.8 449.27 -267.73Q449.27 -282.77 455.78 -296.29Q462.28 -309.8 461.77 -326.12Q461.77 -332.49 456.03 -338.36Q450.29 -344.22 435.89 -354.68Q421.48 -365.13 395.47 -384.51Q370.49 -403.12 370.49 -427.6Q370.49 -436.78 374.06 -443.92Q377.63 -451.06 381.32 -457.31Q385.02 -463.55 385.02 -470.18Q385.02 -476.3 378.77 -482.17Q372.53 -488.03 361.31 -497.72L312.35 -540.56Q276.14 -572.18 258.42 -602.65Q240.7 -633.12 245.55 -660.91Q252.43 -684.37 274.1 -706.68Q295.78 -728.99 328.03 -746.96Q360.29 -764.94 399.17 -775.52Q438.06 -786.1 479.36 -786.1Q515.82 -786.1 548.59 -778.58Q581.35 -771.06 607.11 -757.29Q632.86 -743.52 647.9 -724.91Q640 -707.06 624.45 -691.38Q608.89 -675.7 590.02 -662.69Q571.16 -649.69 552.92 -639.75Q534.69 -629.8 521.94 -623.43Q529.08 -612.21 533.29 -603.67Q537.5 -595.12 537.5 -587.22Q537.5 -570.65 528.83 -560.45Q520.16 -550.25 503.84 -550.25Q494.66 -550.25 485.35 -554.45Q476.05 -558.66 467.38 -564.14Q458.71 -569.63 451.06 -573.83Q443.41 -578.04 437.55 -578.04Q430.66 -578.04 425.05 -573.83Q419.44 -569.63 419.44 -562.74Q419.44 -556.37 426.33 -547.44Q433.21 -538.52 443.41 -529.72Q453.61 -520.92 464.06 -514.93Q474.52 -508.94 481.66 -508.94Q490.84 -508.94 501.93 -514.8Q513.02 -520.67 523.73 -526.53Q534.44 -532.4 542.6 -532.4Q553.56 -532.4 567.84 -525.77Q582.12 -519.14 596.65 -508.43Q611.19 -497.72 623.43 -485.1Q635.67 -472.48 643.31 -460.11Q650.96 -447.75 650.96 -438.31Q650.96 -424.03 642.29 -403.38Q633.63 -382.73 619.35 -359.27Q605.07 -335.81 587.73 -312.86Q570.39 -289.91 552.67 -271.17Q534.95 -252.43 519.39 -241.21Q503.84 -229.99 493.39 -229.99ZM479.87 -147.89Q425.05 -147.89 375.2 -164.59Q325.35 -181.29 283.92 -211.89Q242.49 -242.49 211.89 -283.92Q181.29 -325.35 164.59 -375.2Q147.89 -425.05 147.89 -479.87Q147.89 -534.95 164.59 -584.67Q181.29 -634.39 211.89 -675.95Q242.49 -717.51 283.92 -747.98Q325.35 -778.45 375.2 -795.28Q425.05 -812.11 479.87 -812.11Q534.95 -812.11 584.67 -795.28Q634.39 -778.45 675.95 -747.98Q717.51 -717.51 747.98 -675.95Q778.45 -634.39 795.28 -584.67Q812.11 -534.95 812.11 -479.87Q812.11 -425.05 795.28 -375.2Q778.45 -325.35 747.98 -283.92Q717.51 -242.49 675.95 -211.89Q634.39 -181.29 584.67 -164.59Q534.95 -147.89 479.87 -147.89ZM479.87 -186.65Q528.57 -186.65 572.56 -201.43Q616.54 -216.22 653.13 -243.12Q689.72 -270.02 716.75 -306.74Q743.78 -343.46 758.57 -387.44Q773.35 -431.43 773.35 -479.87Q773.35 -528.57 758.57 -572.56Q743.78 -616.54 716.75 -653.13Q689.72 -689.72 653.13 -716.75Q616.54 -743.78 572.56 -758.57Q528.57 -773.35 479.87 -773.35Q431.43 -773.35 387.44 -758.57Q343.46 -743.78 306.74 -716.75Q270.02 -689.72 243.12 -653.13Q216.22 -616.54 201.43 -572.56Q186.65 -528.57 186.65 -479.87Q186.65 -431.43 201.43 -387.44Q216.22 -343.46 243.12 -306.74Q270.02 -270.02 306.74 -243.12Q343.46 -216.22 387.44 -201.43Q431.43 -186.65 479.87 -186.65Z",
         };
         if (!d2dFactory_) return;
@@ -16889,12 +17670,22 @@ class SettingsWindow {
         const int i = (idx >= 0 && idx < SettingsUiLayout::kCategoryCount) ? idx : 0;
         ID2D1Geometry* g = setCatGeom_[i].Get();
         if (!g) return;
-        const float sc = s / 960.0f;
+        D2D1_RECT_F bounds{};
+        if (FAILED(g->GetBounds(D2D1::IdentityMatrix(), &bounds))) return;
+        const float gw = bounds.right - bounds.left;
+        const float gh = bounds.bottom - bounds.top;
+        const float longest = std::max(gw, gh);
+        if (longest <= 0.5f) return;
+        // Every glyph gets the same longest-edge size, so the set reads as one
+        // family instead of a mix of large and small icons.
+        const float k = s / longest;
+        const float gcx = (bounds.left + bounds.right) * 0.5f;
+        const float gcy = (bounds.top + bounds.bottom) * 0.5f;
         D2D1_MATRIX_3X2_F old;
         target_->GetTransform(&old);
         const D2D1_MATRIX_3X2_F m =
-            D2D1::Matrix3x2F::Scale(sc, sc) *
-            D2D1::Matrix3x2F::Translation(c.x - 480.0f * sc, c.y + 480.0f * sc);
+            D2D1::Matrix3x2F::Scale(k, k) *
+            D2D1::Matrix3x2F::Translation(c.x - gcx * k, c.y - gcy * k);
         target_->SetTransform(m * old);
         target_->FillGeometry(g, brush);
         target_->SetTransform(old);
@@ -16994,7 +17785,18 @@ class SettingsWindow {
         const D2D1_RECT_F& a = g_setMenuAnchorRect;
         if (a.right <= a.left) { SetMenuClose(); return; }
         const int cur = SetDdCurrent(dd);
-        const float panelW = 190.0f;
+        float panelW = 190.0f;
+        if (idleTextFormat_.Get()) {
+            for (int i = 0; i < count; ++i) {
+                const wchar_t* label = dd == SET_DD_THEME
+                    ? kThemePalettes[i].label
+                    : dd == SET_DD_MODEL
+                        ? modelCatalog[static_cast<size_t>(i)].label.c_str()
+                        : items[i].label;
+                panelW = std::max(panelW, MeasureAdvance(label, idleTextFormat_.Get()) + 32.0f);
+            }
+            panelW = std::min(panelW, card.right - card.left - 16.0f);
+        }
         const float itemH = 26.0f;
         const int visible = std::min(count, 8);
         const float panelH = visible * itemH + 12.0f;
@@ -17082,6 +17884,7 @@ class SettingsWindow {
         static const wchar_t* const kCatLabels[kCategoryCount] = {
             L"Appearance", L"Theme", L"Modules", L"Media & Lyrics", L"Clock & Date",
             L"Assistant", L"Hotkeys", L"Behavior", L"Animations", L"Language",
+            L"Tabs",
         };
 
         // ── Header: window title + close X; the band is the drag handle ────
@@ -17145,9 +17948,12 @@ class SettingsWindow {
                 ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f * settingsOpacity_)
                 : WithAlpha(material_.textPrimary,
                             (hovered ? 0.96f : 0.86f) * settingsOpacity_);
+            const D2D1_COLOR_F iconInk = D2D1::ColorF(
+                1.0f, 1.0f, 1.0f,
+                (selected || hovered ? 1.0f : 0.80f) * settingsOpacity_);
             const float midY = (row.top + row.bottom) * 0.5f;
             DrawSetCategoryIcon(D2D1::Point2F(row.left + 21.0f, midY), 19.0f, i,
-                                AcquireBrush(ink));
+                                AcquireBrush(iconInk));
             if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                 tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -17161,17 +17967,86 @@ class SettingsWindow {
             g_setCatRows[g_setCategoryCount] = ChatHitRect(row, rect);
             ++g_setCategoryCount;
         }
+        target_->FillRectangle(
+            D2D1::RectF(f.sidebarR, T + kHeaderH + 4.0f, f.sidebarR + 1.0f, B - kPadY),
+            AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                   0.10f * settingsOpacity_)));
 
         // ── Content pane: title + hairline + the category's rows ────────────
         const wchar_t* title = kCatLabels[g_setCategory];
         if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             target_->DrawTextW(title, static_cast<UINT32>(wcslen(title)), tf,
-                               D2D1::RectF(f.contentL, T + f.titleTop, f.contentR,
+                               D2D1::RectF(f.contentL, T + f.titleTop, f.contentL + 100.0f,
                                            T + f.titleTop + kTitleH),
                                AcquireBrush(WithAlpha(material_.textPrimary,
                                                       0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        const D2D1_RECT_F resetChip = D2D1::RectF(
+            f.contentL + 105.0f, T + f.titleTop + 4.0f,
+            f.contentL + 152.0f, T + f.titleTop + kTitleH - 4.0f);
+        g_setResetRect = ChatHitRect(resetChip, rect);
+        DrawCard(resetChip, 8.0f, false);
+        if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(L"Reset", 5, tf, resetChip,
+                AcquireBrush(WithAlpha(material_.textSecondary,
+                                       0.85f * settingsOpacity_)),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        const bool searchEditing = g_setEdit.active && g_setEdit.rowId == -2;
+        const std::wstring searchShown =
+            searchEditing ? g_setEdit.text : g_setSearchText;
+        g_setSearchRect = D2D1::RectF(
+            f.contentL + 160.0f, T + f.titleTop + 2.0f,
+            f.contentR, T + f.titleTop + kTitleH - 2.0f);
+        DrawCard(g_setSearchRect, 9.0f, false);
+        if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const D2D1_RECT_F box = D2D1::RectF(
+                g_setSearchRect.left + 10.0f, g_setSearchRect.top,
+                g_setSearchRect.right - 8.0f, g_setSearchRect.bottom);
+            if (searchShown.empty()) {
+                target_->DrawTextW(L"Search settings", 15, tf, box,
+                    AcquireBrush(WithAlpha(material_.textTertiary,
+                                           0.72f * settingsOpacity_)),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            } else {
+                if (g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
+                    const size_t a = std::min(g_setEdit.selAnchor, g_setEdit.caret);
+                    const size_t b = std::max(g_setEdit.selAnchor, g_setEdit.caret);
+                    const float x0 = box.left + MeasureAdvance(searchShown.substr(0, a), tf);
+                    const float x1 = box.left + MeasureAdvance(searchShown.substr(0, b), tf);
+                    target_->FillRectangle(
+                        D2D1::RectF(x0, box.top + 3.0f, x1, box.bottom - 3.0f),
+                        AcquireBrush(WithAlpha(material_.textPrimary,
+                                               0.24f * settingsOpacity_)));
+                }
+                target_->DrawTextW(searchShown.c_str(),
+                    static_cast<UINT32>(searchShown.size()), tf, box,
+                    AcquireBrush(WithAlpha(material_.textPrimary,
+                                           0.94f * settingsOpacity_)),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                if (searchEditing &&
+                    std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55) {
+                    const float cx = std::min(box.right - 1.0f,
+                        box.left + MeasureAdvance(
+                            searchShown.substr(0, std::min(g_setEdit.caret, searchShown.size())), tf));
+                    target_->DrawLine(D2D1::Point2F(cx, box.top + 4.0f),
+                                      D2D1::Point2F(cx, box.bottom - 4.0f),
+                                      AcquireBrush(WithAlpha(material_.textPrimary,
+                                                             0.9f * settingsOpacity_)),
+                                      1.5f);
+                }
+            }
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
         target_->FillRectangle(
             D2D1::RectF(f.contentL, T + f.titleTop + kTitleH + 4.0f, f.contentR,
@@ -17186,6 +18061,14 @@ class SettingsWindow {
             return;   // categories fill in as their widgets land
         }
 
+        // External edits (Windhawk or the +/X buttons) also animate into place.
+        if (!g_setTabDragging) {
+            const std::vector<int> full = FullTabOrder(settings.tabIds);
+            if (g_setTabToOrder != full) SetTabOrderAnimation(full, now);
+        }
+        if (!g_setTabToOrder.empty() && now - g_setTabAnimAt < 0.20) {
+            paintAnimUntil_ = now + 0.05;
+        }
         RebuildSetVirtualRows(g_setCategory);   // expand SET_APPLIST rows each frame
         const int virtCount = g_setVRowCount;
         const float contentH = virtCount * (kRowH + kRowGap);
@@ -17194,44 +18077,154 @@ class SettingsWindow {
         g_setScroll[g_setCategory] =
             Clamp(g_setScroll[g_setCategory], 0, static_cast<int>(maxScroll));
         const float scroll = static_cast<float>(g_setScroll[g_setCategory]);
+        g_setTabListTop = pane.top;
         const std::vector<std::wstring> applist = SplitAppList(settings.mediaLaunchCommand);
 
         g_setRowCount = 0;
         g_setMenuAnchorRect = D2D1_RECT_F{};
         target_->PushAxisAlignedClip(pane, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         for (int i = 0; i < virtCount; ++i) {
-            const float rowT = pane.top + i * (kRowH + kRowGap) - scroll;
-            if (rowT + kRowH < pane.top - 0.5f || rowT > pane.bottom + 0.5f) continue;
             const SetRowDef& def = kSetRows[g_setVRows[i].def];
             const int sub = g_setVRows[i].sub;
             const bool applistRow = def.kind == SET_APPLIST;
+            const bool tablistRow = def.kind == SET_TABLIST;
+            // Tab rows ease between their old and new slots; every other row
+            // keeps the plain uniform layout.
+            float rowT = pane.top + i * (kRowH + kRowGap) - scroll;
+            if (tablistRow && ActiveSearchText().empty() &&
+                g_setCategory == SettingsUiLayout::kCategoryCount - 1) {
+                rowT = pane.top + TabSlotForId(sub, now) * (kRowH + kRowGap) - scroll;
+            }
+            if (rowT + kRowH < pane.top - 0.5f || rowT > pane.bottom + 0.5f) continue;
             const bool hovered = (g_setHoverRow == i);
             const D2D1_RECT_F row =
                 D2D1::RectF(pane.left, rowT,
                             pane.right - (maxScroll > 0.5f ? 14.0f : 0.0f),
                             rowT + kRowH);
+            const float midY = (row.top + row.bottom) * 0.5f;
+            if (def.kind != SET_SECTION && !tablistRow) {
+                const wchar_t* tip = RowTooltip(def, settings);
+                if (g_setRowCount < kSetMaxRows) {
+                    g_setInfoRects[g_setRowCount] = {};
+                    g_setInfoStageRects[g_setRowCount] = row;
+                    g_setInfoTips[g_setRowCount] = tip;
+                }
+                if (tip) {
+                    const D2D1_RECT_F infoRect = D2D1::RectF(
+                        row.left + 6.0f, midY - 6.0f, row.left + 18.0f, midY + 6.0f);
+                    const bool infoHot = (g_setInfoHover == g_setRowCount);
+                    target_->FillEllipse(
+                        D2D1::Ellipse(D2D1::Point2F(infoRect.left + 6.0f, midY), 6.0f, 6.0f),
+                        AcquireBrush(WithAlpha(material_.textTertiary,
+                                               (infoHot ? 0.28f : 0.14f) * settingsOpacity_)));
+                    if (IDWriteTextFormat* ifmt = smallTextFormat_.Get()) {
+                        ifmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        ifmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        target_->DrawTextW(L"i", 1, ifmt, infoRect,
+                            AcquireBrush(WithAlpha(material_.textSecondary,
+                                                   (infoHot ? 1.0f : 0.72f) * settingsOpacity_)),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        ifmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        ifmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    }
+                    if (g_setRowCount < kSetMaxRows) {
+                        g_setInfoRects[g_setRowCount] = ChatHitRect(infoRect, rect);
+                    }
+                }
+            }
             if (hovered) {
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(row, 9.0f, 9.0f),
                     AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
                                            0.05f * settingsOpacity_)));
             }
-            const float midY = (row.top + row.bottom) * 0.5f;
             // SET_APPLIST rows label their first entry only; the add row carries
             // its own label inside the box.
             IDWriteTextFormat* labelTf = idleTextFormat_.Get();
-            const bool showLabel = (!applistRow || sub == 0) && labelTf;
+            const bool sectionRow = def.kind == SET_SECTION;
+            if (sectionRow) {
+                if (labelTf) {
+                    labelTf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(def.label, static_cast<UINT32>(wcslen(def.label)), labelTf,
+                        D2D1::RectF(row.left + 6.0f, row.top + 4.0f, row.right - 8.0f,
+                                    row.bottom - 2.0f),
+                        AcquireBrush(WithAlpha(material_.textTertiary,
+                                               0.62f * settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                target_->FillRectangle(
+                    D2D1::RectF(row.left + 6.0f, row.bottom - 2.0f, row.right - 8.0f,
+                                row.bottom - 1.0f),
+                    AcquireBrush(WithAlpha(material_.textTertiary,
+                                           0.16f * settingsOpacity_)));
+                const D2D1_RECT_F clippedSection = D2D1::RectF(
+                    std::max(row.left, pane.left), std::max(row.top, pane.top),
+                    std::min(row.right, pane.right), std::min(row.bottom, pane.bottom));
+                if (g_setRowCount < kSetMaxRows) {
+                    g_setInfoRects[g_setRowCount] = {};
+                    g_setRowRects[g_setRowCount] = ChatHitRect(clippedSection, rect);
+                    g_setRowIds[g_setRowCount] = i;
+                    ++g_setRowCount;
+                }
+                continue;
+            }
+            const bool modified = SetRowModified(def);
+            const bool showLabel = (tablistRow || !applistRow || sub == 0) && labelTf;
+            if (modified && showLabel) {
+                target_->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(row.left + 24.0f, midY), 2.2f, 2.2f),
+                    AcquireBrush(WithAlpha(material_.accent,
+                                           0.95f * settingsOpacity_)));
+            }
             if (showLabel) {
                 labelTf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                target_->DrawTextW(def.label, static_cast<UINT32>(wcslen(def.label)),
-                                   labelTf,
-                                   D2D1::RectF(row.left + 6.0f, row.top,
-                                               row.right - 170.0f, row.bottom),
-                                   AcquireBrush(WithAlpha(material_.textPrimary,
-                                                          (hovered ? 0.96f : 0.88f) *
-                                                              settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                const wchar_t* labelText = tablistRow ? TabLabelForId(sub) : def.label;
+                std::wstring resultLabel;
+                if (!ActiveSearchText().empty() && i < g_setVRowCount &&
+                    g_setVRowCat[i] >= 0 && g_setVRowCat[i] < kCategoryCount) {
+                    resultLabel = std::wstring(kCatLabels[g_setVRowCat[i]]) + L"  ›  " + labelText;
+                } else {
+                    resultLabel = labelText;
+                }
+                const float labelX = row.left + (tablistRow ? 52.0f : (modified ? 34.0f : 28.0f));
+                const D2D1_RECT_F labelBox = D2D1::RectF(labelX, row.top,
+                                                         row.right - 170.0f, row.bottom);
+                const D2D1_COLOR_F labelInk = WithAlpha(material_.textPrimary,
+                    (tablistRow && !TabInLayout(g_setTabDragging ? g_setTabDragOrder
+                                                                  : settings.tabIds, sub)
+                         ? 0.52f : (hovered ? 0.96f : 0.88f)) * settingsOpacity_);
+                const std::wstring query = ActiveSearchText();
+                std::wstring lower = resultLabel;
+                for (wchar_t& c : lower) c = towlower(c);
+                std::wstring qlower = query;
+                for (wchar_t& c : qlower) c = towlower(c);
+                const size_t at = qlower.empty() ? std::wstring::npos : lower.find(qlower);
+                if (at == std::wstring::npos) {
+                    target_->DrawTextW(resultLabel.c_str(),
+                                       static_cast<UINT32>(resultLabel.size()),
+                                       labelTf, labelBox, AcquireBrush(labelInk),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else {
+                    const std::wstring before = resultLabel.substr(0, at);
+                    const std::wstring match = resultLabel.substr(at, query.size());
+                    const std::wstring after = resultLabel.substr(at + query.size());
+                    float x = labelX;
+                    auto drawPiece = [&](const std::wstring& piece, D2D1_COLOR_F ink) {
+                        if (piece.empty()) return;
+                        const float w = MeasureAdvance(piece, labelTf);
+                        target_->DrawTextW(piece.c_str(), static_cast<UINT32>(piece.size()),
+                            labelTf, D2D1::RectF(x, row.top, x + w + 2.0f, row.bottom),
+                            AcquireBrush(ink), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        x += w;
+                    };
+                    drawPiece(before, labelInk);
+                    drawPiece(match, WithAlpha(material_.accent,
+                                               0.98f * settingsOpacity_));
+                    drawPiece(after, labelInk);
+                }
                 labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
 
@@ -17248,6 +18241,49 @@ class SettingsWindow {
                                                               0.8f * settingsOpacity_)));
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+            } else if (tablistRow) {
+                // Icon-only row: a 6-dot drag grip on the left, one +/X toggle
+                // on the right. While dragging, the preview order is painted.
+                const std::vector<int>& shownIds =
+                    g_setTabDragging ? g_setTabDragOrder : settings.tabIds;
+                const bool present = TabInLayout(shownIds, sub);
+                ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
+                    material_.textSecondary, (present ? 0.90f : 0.55f) * settingsOpacity_));
+                if (present) {
+                    const D2D1_RECT_F grip = D2D1::RectF(
+                        row.left + 30.0f, midY - 11.0f, row.left + 46.0f, midY + 11.0f);
+                    if (ink) {
+                        for (int col = 0; col < 2; ++col) {
+                            for (int dot = 0; dot < 3; ++dot) {
+                                const D2D1_POINT_2F p = D2D1::Point2F(
+                                    grip.left + 4.0f + col * 8.0f,
+                                    midY - 5.0f + dot * 5.0f);
+                                target_->FillEllipse(D2D1::Ellipse(p, 1.7f, 1.7f), ink);
+                            }
+                        }
+                    }
+                }
+                const D2D1_RECT_F toggle = D2D1::RectF(
+                    row.right - 30.0f, midY - 11.0f, row.right - 4.0f, midY + 11.0f);
+                DrawCard(toggle, 8.0f, false);
+                if (ink) {
+                    const float bx = (toggle.left + toggle.right) * 0.5f;
+                    const float arm = 5.0f, th = 1.6f;
+                    const D2D1_RECT_F bar =
+                        D2D1::RectF(bx - arm, midY - th, bx + arm, midY + th);
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(bar, th, th), ink);
+                    if (!present) {   // plus to add, minus bar to remove
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(
+                                D2D1::RectF(bx - th, midY - arm, bx + th, midY + arm),
+                                th, th),
+                            ink);
+                    }
+                }
+                if (g_setRowCount < kSetMaxRows) {
+                    g_setTabToggleRects[g_setRowCount] = ChatHitRect(toggle, rect);
                 }
             } else if (def.kind == SET_TOGGLE) {
                 const bool on = settings.*(def.b);
@@ -17358,6 +18394,14 @@ class SettingsWindow {
                 }
                 paintAnimUntil_ = now + 0.05;   // keep the caret ticking
             } else if (def.kind == SET_CHOICE) {
+                if (def.setKey && wcscmp(def.setKey, L"Set.Themes.AccentColorMode") == 0) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(
+                            D2D1::RectF(row.right - 170.0f, midY - 8.0f,
+                                        row.right - 154.0f, midY + 8.0f), 4.0f, 4.0f),
+                        AcquireBrush(WithAlpha(material_.accent,
+                                               0.95f * settingsOpacity_)));
+                }
                 const int cur = SetDdCurrent(def.dd);
                 const wchar_t* val =
                     def.dd == SET_DD_THEME
@@ -17366,7 +18410,12 @@ class SettingsWindow {
                         : def.dd == SET_DD_MODEL
                             ? settings.lookupModel.c_str()
                             : kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
-                const D2D1_RECT_F chip = D2D1::RectF(row.right - 150.0f, midY - 11.0f,
+                float chipW = 146.0f;
+                if (labelTf) {
+                    chipW = Clamp(MeasureAdvance(val, labelTf) + 26.0f, 96.0f, 300.0f);
+                    if (!ActiveSearchText().empty()) chipW = 146.0f;
+                }
+                const D2D1_RECT_F chip = D2D1::RectF(row.right - 4.0f - chipW, midY - 11.0f,
                                                      row.right - 4.0f, midY + 11.0f);
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(chip, 10.0f, 10.0f),
@@ -17406,6 +18455,19 @@ class SettingsWindow {
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                if (def.setKey && wcscmp(def.setKey, L"Set.Themes.TextScale") == 0 &&
+                    labelTf) {
+                    const D2D1_RECT_F chip = D2D1::RectF(
+                        row.left + 260.0f, midY - 10.0f, row.left + 292.0f, midY + 10.0f);
+                    labelTf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(L"Aa", 2, labelTf, chip,
+                        AcquireBrush(WithAlpha(material_.textPrimary,
+                                               0.90f * settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    labelTf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
                 if (g_setRowCount < kSetMaxRows) {
                     g_setSliderRects[g_setRowCount] =
@@ -17485,6 +18547,75 @@ class SettingsWindow {
         }
         target_->PopAxisAlignedClip();
 
+        // The mouse handler publishes the hover index; the rows may have been
+        // rebuilt since, so resolve the tip against the freshly published rows.
+        if (g_setInfoHover >= 0 && g_setInfoHover < g_setRowCount &&
+            g_setInfoTips[g_setInfoHover]) {
+            g_setTooltipText = g_setInfoTips[g_setInfoHover];
+            g_setTooltipRow = g_setInfoStageRects[g_setInfoHover];
+        } else {
+            g_setTooltipText = nullptr;
+            g_setInfoHover = -1;
+        }
+        // Hover tooltip: a short explanation of what the row actually changes.
+        if (g_setTooltipText && g_setTooltipRow.right > g_setTooltipRow.left &&
+            idleTextFormat_.Get()) {
+            IDWriteTextFormat* tf = idleTextFormat_.Get();
+            const float tw = std::min(420.0f, MeasureAdvance(g_setTooltipText, tf) + 36.0f);
+            const float th = 46.0f;
+            const float tx = pane.right - tw - 8.0f;
+            const float ty = Clamp(g_setTooltipRow.top - 8.0f, pane.top + 2.0f,
+                                   pane.bottom - th - 2.0f);
+            const D2D1_RECT_F tipRect = D2D1::RectF(tx, ty, tx + tw, ty + th);
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(tipRect, 10.0f, 10.0f),
+                AcquireBrush(D2D1::ColorF(0.085f, 0.085f, 0.095f, 1.0f)));
+            target_->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(tipRect.left + 0.5f, tipRect.top + 0.5f,
+                                              tipRect.right - 0.5f, tipRect.bottom - 0.5f),
+                                  10.0f, 10.0f),
+                AcquireBrush(WithAlpha(material_.hairline,
+                                       material_.hairline.a * settingsOpacity_)),
+                1.0f);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(g_setTooltipText,
+                static_cast<UINT32>(wcslen(g_setTooltipText)), tf,
+                D2D1::RectF(tx + 18.0f, ty, tipRect.right - 18.0f, tipRect.bottom),
+                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f)),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+
+        // Undo toast for tab edits.
+        if (!g_setTabUndoOrder.empty() && now - g_setTabUndoAt < 5.0 &&
+            idleTextFormat_.Get()) {
+            IDWriteTextFormat* tf = idleTextFormat_.Get();
+            const D2D1_RECT_F toast = D2D1::RectF(
+                f.contentL, B - kPadY - 34.0f, f.contentR - 100.0f, B - kPadY);
+            DrawCard(toast, 9.0f, false);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(L"Tabs changed", 12, tf,
+                D2D1::RectF(toast.left + 12.0f, toast.top, toast.right - 8.0f, toast.bottom),
+                AcquireBrush(WithAlpha(material_.textSecondary,
+                                       0.92f * settingsOpacity_)),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const D2D1_RECT_F undoChip = D2D1::RectF(
+                f.contentR - 92.0f, toast.top, f.contentR, toast.bottom);
+            g_setUndoRect = ChatHitRect(undoChip, rect);
+            DrawCard(undoChip, 9.0f, false);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            target_->DrawTextW(L"Undo", 4, tf, undoChip,
+                AcquireBrush(WithAlpha(material_.textPrimary,
+                                       0.95f * settingsOpacity_)),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        } else {
+            g_setUndoRect = {};
+        }
+
         if (maxScroll > 0.5f) {
             const float thumbH = std::max(18.0f, viewH * (viewH / contentH));
             const float t = static_cast<float>(g_setScroll[g_setCategory]) / maxScroll;
@@ -17516,6 +18647,15 @@ class SettingsWindow {
                 SetBothMouseLeaves();
                 const int x = GET_X_LPARAM(lParam);
                 const int y = GET_Y_LPARAM(lParam);
+                if (g_setTabPressPending && !g_setTabDragging &&
+                    std::abs(y - g_setTabPressY) >= 6) {
+                    BeginTabDrag(g_setTabPressId);
+                    g_setTabPressPending = false;
+                }
+                if (g_setTabDragging) {
+                    UpdateTabDrag(y);
+                    return 0;
+                }
                 if (g_setDragging) {
                     if (g_setDragRow >= 0 && g_setDragRow < g_setRowCount &&
                         g_setSliderRects[g_setDragRow].right >
@@ -17527,6 +18667,22 @@ class SettingsWindow {
                         g_layoutDirty = true;
                     }
                     return 0;
+                }
+                int infoHit = -1;
+                for (int i = 0; i < g_setRowCount && i < kSetMaxRows; ++i) {
+                    const D2D1_RECT_F& r = g_setInfoRects[i];
+                    if (r.right > r.left && x >= r.left && x <= r.right &&
+                        y >= r.top && y <= r.bottom) { infoHit = i; break; }
+                }
+                if (infoHit != g_setInfoHover) {
+                    g_setInfoHover = infoHit;
+                    if (infoHit >= 0) {
+                        g_setTooltipRow = g_setInfoStageRects[infoHit];
+                        g_setTooltipText = g_setInfoTips[infoHit];
+                    } else {
+                        g_setTooltipText = nullptr;
+                    }
+                    g_layoutDirty = true;
                 }
                 const SetHit h = SettingsTabHitTest(x, y);
                 const int nc = h.action == 1 ? h.category : -1;
@@ -17545,6 +18701,8 @@ class SettingsWindow {
                 g_setHoverCat = -1;
                 g_setHoverRow = -1;
                 g_setCloseHover = false;
+                g_setInfoHover = -1;
+                g_setTooltipText = nullptr;
                 return 0;
             case WM_LBUTTONDOWN: {
                 const int x = GET_X_LPARAM(lParam);
@@ -17555,6 +18713,17 @@ class SettingsWindow {
                 return 0;
             }
             case WM_LBUTTONUP: {
+                if (g_setTabDragging) {
+                    CommitTabDrag();
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    return 0;
+                }
+                if (g_setTabPressPending) {
+                    g_setTabPressPending = false;
+                    g_setTabPressId = -1;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    return 0;
+                }
                 if (g_setDragging) {
                     if (g_setDragRow >= 0 && g_setDragRow < g_setVRowCount) {
                         const SetRowDef& def = kSetRows[g_setVRows[g_setDragRow].def];
@@ -17609,11 +18778,19 @@ class SettingsWindow {
                 return 0;
             case WM_KEYDOWN:
                 if (HandleSettingsEditKeyDown(hwnd, wParam)) return 0;
-                if (wParam == VK_ESCAPE) Hide();
+                if (wParam == 'F' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                    BeginSearchEdit(hwnd);
+                    if (!g_setEdit.text.empty()) {
+                        SetSettingsSelection(g_setEdit, 0, g_setEdit.text.size());
+                    }
+                    g_layoutDirty = true;
+                    return 0;
+                }
                 return 0;
             case WM_KILLFOCUS:
-                // Outside click / Alt-Tab: commit and dismiss, like a menu.
-                Hide();
+                // Modeless now: only the X closes the popup. Commit an open
+                // edit when focus leaves, but never dismiss the window itself.
+                CommitSettingsEdit(hwnd, false);
                 return 0;
             case WM_SETCURSOR: {
                 if (LOWORD(lParam) == HTCLIENT) {
@@ -17621,6 +18798,18 @@ class SettingsWindow {
                     GetCursorPos(&pt);
                     ScreenToClient(hwnd, &pt);
                     const SetHit h = SettingsTabHitTest(pt.x, pt.y);
+                    for (int i = 0; i < g_setRowCount && i < kSetMaxRows; ++i) {
+                        const D2D1_RECT_F& r = g_setInfoRects[i];
+                        if (r.right > r.left && pt.x >= r.left && pt.x <= r.right &&
+                            pt.y >= r.top && pt.y <= r.bottom) {
+                            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                            return TRUE;
+                        }
+                    }
+                    if (h.action == 4) {
+                        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                        return TRUE;
+                    }
                     if (h.action == 2 && h.row >= 0 && h.row < g_setVRowCount &&
                         (kSetRows[g_setVRows[h.row].def].kind == SET_FIELD ||
                          (kSetRows[g_setVRows[h.row].def].kind == SET_APPLIST &&
@@ -17702,7 +18891,8 @@ void ToggleEndpointMute() {
 
 // Shared by the scrubber's live drag updates and its on-release commit.
 void SeekMediaToTicks(int64_t targetTicks) {
-    RunDetached([targetTicks]() {
+    const int64_t generation = g_seekGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+    RunDetached([targetTicks, generation]() {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         try {
             using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
@@ -17723,7 +18913,10 @@ void SeekMediaToTicks(int64_t targetTicks) {
                 }
                 if (!session) session = manager.GetCurrentSession();
 
-                if (session) {
+                // Several live seeks can be in flight during one drag. Only the
+                // newest one may actually move playback, otherwise an older,
+                // slower request can land after the release seek.
+                if (session && g_seekGeneration.load(std::memory_order_relaxed) == generation) {
                     session.TryChangePlaybackPositionAsync(targetTicks).get();
                 }
             }
@@ -17736,6 +18929,27 @@ void SeekMediaToTicks(int64_t targetTicks) {
 // Resolves the SMTC session matching the island's current media source, falling
 // back to whatever Windows reports as the current session. Must be called on a
 // thread with an initialised apartment.
+// Commits the current drag position and mirrors it into local state so the
+// time labels and synced lyrics follow the seek immediately.
+void CommitScrub() {
+    if (!g_scrubbing.exchange(false)) return;
+    const float finalFraction = Clamp(g_scrubDragFraction.load(std::memory_order_relaxed),
+                                      0.0f, 1.0f);
+    int64_t endTicks = 0;
+    {
+        std::lock_guard lock(g_stateMutex);
+        endTicks = g_state.media.endTicks;
+    }
+    if (endTicks > 0) {
+        const int64_t targetTicks = static_cast<int64_t>(finalFraction * endTicks);
+        SeekMediaToTicks(targetTicks);
+        std::lock_guard lock(g_stateMutex);
+        g_state.media.positionTicks = targetTicks;
+        g_state.media.lastUpdatedTicks = GetTickCount64();
+    }
+    g_layoutDirty = true;
+}
+
 winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession ResolveMediaSession() {
     using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
     auto manager = Manager::RequestAsync().get();
@@ -21642,6 +22856,10 @@ class Renderer {
                         }
                     }
 
+                    const float centeredW = std::max(1.0f, std::min(textWidth, availableWidth));
+                    activeLineRect.left = (lineRect.left + lineRect.right - centeredW) * 0.5f;
+                    activeLineRect.right = activeLineRect.left + centeredW;
+
                     if (karaokeProgress >= 0.0f) {
                         const float renderedTextWidth =
                             (drawFormat == lyricsActiveFitTextFormat_.Get())
@@ -21742,7 +22960,11 @@ class Renderer {
                 const float dimOpacity = kMaxNeighborOpacity * (1.0f - activeBlend) * edgeFade;
                 if (dimOpacity > 0.01f) {
                     mutedBrush_->SetOpacity(dimOpacity);
-                    target_->DrawTextW(toDraw, toDrawLen, textFormat_.Get(), lineRect,
+                    const float dw = std::min(std::max(1.0f, MeasureAdvance(toDraw, textFormat_.Get())),
+                                              bodyRect.right - bodyRect.left);
+                    const float dx = (bodyRect.left + bodyRect.right - dw) * 0.5f;
+                    target_->DrawTextW(toDraw, toDrawLen, textFormat_.Get(),
+                                       D2D1::RectF(dx, lineRect.top, dx + dw, lineRect.bottom),
                                        mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
             }
@@ -21750,20 +22972,48 @@ class Renderer {
             textBrush_->SetOpacity(0.96f);
             mutedBrush_->SetOpacity(0.75f);
         } else {
-            // Unsynced (plain) lyrics: a simple static list.
+            // Plain lyrics: a wheel-scrollable list with a soft focus fade.
             const float lineHeight = 19.0f * scale;
-            const size_t maxLines = std::min<size_t>(
-                state.lyrics.lines.size(),
-                static_cast<size_t>((bodyRect.bottom - bodyRect.top) / lineHeight));
-
-            textBrush_->SetOpacity(0.82f);
-            for (size_t i = 0; i < maxLines; ++i) {
-                D2D1_RECT_F lineRect = D2D1::RectF(
-                    bodyRect.left, bodyRect.top + i * lineHeight,
-                    bodyRect.right, bodyRect.top + (i + 1) * lineHeight);
+            const std::wstring trackKey =
+                state.lyrics.matchedArtist + L"|" + state.lyrics.matchedTitle;
+            if (trackKey != plainLyricsTrack_) {
+                plainLyricsTrack_ = trackKey;
+                plainLyricsPos_ = 0.0f;
+                g_plainLyricsScroll = 0;
+            }
+            const size_t visible = std::max<size_t>(1, static_cast<size_t>(
+                (bodyRect.bottom - bodyRect.top) / std::max(1.0f, lineHeight)));
+            g_plainLyricsVisible = static_cast<int>(visible);
+            const int maxScroll = std::max(0,
+                static_cast<int>(state.lyrics.lines.size()) - static_cast<int>(visible));
+            g_plainLyricsScroll = Clamp(g_plainLyricsScroll, 0, maxScroll);
+            const float targetPos = static_cast<float>(g_plainLyricsScroll);
+            plainLyricsPos_ += (targetPos - plainLyricsPos_) *
+                               (1.0f - std::exp(-static_cast<float>(uiStateDt_) / 0.10f));
+            if (std::fabs(targetPos - plainLyricsPos_) < 0.01f) plainLyricsPos_ = targetPos;
+            else g_layoutDirty = true;
+            const size_t first = static_cast<size_t>(
+                Clamp(static_cast<int>(std::floor(plainLyricsPos_)), 0, maxScroll));
+            const size_t last = std::min(state.lyrics.lines.size(), first + visible + 1);
+            for (size_t i = first; i < last; ++i) {
+                const float y = bodyRect.top +
+                    (static_cast<float>(i) - plainLyricsPos_) * lineHeight;
+                if (y + lineHeight < bodyRect.top || y > bodyRect.bottom) continue;
+                const float fade = SmoothStep01(Clamp(
+                    (y + lineHeight - bodyRect.top) / std::max(1.0f, lineHeight * 1.5f),
+                    0.0f, 1.0f)) *
+                    SmoothStep01(Clamp(
+                        (bodyRect.bottom - y) / std::max(1.0f, lineHeight * 1.5f),
+                        0.0f, 1.0f));
                 const std::wstring& line = state.lyrics.lines[i].text;
-                target_->DrawTextW(line.c_str(), static_cast<UINT32>(line.size()), textFormat_.Get(),
-                                   lineRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                const float lw = std::min(std::max(1.0f, MeasureAdvance(line, textFormat_.Get())),
+                                          bodyRect.right - bodyRect.left);
+                const float lx = (bodyRect.left + bodyRect.right - lw) * 0.5f;
+                const D2D1_RECT_F lineRect = D2D1::RectF(lx, y, lx + lw, y + lineHeight);
+                textBrush_->SetOpacity(0.82f * fade);
+                target_->DrawTextW(line.c_str(), static_cast<UINT32>(line.size()),
+                                   textFormat_.Get(), lineRect, textBrush_.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             textBrush_->SetOpacity(0.96f);
         }
@@ -21864,8 +23114,9 @@ class Renderer {
         // text width here is why the pill stayed narrow while its hit box grew.
         const HomeChromeRects chrome = HomeChromeBuild(
             rect, g_isDnDActive.load(std::memory_order_relaxed), batteryOn,
-            btOn, todosLeft > 0, true, batteryContentW, btContentW,
-            todosContentW, nowContentW);
+            btOn, todosLeft > 0 && TabIndexOfId(settings, 2) >= 0,
+            TabIndexOfId(settings, 1) >= 0,
+            batteryContentW, btContentW, todosContentW, nowContentW);
         const float chromeCy = (chrome.gear.top + chrome.gear.bottom) * 0.5f;
 
         if (chrome.nowVisible) {
@@ -22954,8 +24205,8 @@ class Renderer {
     void DrawDock(D2D1_RECT_F rect, const Settings& settings, int tabIdx,
                   const std::vector<int>& activeTabs) {
         int ids[8]; int n = 0;
-        for (int t : DockLayout::kDockTabs) {
-            if (TabIndexOfId(settings, t) >= 0 && n < 8) ids[n++] = t;
+        for (int t : settings.tabIds) {
+            if (n < 8) ids[n++] = t;
         }
         // The settings gear used to ride here as a pseudo-slot; it moved to the
         // home tab's corner (DrawTimeDashboard + HomeTabHitTest).
@@ -26298,6 +27549,50 @@ class Renderer {
         target_->SetTransform(lyOld);
     }
 
+    void DrawPlainLyricsWindow(D2D1_RECT_F area, const SharedState& state,
+                               float lineHeight, IDWriteTextFormat* fmt,
+                               D2D1_COLOR_F ink) {
+        if (!fmt || !state.lyrics.hasData || state.lyrics.lines.empty()) return;
+        const std::wstring key = state.lyrics.matchedArtist + L"|" + state.lyrics.matchedTitle;
+        if (key != plainLyricsTrack_) {
+            plainLyricsTrack_ = key;
+            plainLyricsPos_ = 0.0f;
+            g_plainLyricsScroll = 0;
+        }
+        const size_t visible = std::max<size_t>(1, static_cast<size_t>(
+            (area.bottom - area.top) / std::max(1.0f, lineHeight)));
+        g_plainLyricsVisible = static_cast<int>(visible);
+        const int maxScroll = std::max(0,
+            static_cast<int>(state.lyrics.lines.size()) - static_cast<int>(visible));
+        g_plainLyricsScroll = Clamp(g_plainLyricsScroll, 0, maxScroll);
+        const float target = static_cast<float>(g_plainLyricsScroll);
+        plainLyricsPos_ += (target - plainLyricsPos_) *
+                           (1.0f - std::exp(-static_cast<float>(uiStateDt_) / 0.10f));
+        if (std::fabs(target - plainLyricsPos_) < 0.01f) plainLyricsPos_ = target;
+        else g_layoutDirty = true;
+        const size_t first = static_cast<size_t>(
+            Clamp(static_cast<int>(std::floor(plainLyricsPos_)), 0, maxScroll));
+        const size_t last = std::min(state.lyrics.lines.size(), first + visible + 1);
+        for (size_t i = first; i < last; ++i) {
+            const float y = area.top + (static_cast<float>(i) - plainLyricsPos_) * lineHeight;
+            if (y + lineHeight < area.top || y > area.bottom) continue;
+            const float fade = SmoothStep01(Clamp(
+                (y + lineHeight - area.top) / std::max(1.0f, lineHeight * 1.5f), 0.0f, 1.0f)) *
+                SmoothStep01(Clamp(
+                    (area.bottom - y) / std::max(1.0f, lineHeight * 1.5f), 0.0f, 1.0f));
+            if (fade <= 0.01f) continue;
+            const std::wstring& text = state.lyrics.lines[i].text;
+            if (text.empty()) continue;
+            const float lw = std::min(std::max(1.0f, MeasureAdvance(text, fmt)),
+                                      area.right - area.left);
+            const float lx = (area.left + area.right - lw) * 0.5f;
+            target_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt,
+                D2D1::RectF(lx, y, lx + lw, y + lineHeight),
+                AcquireBrush(WithAlpha(ink, ink.a * fade * 0.90f)),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
     void EnsureImmersiveFormat(const Settings& settings) {
         const float ts = Clamp(settings.textScale, 0.7f, 1.6f);
         if (immFormat_ && std::fabs(immFmtScale_ - ts) < 0.001f && immFmtFamily_ == settings.fontFamily) {
@@ -26354,10 +27649,10 @@ class Renderer {
             D2D1::RectF(rect.left + 14.0f, zoneTop, rect.right - 14.0f, zoneBottom),
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const auto& lines = state.lyrics.lines;
-        const bool usable = state.lyrics.hasData && state.lyrics.synced && !lines.empty() &&
+        const bool hasAny = state.lyrics.hasData && !lines.empty() &&
                             state.lyrics.matchedTitle == state.media.title &&
                             state.lyrics.matchedArtist == state.media.artist;
-        if (!usable) {
+        if (!hasAny) {
             immCache_.clear();
             immTrackKey_.clear();
             const wchar_t* msg = state.lyrics.fetching ? Loc(L"Fetching lyrics...")
@@ -26371,6 +27666,11 @@ class Renderer {
                 target_->DrawTextLayout(D2D1::Point2F(cx - tm.width * 0.5f, cy - tm.height * 0.5f),
                                         layout.Get(), mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
+        } else if (!state.lyrics.synced) {
+            DrawPlainLyricsWindow(
+                D2D1::RectF(rect.left + MediaLayout::kLyricsPadX, zoneTop,
+                            rect.right - MediaLayout::kLyricsPadX, zoneBottom),
+                state, 19.0f, textFormat_.Get(), material_.textPrimary);
         } else {
             EnsureImmersiveFormat(settings);
             double posSec = state.media.positionTicks / 10000000.0;
@@ -26584,12 +27884,11 @@ class Renderer {
         }
 
         const auto& lines = state.lyrics.lines;
-        const bool usable =
-            state.lyrics.hasData && state.lyrics.synced && !lines.empty() &&
-            state.lyrics.matchedTitle == state.media.title &&
-            state.lyrics.matchedArtist == state.media.artist;
+        const bool hasAny = state.lyrics.hasData && !lines.empty() &&
+                            state.lyrics.matchedTitle == state.media.title &&
+                            state.lyrics.matchedArtist == state.media.artist;
 
-        if (!usable) {
+        if (!hasAny) {
             sideLyricIdx_ = -2;
             sideLyricCur_ = CollapsedLyricLine{};
             sideLyricPrev_ = CollapsedLyricLine{};
@@ -26607,6 +27906,13 @@ class Renderer {
                     D2D1::Point2F(textLeft, (area.top + area.bottom) * 0.5f - tm.height * 0.5f),
                     layout.Get(), mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
+        } else if (!state.lyrics.synced) {
+            sideLyricIdx_ = -2;
+            sideLyricCur_ = CollapsedLyricLine{};
+            sideLyricPrev_ = CollapsedLyricLine{};
+            DrawPlainLyricsWindow(
+                D2D1::RectF(textLeft, area.top + 46.0f, textLeft + textW, area.bottom - 8.0f),
+                state, 19.0f, smallTextFormat_.Get(), material_.textPrimary);
         } else {
             // Same position math as the Lyrics tab, including the lookahead nudge.
             double posSec = state.media.positionTicks / 10000000.0;
@@ -30229,6 +31535,8 @@ class Renderer {
     float homeAppChevron_ = 0.0f;
     double homeAppChevronAt_ = 0.0;
     LinearGradientSlot immKaraokeGrad_;
+    float plainLyricsPos_ = 0.0f;
+    std::wstring plainLyricsTrack_;
     float lyricsScrollPos_ = 0.0f;
     float lyricsScrollAnimStartPos_ = 0.0f;
     float lyricsScrollAnimTargetPos_ = 0.0f;
@@ -31539,9 +32847,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             if (g_scrubbing.load()) {
                 const MediaContentPoint cp = MediaContentFromClient(xPos, yPos);
-                const float fraction = MediaScrubFractionUnbounded(cp);
+                float fraction = MediaScrubFractionUnbounded(cp);
                 if (fraction < 0.0f) {
-                    return 0;
+                    // Media geometry can briefly vanish while the card collapses;
+                    // keep the last dragged spot so the seek still commits.
+                    fraction = g_scrubDragFraction.load(std::memory_order_relaxed);
+                    if (fraction < 0.0f) return 0;
                 }
                 g_scrubDragFraction.store(fraction, std::memory_order_relaxed);
                 g_layoutDirty = true;
@@ -31555,8 +32866,13 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         endTicks = g_state.media.endTicks;
                     }
                     if (endTicks > 0) {
-                        SeekMediaToTicks(static_cast<int64_t>(fraction * endTicks));
+                        const int64_t targetTicks = static_cast<int64_t>(fraction * endTicks);
+                        SeekMediaToTicks(targetTicks);
+                        std::lock_guard lock(g_stateMutex);
+                        g_state.media.positionTicks = targetTicks;
+                        g_state.media.lastUpdatedTicks = GetTickCount64();
                     }
+                    g_layoutDirty = true;
                 }
                 return 0;
             }
@@ -31729,9 +33045,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
-                if (g_scrubbing.exchange(false)) {
-                    g_layoutDirty = true;
-                }
+                CommitScrub();
                 if (g_setDragging) {
                     g_setDragging = false;
                     g_setDragRow = -1;
@@ -31770,23 +33084,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
 
                 if (g_scrubbing.load()) {
-                    g_scrubbing = false;
+                    CommitScrub();
                     ReleaseCapture();
-
-                    const float finalFraction = Clamp(g_scrubDragFraction.load(std::memory_order_relaxed), 0.0f, 1.0f);
-                    int64_t endTicks = 0;
-                    {
-                        std::lock_guard lock(g_stateMutex);
-                        endTicks = g_state.media.endTicks;
-                    }
-                    if (endTicks > 0) {
-                        const int64_t targetTicks = static_cast<int64_t>(finalFraction * endTicks);
-                        SeekMediaToTicks(targetTicks);
-                        std::lock_guard lock(g_stateMutex);
-                        g_state.media.positionTicks = targetTicks;
-                        g_state.media.lastUpdatedTicks = GetTickCount64();
-                    }
-                    g_layoutDirty = true;
                     return 0;
                 }
 
@@ -32150,6 +33449,45 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (tabId == 6) {
                     // Chat: the wheel scrolls the transcript, not the tabs.
                     if (HandleChatWheel(wpt.x, wpt.y, delta)) return 0;
+                } else if (tabId == 1) {
+                    const bool lyricsView = g_immersiveMixPub.load(std::memory_order_relaxed) > 0.5f ||
+                                            g_settings.mediaTabLyrics;
+                    SharedState ls;
+                    {
+                        std::lock_guard<std::mutex> lock(g_stateMutex);
+                        ls.lyrics = g_state.lyrics;
+                        ls.media = g_state.media;
+                    }
+                    if (lyricsView && ls.lyrics.hasData && !ls.lyrics.synced &&
+                        !ls.lyrics.lines.empty() &&
+                        ls.lyrics.matchedTitle == ls.media.title &&
+                        ls.lyrics.matchedArtist == ls.media.artist) {
+                        const int maxScroll = std::max(0,
+                            static_cast<int>(ls.lyrics.lines.size()) -
+                            std::max(1, g_plainLyricsVisible));
+                        if (maxScroll > 0) {
+                            g_plainLyricsScroll = Clamp(g_plainLyricsScroll - notches, 0, maxScroll);
+                            g_layoutDirty = true;
+                            return 0;
+                        }
+                    }
+                } else if (tabId == 5) {
+                    SharedState ls;
+                    {
+                        std::lock_guard<std::mutex> lock(g_stateMutex);
+                        ls.lyrics = g_state.lyrics;
+                    }
+                    if (ls.lyrics.hasData && !ls.lyrics.synced && !ls.lyrics.lines.empty()) {
+                        const int visible = std::max(1, g_plainLyricsVisible);
+                        const int maxScroll = std::max(0,
+                            static_cast<int>(ls.lyrics.lines.size()) - visible);
+                        if (maxScroll > 0) {
+                            g_plainLyricsScroll = Clamp(g_plainLyricsScroll - notches,
+                                                        0, maxScroll);
+                            g_layoutDirty = true;
+                            return 0;
+                        }
+                    }
                 } else if (tabId == 2) {
                     const MediaContentPoint pp = PanelContentFromClient(wpt.x, wpt.y, 2);
                     const float rowsTop = CalendarLayout::kPadY + CalendarLayout::kHeaderH + 6.0f;
