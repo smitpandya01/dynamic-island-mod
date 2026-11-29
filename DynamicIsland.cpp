@@ -864,6 +864,11 @@ namespace ChatMini {
     constexpr float kTurnGap = 9.0f;
     constexpr float kMaxBubbleFrac = 0.92f;
 
+    // The launcher state the hotkey opens: the composer and its footer only,
+    // no transcript. Pressing Enter promotes the card to kHeight so the answer
+    // has somewhere to land.
+    constexpr float kLauncherHeight = kPadTop + kInputH + kGap + kHintH + kPadBottom;
+
     constexpr float InputTop() { return kPadTop; }
     constexpr float InputBottom() { return kPadTop + kInputH; }
     constexpr float TranscriptTop() { return kPadTop + kInputH + kGap; }
@@ -890,7 +895,9 @@ namespace ChatMini {
         f.width = std::max(w, 1.0f);
         f.height = std::max(h, 1.0f);
         f.padX = std::max(10.0f, std::min(kPadX, f.width * 0.035f));
-        f.inputH = f.height < 150.0f ? 32.0f : kInputH;
+        // The launcher (75 px) must keep the real 36 px composer; only the
+        // first frames of the open spring are shorter than this.
+        f.inputH = f.height < 64.0f ? 30.0f : kInputH;
         f.hintTop = f.height - kPadBottom - f.hintH;
         f.transcriptTop = f.inputTop + f.inputH + kGap;
         f.transcriptBottom = std::max(f.transcriptTop, f.hintTop - 4.0f);
@@ -1786,10 +1793,15 @@ constexpr int kChatHistoryVisible = 15;      // ...and the page can show all of 
 // tab (or the next launch) starts a fresh session and archives the old one.
 constexpr double kChatSessionIdleSec = 300.0;
 bool g_chatHistoryOpen = false;
+double g_chatSessionResetAt = -1e9;   // last "New chat" / idle reset, for the fade-in
 
 // Which of the two chat surfaces is on screen. Mini is the launcher-style card the
 // hotkey opens; the tab is the full transcript. Same conversation either way.
 std::atomic<bool> g_chatMini{false};
+// The compact card has two heights: the launcher the hotkey opens (composer +
+// footer only) and the full 186 px card that Enter promotes it to so the
+// answer has a transcript to land in.
+std::atomic<bool> g_chatMiniExpanded{false};
 // The chat's own "is a surface up" latch. It deliberately does not ride on
 // g_clickExpanded/g_pinnedExpanded: those belong to the island's hover and
 // docking state machine and get cleared by paths that have nothing to do with
@@ -2600,7 +2612,9 @@ void ExpandedTabContentSize(const Settings& settings, int tabId, bool lyricsPane
     } else if (tabId == 6) {
         if (ChatMiniMode()) {
             w = ChatMini::kWidth;
-            h = ChatMini::kHeight;
+            h = g_chatMiniExpanded.load(std::memory_order_relaxed)
+                    ? ChatMini::kHeight
+                    : ChatMini::kLauncherHeight;
         } else {
             w = ChatLayout::kWidth;
             h = ChatLayout::kHeight;
@@ -12890,6 +12904,7 @@ void InsertIntoLookupField(const std::wstring& raw) {
 // Ctrl+Alt+Space in AI mode: open the Ask tab of the shared conversation instead
 // of the old one-shot panel. Pressing it again tucks the island back down.
 bool ChatTabIsOpen();      // defined with the chat state, after this
+void ChatSyncKeyboard(bool reassert);
 void ChatCloseSurface();
 void ChatTouch();
 
@@ -13148,6 +13163,19 @@ bool ChatTabIsOpen() {
     return g_chatOpen.load() || g_pinnedExpanded.load() || g_clickExpanded.load();
 }
 
+// The full Ask tab is the surface on screen, latch or not. The tab can be
+// selected and expanded (wheel, hover) without the chat latch ever being set,
+// and in that state the composer painted perfectly but ChatSyncKeyboard never
+// grabbed the keyboard -- every keystroke went to the app behind the island.
+// The dock is only painted while the island is expanded, so g_dockHitLive is
+// the honest "the card is up" signal here.
+bool ChatTabOnScreen() {
+    if (!g_settings.aiTab || g_lookupUi.open || g_chatMini.load()) return false;
+    if (ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings)) != 6) return false;
+    return g_chatOpen.load() || g_pinnedExpanded.load() || g_clickExpanded.load() ||
+           g_dockHitLive.load(std::memory_order_relaxed) != 0;
+}
+
 // One place that closes the surface, so no path can leave the latch and the
 // expansion flags disagreeing with each other.
 void ChatCloseSurface();
@@ -13170,7 +13198,11 @@ double g_chatFocusHeldAt = -1e9;       // when the island last actually took foc
 
 void ChatEnterMini(bool mini) {
     if (mini && !g_chatMini.load()) g_chatMiniOpenedAt = NowSeconds();
-    if (mini) ChatMenuClose();   // the dropdown belongs to the full tab's chips
+    if (mini) {
+        ChatMenuClose();   // the dropdown belongs to the full tab's chips
+        // Every hotkey open starts as the launcher; Enter promotes it again.
+        g_chatMiniExpanded.store(false);
+    }
     g_chatSurfaceOpenedAt = NowSeconds();
     g_chatMini.store(mini);
     g_chatOpen.store(true);
@@ -13876,6 +13908,7 @@ void ChatStartNewSession() {
     }
     SaveChatLiveToDisk();   // the new chat is empty until the first question
     g_chatHistoryOpen = false;
+    g_chatSessionResetAt = NowSeconds();
 
     ui.turns.clear();
     ui.draft.clear();
@@ -13930,6 +13963,13 @@ void ChatSubmit(HWND hwnd) {
     if (first == std::wstring::npos) {
         ui.draft.clear();
         ui.caret = 0;
+        // Nothing to send, but a reopened launcher may be hiding a transcript
+        // (or a stream that outlived the card). Enter on an empty launcher
+        // reveals it instead of doing nothing.
+        if (ChatMiniMode() && !g_chatMiniExpanded.load(std::memory_order_relaxed) &&
+            !ui.turns.empty()) {
+            g_chatMiniExpanded.store(true);
+        }
         g_layoutDirty = true;
         return;
     }
@@ -13955,6 +13995,11 @@ void ChatSubmit(HWND hwnd) {
     ui.requestId = 0;          // the pump assigns the real id when it starts
     ui.streaming = true;
     g_chatHistoryOpen = false;  // the new answer should not land under the list
+    if (ChatMiniMode()) {
+        // A sent question needs the transcript: the launcher grows into the full
+        // compact card so the answer has somewhere to land.
+        g_chatMiniExpanded.store(true);
+    }
     ChatTrimHistory();
     ChatMarkTurnsDirty();
 }
@@ -13979,7 +14024,12 @@ void ChatStopStreaming() {
 }
 
 bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
-    if (!ChatTabIsOpen()) return false;
+    if (!ChatTabIsOpen()) {
+        if (!ChatTabOnScreen()) return false;
+        // A keystroke while the full tab is up means the user is in the chat:
+        // adopt the surface instead of dropping the key.
+        g_chatOpen.store(true);
+    }
     ChatTouch();
     ChatUiState& ui = g_chatUi;
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -14090,7 +14140,10 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
 }
 
 bool HandleChatChar(wchar_t ch) {
-    if (!ChatTabIsOpen()) return false;
+    if (!ChatTabIsOpen()) {
+        if (!ChatTabOnScreen()) return false;
+        g_chatOpen.store(true);
+    }
     ChatTouch();
     if (ch < 0x20 && ch != L'\n') return true;   // control keys live in WM_KEYDOWN
     if (ch == 0x7F) return true;
@@ -14182,6 +14235,19 @@ bool HandleChatClick(int x, int y) {
     ChatUiState& ui = g_chatUi;
 
     const bool mini = ChatMiniMode();
+    // A click on the full tab is the moment it becomes an input surface. It can
+    // be on screen without the chat latch (reached with the wheel or by hover),
+    // and then the composer ignored every keystroke because ChatSyncKeyboard
+    // only grabs the keyboard while ChatTabIsOpen() is true. Arm the latch and
+    // re-take the keyboard on the click itself: a user gesture may take the
+    // foreground, while a background grab is refused by Windows.
+    if (!mini) {
+        if (!ChatTabIsOpen() && ChatTabOnScreen()) {
+            g_chatOpen.store(true);
+            ChatTouch();
+        }
+        if (ChatTabIsOpen()) ChatSyncKeyboard(true);
+    }
     // Pills sit a few pixels apart and are small targets, so each one gets a little
     // slack: a click near an edge still lands instead of falling through.
     const auto hitRect = [](const D2D1_RECT_F& r, float px, float py, float pad) {
@@ -14408,6 +14474,10 @@ bool HandleChatWheel(int clientX, int clientY, int delta) {
     const MediaContentPoint pt = ChatPoint(clientX, clientY);
     if (!pt.valid) return false;
     const bool mini = ChatMiniMode();
+    // The launcher is composer + footer only: it has no transcript band, so a
+    // notch over the card has nothing to scroll and must not fall through to the
+    // tab switcher (that used to wheel the island off the Ask tab).
+    if (mini && !g_chatMiniExpanded.load(std::memory_order_relaxed)) return true;
     const float steps = static_cast<float>(delta) / WHEEL_DELTA;
     const auto inside = [&](const D2D1_RECT_F& r) {
         return r.right > r.left && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top &&
@@ -14775,26 +14845,10 @@ HWND g_chatPrevForeground = nullptr;
 bool g_chatKeyboardGrabbed = false;
 bool g_chatFocusConfirmed = false;   // the island really owns the foreground
 
-void ChatSyncKeyboard() {
+void ChatSyncKeyboard(bool reassert) {
     const bool want = ChatTabIsOpen();
-    if (want == g_chatKeyboardGrabbed) return;
-    if (want) {
-        HWND previous = GetForegroundWindow();
-        g_chatPrevForeground = (previous && previous != g_hwnd) ? previous : nullptr;
-        const LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
-        if (ex & WS_EX_NOACTIVATE) {
-            SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
-            // The style change needs a frame change to take effect, otherwise the
-            // window stays unactivatable and the composer never sees a keystroke.
-            SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                             SWP_FRAMECHANGED);
-        }
-        ForceForeground(g_hwnd);
-        g_chatKeyboardGrabbed = true;
-        g_chatFocusConfirmed = (GetForegroundWindow() == g_hwnd);
-        if (g_chatFocusConfirmed) g_chatFocusHeldAt = NowSeconds();
-    } else {
+    if (!want) {
+        if (!g_chatKeyboardGrabbed) return;
         HWND previous = g_chatPrevForeground;
         g_chatPrevForeground = nullptr;
         g_chatKeyboardGrabbed = false;
@@ -14804,7 +14858,28 @@ void ChatSyncKeyboard() {
         if (previous && IsWindow(previous) && IsWindowVisible(previous)) {
             SetForegroundWindow(previous);
         }
+        return;
     }
+    // Hold it already: only an explicit re-take (a click on the card) repeats the
+    // grab. Doing that every frame would fight the user's other windows.
+    if (g_chatKeyboardGrabbed && !reassert) return;
+    if (!g_chatKeyboardGrabbed) {
+        HWND previous = GetForegroundWindow();
+        g_chatPrevForeground = (previous && previous != g_hwnd) ? previous : nullptr;
+    }
+    const LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+    if (ex & WS_EX_NOACTIVATE) {
+        SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        // The style change needs a frame change to take effect, otherwise the
+        // window stays unactivatable and the composer never sees a keystroke.
+        SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED);
+    }
+    ForceForeground(g_hwnd);
+    g_chatKeyboardGrabbed = true;
+    g_chatFocusConfirmed = (GetForegroundWindow() == g_hwnd);
+    if (g_chatFocusConfirmed) g_chatFocusHeldAt = NowSeconds();
 }
 
 // Called once per frame on the render thread: grabs or releases the keyboard,
@@ -14895,7 +14970,7 @@ void ChatPump() {
         }
         chatWasOpen = chatNowOpen;
     }
-    ChatSyncKeyboard();
+    ChatSyncKeyboard(false);
     // Self-healing hotkey: if another app owned the combination when the window was
     // created, RegisterHotKey failed once and was never retried, leaving the chat
     // hotkey permanently dead. Retry quietly every few seconds while it is missing.
@@ -18442,15 +18517,15 @@ struct CollapsedLyricLine {
 // Vibe Design Tips 012, "Solid" material, scaled from its 28px web type to a
 // 560x430 island card: flat fill, no stroke, no shadow, a capsule on one line and
 // an 18px rounded rectangle once the text wraps. A group of bubbles from one
-// sender sits 4px apart and closes its touching corners to 8px; separate groups
-// keep 14px. Motion values are the tip's: response 0.42s, damping 0.86.
+// sender sits 3px apart and closes its touching corners to 8px; separate groups
+// keep 10px. Motion values are the tip's: response 0.42s, damping 0.86.
 namespace ChatBubble {
-constexpr float kPadX = 12.0f;
-constexpr float kPadY = 8.0f;
+constexpr float kPadX = 10.0f;
+constexpr float kPadY = 6.0f;
 constexpr float kRadius = 18.0f;
 constexpr float kRadiusJoin = 8.0f;
-constexpr float kGapJoin = 4.0f;
-constexpr float kGapGroup = 14.0f;
+constexpr float kGapJoin = 3.0f;
+constexpr float kGapGroup = 10.0f;
 constexpr float kMinWidth = 44.0f;
 constexpr float kSpringResponse = 0.42f;
 constexpr float kSpringDamping = 0.86f;
@@ -18726,6 +18801,7 @@ class Renderer {
         target_.Reset();
         textFormat_.Reset();
         smallTextFormat_.Reset();
+        chatMetaFormat_.Reset();
         boldTextFormat_.Reset();
         hugeTextFormat_.Reset();
         mediaTitleFormat_.Reset();
@@ -18964,6 +19040,7 @@ class Renderer {
 
         textFormat_ = nullptr;
         smallTextFormat_ = nullptr;
+        chatMetaFormat_ = nullptr;
         clockFormat_ = nullptr;
         boldTextFormat_ = nullptr;
         emptyCapFormat_ = nullptr;
@@ -19023,6 +19100,11 @@ class Renderer {
         createFormat(smallFamily, fallbackBody,
                      DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 11.0f * ts, smallTextFormat_);
+        // Chat footer / chips: the same 11 px as smallTextFormat_ but one weight
+        // step heavier, so the hint, model and thinking labels read as controls.
+        createFormat(smallFamily, fallbackBody,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 11.0f * ts, chatMetaFormat_);
         createFormat(displayFamily, fallbackDisplay,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 17.0f * ts, clockFormat_);
@@ -19146,6 +19228,11 @@ class Renderer {
         }
         if (smallTextFormat_) {
             smallTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        if (chatMetaFormat_) {
+            chatMetaFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            chatMetaFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            chatMetaFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
         if (boldTextFormat_) {
             boldTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -22097,8 +22184,14 @@ class Renderer {
         };
         // Height-driven, like the media surface: collapsed content is gone by
         // ~70px, expanded content starts at ~56px and is solid by ~120px.
+        // The compact chat launcher rests at 75px, inside that band: on the full
+        // curve its composer and footer painted at ~20% opacity and looked like a
+        // ghost over an opaque card. The compact card fades over its own height.
         const float collapsedAlpha = SmoothFade((70.0f - dashHeight) / 30.0f);
-        const float expandedAlpha = SmoothFade((dashHeight - 56.0f) / 64.0f);
+        const float expandedAlpha =
+            ChatMiniMode()
+                ? SmoothFade((dashHeight - 48.0f) / (ChatMini::kLauncherHeight - 48.0f))
+                : SmoothFade((dashHeight - 56.0f) / 64.0f);
 
         ID2D1Layer* dashFadeLayer = AcquireLayer();
 
@@ -23771,17 +23864,17 @@ class Renderer {
             const float cCy = pillCy + 1.0f;
             D2D1_MATRIX_3X2_F oldTransform;
             target_->GetTransform(&oldTransform);
-            // A "V" at rest, flipped 180 deg about its own centre once the menu is
-            // open. Drawn as the V (not a rotated ">"), so the two arms stay equal
-            // and the glyph sits level with the name instead of hanging below it.
+            // One connected, round-ended V, flipped 180 deg about its own centre
+            // once the menu is open. Stroke geometry keeps the vertex rounded so
+            // the arrow reads as a single glyph rather than two loose lines.
             target_->SetTransform(
                 D2D1::Matrix3x2F::Rotation(homeAppChevron_ * 180.0f,
                                            D2D1::Point2F(chx + cHalfW, cCy)) *
                 oldTransform);
-            target_->DrawLine(D2D1::Point2F(chx, cCy - cHalfH),
-                              D2D1::Point2F(chx + cHalfW, cCy + cHalfH), cv, cStroke);
-            target_->DrawLine(D2D1::Point2F(chx + cHalfW, cCy + cHalfH),
-                              D2D1::Point2F(chx + cHalfW * 2.0f, cCy - cHalfH), cv, cStroke);
+            DrawChevronStroke(D2D1::Point2F(chx, cCy - cHalfH),
+                              D2D1::Point2F(chx + cHalfW, cCy + cHalfH),
+                              D2D1::Point2F(chx + cHalfW * 2.0f, cCy - cHalfH),
+                              cStroke, cv);
             target_->SetTransform(oldTransform);
         }
         if (!menuOpen) {
@@ -24014,7 +24107,7 @@ class Renderer {
                 D2D1::RoundedRect(pill, r, r),
                 AcquireBrush(WithAlpha(kChatAccent, 0.85f * settingsOpacity_)), 1.0f);
         }
-        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+        if (IDWriteTextFormat* tf = chatMetaFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf,
@@ -24624,15 +24717,17 @@ class Renderer {
 
         const D2D1_RECT_F area = D2D1::RectF(L, T + f.transcriptTop, rect.right,
                                              T + f.transcriptBottom);
-        if (!g_chatUi.turns.empty()) {
+        // The launcher has no transcript band: only the promoted card draws it.
+        if (g_chatMiniExpanded.load(std::memory_order_relaxed) && !g_chatUi.turns.empty()) {
             DrawChatTranscript(area, now, ChatMini::kTurnGap, ChatMini::kMaxBubbleFrac, padX);
         }
 
-        // Footer: keys on the left, model on the right, one muted line - the same
-        // weight the island's other footnotes use. Both halves are measured and
-        // ellipsized rather than clipped mid-word, which is what used to turn a
-        // long model id into a strip of cut-off glyphs.
-        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+        // Footer: keys on the left, model on the right, one muted line at the
+        // footer weight (one step heavier than the island's other footnotes, so
+        // it reads as a control). Both halves are measured and ellipsized rather
+        // than clipped mid-word, which is what used to turn a long model id into
+        // a strip of cut-off glyphs.
+        if (IDWriteTextFormat* tf = chatMetaFormat_.Get()) {
             const float hintTop = T + f.hintTop;
             const std::wstring model = ChatModelName(settings);
             const float cardW = rect.right - rect.left;
@@ -24870,15 +24965,42 @@ class Renderer {
         // the desktop behind the island.
         target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        // History is a view of this tab, not a layer over it: while it is open the
-        // chat is not painted at all. No dim, no floating panel, no stacked
-        // surface -- the tab simply shows its other page, with a back arrow.
-        if (g_chatHistoryOpen) {
-            DrawChatHistoryView(rect, f, padX);
-            target_->PopAxisAlignedClip();
-            return;
+        // History and the conversation are two pages of the same card. Cross-fade
+        // and slide between them instead of snapping; "New chat" fades the fresh
+        // page in too, so clearing the transcript is not a cut.
+        const bool pageMotion = SystemAnimationsEnabled();
+        if (pageMotion && chatPageMix_.Step(g_chatHistoryOpen ? 1.0f : 0.0f, uiStateDt_,
+                                            0.05f, 0.07f)) {
+            paintAnimUntil_ = uiStateNow_ + 0.05;
         }
+        if (!pageMotion) chatPageMix_.Reset(g_chatHistoryOpen ? 1.0f : 0.0f);
+        const float pageT = SmoothStep01(chatPageMix_.value);
+        const float resetT =
+            pageMotion
+                ? SmoothStep01(Clamp(static_cast<float>(now - g_chatSessionResetAt) / 0.24f,
+                                     0.0f, 1.0f))
+                : 1.0f;
+        if (resetT < 0.999f) paintAnimUntil_ = now + 0.05;
+        float chatAlpha = (1.0f - pageT) * resetT;
+        float histAlpha = pageT;
+        bool drawChat = chatAlpha > 0.002f;
+        bool drawHist = histAlpha > 0.002f;
+        ID2D1Layer* chatLayer = (drawChat && chatAlpha < 0.999f) ? AcquireLayer() : nullptr;
+        ID2D1Layer* histLayer = (drawHist && histAlpha < 0.999f) ? AcquireLayer() : nullptr;
+        if (drawChat && drawHist && (!chatLayer || !histLayer)) {
+            // No layer for one of the pages: never stack two opaque pages, just
+            // show the one the user asked for at full strength.
+            drawChat = !g_chatHistoryOpen;
+            drawHist = g_chatHistoryOpen;
+            chatAlpha = drawChat ? 1.0f : 0.0f;
+            histAlpha = drawHist ? 1.0f : 0.0f;
+        }
+        D2D1_MATRIX_3X2_F pageBase{};
+        target_->GetTransform(&pageBase);
 
+        // The conversation page, kept in a lambda so the page transition can
+        // paint it at partial opacity alongside the incoming History page.
+        auto drawChatPage = [&]() {
         // Header: title on the left, three pills on the right (model · where it
         // runs, thinking level, New chat). Same pill as the clipboard's Clear.
         if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
@@ -24984,7 +25106,7 @@ class Renderer {
         // thinking level, still clickable (they publish the chip rects the old
         // header pills used to fill). This is where the model name belongs --
         // not printed under every bubble.
-        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+        if (IDWriteTextFormat* tf = chatMetaFormat_.Get()) {
             const std::wstring hint = Loc(L"Enter sends  \u00b7  Esc closes");
             const float hintTop = T + f.hintTop;
             const std::wstring model = ChatModelName(settings);
@@ -25038,6 +25160,42 @@ class Renderer {
             }
         }
 
+        };  // drawChatPage
+
+        // Outgoing page first, incoming page second: History publishes its rows
+        // last, so a fast click lands on the page that is actually arriving.
+        if (drawChat) {
+            if (chatLayer) {
+                const float dx = -14.0f * pageT + 6.0f * (1.0f - resetT);
+                target_->PushLayer(D2D1::LayerParameters(
+                                       rect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                       D2D1::IdentityMatrix(), chatAlpha, nullptr,
+                                       D2D1_LAYER_OPTIONS_NONE),
+                                   chatLayer);
+                target_->SetTransform(D2D1::Matrix3x2F::Translation(dx, 0.0f) * pageBase);
+            }
+            drawChatPage();
+            if (chatLayer) {
+                target_->SetTransform(pageBase);
+                target_->PopLayer();
+            }
+        }
+        if (drawHist) {
+            if (histLayer) {
+                target_->PushLayer(D2D1::LayerParameters(
+                                       rect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                       D2D1::IdentityMatrix(), histAlpha, nullptr,
+                                       D2D1_LAYER_OPTIONS_NONE),
+                                   histLayer);
+                target_->SetTransform(D2D1::Matrix3x2F::Translation(
+                                          14.0f * (1.0f - pageT), 0.0f) * pageBase);
+            }
+            DrawChatHistoryView(rect, f, padX);
+            if (histLayer) {
+                target_->SetTransform(pageBase);
+                target_->PopLayer();
+            }
+        }
         target_->PopAxisAlignedClip();
     }
 
@@ -25558,8 +25716,17 @@ class Renderer {
         ComPtr<ID2D1Geometry> mask = CreateIslandMaskGeometry(rect, radius, settings.notchStyle);
         ID2D1Layer* layer = AcquireLayer();
 
-        float expandedAlpha = std::clamp((height - MediaLayout::kExpandedMinHeight) / 60.0f, 0.0f, 1.0f);
-        float collapsedAlpha = std::clamp((80.0f - height) / 30.0f, 0.0f, 1.0f);
+        // The compact chat card shares this surface while music is playing. Its
+        // 75px resting height is inside the player's fade band, which left the
+        // composer ghosted; use the launcher's own range and hide the collapsed
+        // player content while the chat card is up.
+        const bool miniChat = ChatMiniMode();
+        float expandedAlpha = std::clamp(
+            (height - (miniChat ? 48.0f : MediaLayout::kExpandedMinHeight)) /
+                (miniChat ? ChatMini::kLauncherHeight - 48.0f : 60.0f),
+            0.0f, 1.0f);
+        float collapsedAlpha =
+            miniChat ? 0.0f : std::clamp((80.0f - height) / 30.0f, 0.0f, 1.0f);
 
         // ── Shared album art ─────────────────────────────────────────────────
         // One art element that morphs between the collapsed geometry (small circle
@@ -25640,8 +25807,9 @@ class Renderer {
             // Confined to the card region so the floating pill's gap stays clear.
             // Only while real art is live -- no art, no tint (see the idle path).
             if (frameArt_) {
-                const D2D1_RECT_F washRect = D2D1::RectF(rect.left, rect.top, rect.right,
-                                                         rect.bottom - DockLayout::kDockReserve);
+                const D2D1_RECT_F washRect = D2D1::RectF(
+                    rect.left, rect.top, rect.right,
+                    rect.bottom - (ChatMiniMode() ? 0.0f : DockLayout::kDockReserve));
                 D2D1_COLOR_F wash = frameArt_->sampledAccent;
                 wash.a = 0.12f * settings.pillOpacity;
                 if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
@@ -25657,8 +25825,10 @@ class Renderer {
 
             // The dock owns the bottom strip; the player and every other tab lay out
             // in the content area above it, exactly as before (player pixels unchanged).
-            const D2D1_RECT_F contentRect = D2D1::RectF(rect.left, rect.top, rect.right,
-                                                        rect.bottom - DockLayout::kDockReserve);
+            // The compact chat has no dock: its footer must stay inside the card.
+            const D2D1_RECT_F contentRect = D2D1::RectF(
+                rect.left, rect.top, rect.right,
+                rect.bottom - (ChatMiniMode() ? 0.0f : DockLayout::kDockReserve));
 
             auto drawTabContent = [&](int activeTabId) {
             const D2D1_RECT_F rect = contentRect;
@@ -27366,6 +27536,24 @@ class Renderer {
                                                D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0f,
                                                D2D1_DASH_STYLE_SOLID, 0.0f),
                    nullptr, 0, &roundJoinStyle_)) && roundJoinStyle_;
+    }
+
+    // One continuous stroke with round caps and a round join. Two DrawLine calls
+    // leave a hard point where they meet and read as two separate lines; a single
+    // open path strokes through the vertex as one glyph.
+    void DrawChevronStroke(D2D1_POINT_2F left, D2D1_POINT_2F tip, D2D1_POINT_2F right,
+                           float stroke, ID2D1Brush* brush) {
+        if (!brush || !d2dFactory_ || !EnsureRoundJoinStyle()) return;
+        ComPtr<ID2D1PathGeometry> path;
+        if (FAILED(d2dFactory_->CreatePathGeometry(&path)) || !path) return;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(path->Open(&sink)) || !sink) return;
+        sink->BeginFigure(left, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLine(tip);
+        sink->AddLine(right);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (FAILED(sink->Close())) return;
+        target_->DrawGeometry(path.Get(), brush, stroke, roundJoinStyle_.Get());
     }
 
     void DrawPlayPauseIcon(D2D1_POINT_2F center, float opacity, float press, float scale = 1.0f,
@@ -29879,6 +30067,7 @@ class Renderer {
     ComPtr<IDWriteFactory> dwriteFactory_;
     ComPtr<IDWriteTextFormat> textFormat_;
     ComPtr<IDWriteTextFormat> smallTextFormat_;
+    ComPtr<IDWriteTextFormat> chatMetaFormat_;   // chat footer / chips, one weight step up
     ComPtr<IDWriteTextFormat> boldTextFormat_;
     ComPtr<IDWriteTextFormat> emptyCapFormat_;    // "Play from" on the empty card (+30 %)
     ComPtr<IDWriteTextFormat> emptyFieldFormat_;  // empty card's app field (+40 %)
@@ -29946,6 +30135,7 @@ class Renderer {
     struct IdMix { uint64_t id = 0; StateMix mix; };
     IdMix       clipMix_[12];           // clipboard card hover, keyed by entry id
     StateMix    chipMix_[3];            // 1 model / 2 thinking chip
+    StateMix    chatPageMix_;            // conversation <-> History page transition
     StateMix    dockChipMix_;           // dock timer chip
     // Paint-time animations (bubble springs, typing matrix, dock chip easing)
     // ask the render loop for frames through this short horizon instead of
@@ -31670,6 +31860,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             g_state.lookup.expiresAt = 0.0;
                         }
                         g_layoutDirty = true;
+                        ChatSyncKeyboard(true);   // same gesture-grab as the dock Ask click
                         return 0;
                     }
                 }
@@ -31772,6 +31963,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         // the full tab rather than resurrecting the launcher.
                         if (dockTab == 6) {
                             ChatEnterMini(false);
+                            // The click is a user gesture: take the keyboard
+                            // right here instead of waiting for the next frame,
+                            // where Windows may refuse the background grab and
+                            // leave the freshly opened composer deaf.
+                            ChatSyncKeyboard(true);
                         } else if (g_chatMini.load()) {
                             g_chatMini.store(false);
                             g_layoutDirty = true;
