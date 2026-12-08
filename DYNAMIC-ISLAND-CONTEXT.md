@@ -1,5 +1,8 @@
 # Dynamic Island for Windows — engineering context
 
+> **User style:** keep replies short and simple. Bullets, small steps, no walls of
+> text (ADHD) — one idea per line.
+
 The single source of truth for anyone (human or AI) changing this mod. It says what the
 file is made of, how the parts connect, which invariants must not be broken, what is
 already implemented, and the order to verify a change in.
@@ -578,7 +581,7 @@ writers remain because the DIWLIVE 1 save format carries it.
 | History page | unverified | last **15** chats (`kChatHistoryMax` 15), scrollable list, hovered row raises, accent dot on the newest, session index published per row |
 | Selected tab is remembered | unverified | `RememberCurrentTab()` (2493) writes `LastTabId` **immediately** (0.3 s coalesce for wheel runs) plus the 0.5 s render-loop flush, `WhTool_ModInit` restores it; the collapsed draw block no longer forces `g_idleTab = MediaTabIndex()` every frame |
 | Dock pill colour | unverified | (19653) composites in the card's own order -- tint scrim first, then `pillBgColor_` over it -- then `dockAlpha`; the cover average and the 12% accent only apply while `artLive` (media session present), so nothing playing means the designed accent, never the last track's colour |
-| Notch flare (curved shoulders) | unverified | `Appearance.NotchFlare`, notch shape only: surface drawn `notchFlare_` wider, `CreateNotchGeometry(rect, radius, flare)` scoops the extra width into both top corners |
+| Notch flare (curved shoulders) | unverified | `Appearance.NotchFlare`, notch shape only: surface drawn `notchFlare_` wider, `CreateNotchGeometry(rect, radius, flare)` scoops the extra width into both top corners; the 12% album wash + tab masks in `DrawMedia`/`DrawIdleDashboard` now widen by the content-space flare (`notchFlare_/sizeScale`) and pass it, so no straight wash edge cuts across the shoulders while art is live (pending PASS) |
 | Dock album-art backdrop | unverified | `DrawDock` re-draws the card's cover bitmap (`artBackdropDst_`/`artBackdropAlpha_`) masked to the stadium, before the hairline |
 | Card accent wash | unverified | `0.12 * pillOpacity` of the sampled accent, painted by BOTH card surfaces (`DrawMedia` and `DrawIdleDashboard`) so a tab keeps its adapted background when the island's primary kind changes (timer start) |
 | Dock interaction states | unverified | hover spring + press flash + row glide; hit test follows via `g_dockRowShiftMilli`. **No background behind the active button** (user request): the active tab is the icon brightness alone |
@@ -660,6 +663,182 @@ writers remain because the DIWLIVE 1 save format carries it.
 ---
 
 ## 14. Changelog (newest first)
+
+### Ctrl ghost hardening: target-rect hit test, collapsed-pill ghost, chat block fix (compile 0/0, pending PASS)
+- Ghost hit-tests the spring **target** rect (+4 px pad) instead of the animated
+  rect: mid-animation the rect is smaller than where the pointer already stopped,
+  which made the ghost fire intermittently. Cursor-out now has a **150 ms grace**
+  (hand jitter over the edge no longer flickers it off).
+- Collapsed pills of any kind (media/timer too, not only Idle) are click-through
+  when collapsed and not hovered/pinned -- the blocking behaviour users hit before
+  the ghost existed.
+- The block check is `ChatTabOnScreen()` (the card actually on screen), not
+  `ChatTabIsOpen()`, which reports true when tab 6 merely sits selected-and-collapsed
+  (pinned/click flags) and silently blocked the ghost.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_ghost_hardening.py`.
+
+### Ctrl ghost tuning: 40% + 40px blur, eased fade, 500ms hold (compile 0/0, pending PASS)
+- Ghost visuals: alpha 102 (40 %) and blur radius up to 20 (41 px box window,
+  ~40 px), both driven by an eased `ghostMix_` (exponential approach in
+  `Render()`, ~70 ms time constant) so Ctrl in/out fades instead of snapping.
+  `Render()` full-repaints while `ghostMix_ > 0.001` so the blur never compounds
+  mid-fade; the loop forces `needsRender` while `GhostAnimating()`.
+- Case 2 hold is now **500 ms** (was 1 s). Case 1 stays instant (no hold).
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_ghost_tuning.py`.
+
+### Ctrl ghost mode: blurred click-through island (compile 0/0, pending PASS)
+- Hold `Ctrl` off the island, then hover it: the collapsed pill never expands and
+  ghosts at once. Hold `Ctrl` on an already-expanded island for 1 s continuously:
+  same ghost at the expanded size. Release `Ctrl` or leave the rect -> normal.
+- Ghost = click-through (`WS_EX_TRANSPARENT` via the existing `SetClickThrough`,
+  forced on by `ghostActive`), window alpha 20 % and a whole-stage 3-pass box
+  blur (radius 10, ~20 px) applied in place on the DIB bits before present
+  (`BlurGhostStage`, reusing the album-art `ArtBgBoxBlur`). `Render()` forces a
+  full repaint while ghosted so the blur never compounds across frames.
+- The state machine polls `GetAsyncKeyState(VK_CONTROL)` + cursor in the render
+  loop (mouse messages stop arriving once click-through is on). Chat-open and
+  scrubbing block the ghost. Case 1 suppresses hover-expand via
+  `ghostSuppressExpand` right where `isHoverExpanded` is decided.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_ghost_ctrl.py`.
+
+### Round 7: spectrum styles removed + medium settings batch (compile 0/0, pending PASS)
+- **Spectrum is classic bars only.** Deleted `SpectrumStyle` (enum, setting, YAML,
+  loader), `DrawSpectrumOrb/Plasma/Led`, `SpecBandRange`, the Goertzel
+  `SpectrumAnalyzer` + its globals/publish helpers, `SharedState::bands`,
+  `kSpectrumBands`, `g_spectrumBandsNeeded` and the spec renderer members.
+  `DrawSpectrum` now just draws the waveform; the audio capture thread still
+  feeds the waveform.
+- **Medium "both places" batch:** animation speed, animation style and chat
+  thinking level now have rows in the in-island settings too (new
+  `SET_DD_ANIMSPEED/ANIMSTYLE/CHATTHINK` dropdowns); the loader honours their
+  `Set.*` overrides. Category table renumbered.
+- clang `-fsyntax-only` 0 errors / 0 warnings; YAML parses; CRLF = 0. Patch
+  scripts `fix_round7a_spectrum.py`, `fix_round7b_medium_rows.py`.
+
+### Notch flare wash seam fixed (compile 0/0, pending PASS)
+- Symptom: with music playing, a straight vertical seam on both top edges of
+  every tab -- the 12% album-accent wash cut across the surface's curved
+  notch shoulders. No media = no wash layer = no seam.
+- Root cause: wash + tab masks in `DrawMedia` / `DrawIdleDashboard` passed
+  flare 0 on the plain body rect (square-corner notch), while the surface
+  stack underneath already used the flared shape.
+- Fix: content-space flare `notchFlare_ / sizeScale`; wash rects and masks
+  widen by it and pass it through (`CreateIslandMaskGeometry` gained a flare
+  param); layer bounds widen to match or D2D clips the shoulders.
+  Patch script `fix_notch_flare_wash.py`; clang 0/0, YAML parses, CRLF = 0.
+
+### Round 5: animation speed 0.85x, backdrop settings back, clock glow deleted (compile 0/0, pending PASS)
+- **Animation speed** defaults to `0.85` (new YAML option `0.85`, loader fallback and
+  `Settings` default all 0.85).
+- **Album art backdrop settings restored** at the user's new defaults: toggle on,
+  blur **10 px** (was 20), opacity **50 %** (was 40). YAML + Theme-category rows back.
+- **Clock background glow deleted completely**: `Settings::clockAccentGlow`, its YAML
+  key, popup row and the radial-gradient halo in `DrawTimeDashboard`.
+- Category table renumbered (Theme +3 -1 = +2 for every later group).
+- clang `-fsyntax-only` 0 errors / 0 warnings; YAML parses; CRLF = 0. Patch script
+  `fix_round5_backdrop_speed_glow.py`.
+
+### Settings simplification rounds 3-4: modules and lyrics always on (compile 0/0, pending PASS)
+- **Modules:** volume, brightness, battery, progress, timer, Bluetooth indicator +
+  battery, Do Not Disturb, notification-respect-DnD, media-pill clock and the
+  status countdown bar are always on. Their 11 toggles are gone from the YAML
+  and the settings popup (the NOTIFICATIONS section header too).
+- **Lyrics:** karaoke wipe, karaoke letter glow, neighbouring lines, disk cache
+  (25 MB) and the media-tab lyrics panel are always on; the offsets are fixed
+  at 0. Their YAML keys, popup rows and the right-click "Show lyrics in media
+  tab" item are gone, and `PublishLyricsOffsets` + `kLyricsOffsetLimitMs` were
+  deleted with them.
+- **Visualizer deleted** (dead feature): `Settings::lyricsVisualizer`,
+  `lyricsWaveformAlpha_` / `lyricsWaveformFadeTime_` and the whole waveform
+  block in `DrawLyricsDashboard`. `DrawSpectrum` stays (collapsed pill).
+- Popup rows: 22 removed this round (12 modules + 10 lyrics), 49 rows left across the 11 categories.
+- YAML still parses (checked with yaml.safe_load). clang `-fsyntax-only`
+  0 errors / 0 warnings; CRLF = 0. Patch scripts `fix_round3_modules.py`,
+  `fix_round4_lyrics.py`.
+
+### Settings simplification rounds 1-2: one shape, one position, one theme (compile 0/0, pending PASS)
+- User request ("remove all the customization, make it default"): the fork's
+  settings surface is being collapsed to the designed defaults.
+- **Shape / position:** macOS notch only (notch + flare always on), top-center
+  only, border-merged always on. Pill / W11 shapes and the other positions are
+  no longer selectable; `Appearance.ShapeStyle`, `Appearance.Position`,
+  `Appearance.NotchFlare`, `Appearance.BorderMergedMode` are gone from the YAML,
+  the settings popup and the right-click menu.
+- **Theme:** one palette, iOS Graphite (`applyPreset(next, 1)`). The theme
+  picker, accent-mode picker, custom accent hex, pill-transparency and
+  album-art-backdrop sliders are gone (pill is fully opaque, backdrop always on
+  at 20 px / 40 %). The right-click Shape style / Transparency / Theme / Lyrics
+  sync submenus and their handlers are deleted.
+- Internal drawing switches (W11/notch rendering, palette table, progress styles)
+  are kept but only the chosen path is reachable - deleting every render branch
+  in a 35k-line file is how regressions are born. The full palette is kept so
+  the dark/graphite pair stays available in code.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
+  `fix_round1_shape_position.py`, `fix_round2_theme_menu.py`,
+  `fix_round2_dead_theme.py`, `fix_round2_unused.py`.
+
+### Lyrics tab removed (id 5) - media-tab lyrics kept (compile 0/0, pending PASS)
+- User request: the standalone Lyrics tab is gone; every lyrics surface in the
+  media tab (immersive view, side panel, under-player strip), the collapsed
+  pill lyrics and the cache/offset/karaoke settings stay.
+- Removed: `{L"lyrics", 5, L"Lyrics"}` from `kTabSpecs` (`kTabSpecCount` 8 -> 7),
+  `LyricsTabIndex`, `Settings::lyrics` + its legacy `Modules.Lyrics` read,
+  `Settings::lyricsPinnedFirst` + its right-click item/handler, the tab-5 draw
+  branches in `DrawIdleDashboard` and the media dashboard, the tab-5 wheel
+  scroll, and the `g_lyricsTabAvailable` hysteresis block (it no longer fed any
+  index).
+- Every `settings.lyrics` gate (lyrics button, immersive mix, cursor, hover,
+  click, sizing, lyrics thread) now reads `settings.mediaTabLyrics` alone.
+- `DrawLyricsDashboard` stays: the media tab's immersive lyrics call it.
+- Old layouts containing "lyrics" degrade gracefully (`TabIdFromToken` -> -1).
+- YAML tab-list description and two labels updated; YAML still parses (7 entries).
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_remove_lyrics_tab.py`.
+
+### Lyrics phase 1: translation filter, `[mm:ss.xxx]` parse, seek hold (compile 0/0, pending PASS)
+- **Filter kept originals only.** `FilterLyricTranslations` used global script
+  counts: one foreign-looking line flipped a mostly-English song into "drop every
+  English line" (`dropKind 2`), which cut normal English lyrics off. It now runs
+  only when at least ~1/3 of the lines are native script, and then drops a line
+  only when it is a translation PAIR in the same slot (same timestamp, ±250 ms):
+  native script beats any Latin variant, non-English Latin (Hinglish) beats an
+  English-looking one. Unpaired lines always survive; unsynced lyrics are never
+  filtered.
+- **`[mm:ss.xxx]` is milliseconds, not hundredths.** The parser read the fraction
+  with `%d` and multiplied by 10 regardless of digit count, so 3-digit
+  timestamps drifted by up to a second. Fractions of 1/2/3 digits now normalise
+  to ms; `mm:ss` alone still parses.
+- **A local seek is held until the player reports it.** After seeking, SMTC keeps
+  returning the OLD position for a poll or two; the jitter guard only rejects
+  positions BEHIND the prediction, so a backward seek was instantly undone and
+  lyrics snapped back. `MarkLocalSeek` (`g_localSeekTargetTicks` /
+  `g_localSeekAtMs`) makes the poller keep the seeked target (plus elapsed while
+  playing) until the player agrees within 1.5 s or 2.5 s pass. Called from both
+  the live drag and `CommitScrub`.
+- `LyricTokenCount` was left dead by the filter rewrite and is removed.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_lyrics_phase1.py`.
+
+### Settings popup blind hardening (compile 0/0, pending PASS)
+- Symptom: clicking the home-tab gear did nothing on another Win 11 laptop
+  (125% scaling), same binary. No log available, so every plausible cause was
+  fixed in one round:
+- Close-side double-click guard (`shownAtMs_`): a double-click on the gear used
+  to open-then-instantly-close the popup, reading as "never opened".
+- `CreateWindowExW` failure is now logged with `GetLastError()` instead of
+  returning silently.
+- Popup position is clamped into the work area (centring could start it
+  off-screen on a small display).
+- A failed `EndDraw` resets the D2D target so the next frame rebuilds it instead
+  of failing forever.
+- Theme tokens are synced every popup frame, not only when the island renders:
+  a popup opened on a settled island painted its first frames with default
+  (black) tokens.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_settings_popup.py`.
 
 ### Mini AI card: footer was outside the island (compile 0/0)
 - `DrawPill` reserved the dock band whenever the kind was Idle/Media, but the mini

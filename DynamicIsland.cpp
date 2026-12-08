@@ -21,16 +21,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
 // ==WindhawkModSettings==
 /*
 - Appearance:
-  - Position: top-center
-    $name: Position
-    $description: Where the island should appear on your screen.
-    $options:
-      - top-center: Top Center
-      - top-left: Top Left
-      - top-right: Top Right
-      - bottom-center: Bottom Center
-      - bottom-left: Bottom Left
-      - bottom-right: Bottom Right
   - TargetMonitor: primary
     $name: Target Monitor
     $description: Select the screen to display the island. If a display isn't found, it safely falls back to the Primary Monitor.(Extra Displays are given even if they don't exist because windhawk settings are static)
@@ -54,35 +44,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - OffsetYExpanded: 0
     $name: Offset Y (expanded)
     $description: Vertical position in pixels while the island is expanded. Only used when the separate expanded offset above is on. The island eases between this and Offset Y as it expands and collapses, so the two never snap.
-  - BorderMergedMode: false
-    $name: Border-Merged Mode
-    $description: Attach the island flush to the top edge of the monitor without a floating gap.
-  - NotchFlare: false
-    $name: Notch flare (curved shoulders)
-    $description: Only does anything with the macOS Notch shape. Curves the island's two top corners outward into the screen edge, so it melts into the top bezel like a liquid shoulder instead of meeting it at a square corner.
-  - ShapeStyle: default
-    $name: Island Shape Style
-    $description: Change the overall shape of the island (Pill, Windows 11, or macOS Notch).
-    $options:
-      - default: Default (Apple Pill)
-      - w11: Windows 11 (Rounded Box)
-      - notch: macOS Notch (Top Edge Flush)
-  - ProgressStyle: slim
-    $name: Progress bar style
-    $description: Look of the song progress bar in the expanded media player. Wavy and Squiggle animate while music is playing and flatten when paused.
-    $options:
-      - slim: Slim (classic bar)
-      - wavy: Wavy
-      - squiggle: Squiggle (slower, subtler wave)
-      - bar: Bar (thick bar with a line thumb)
-  - SpectrumStyle: bars
-    $name: Audio spectrum style
-    $description: Look of the live audio visualizer next to the album art (collapsed pill and expanded player). Pulse Orb, Plasma Thread and Peak Matrix use a real frequency analysis of the system audio, and each plays its own animation when the track changes.
-    $options:
-      - bars: Classic Bars
-      - led: Peak Matrix
-      - plasma: Plasma Thread
-      - orb: Pulse Orb
   - SizeScale: '1.0'
     $name: Size scale
     $description: Makes the entire island and its contents larger or smaller.
@@ -144,12 +105,13 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
       - default: Default (Balanced Apple-like spring)
       - bouncy: Bouncy (Dynamic elastic spring)
       - snappy: Snappy (High stiffness, quick settle)
-  - AnimationSpeed: normal
+  - AnimationSpeed: '0.85'
     $name: Animation speed
     $description: How fast the island expands and collapses.
     $options:
       - very-slow: Very Slow (0.5x)
       - slow: Slow (0.75x)
+      - '0.85': Slightly slower (0.85x, default)
       - normal: Normal (1.0x)
       - fast: Fast (1.35x)
       - very-fast: Very Fast (1.65x)
@@ -162,34 +124,18 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
     $description: Spin the album cover in the collapsed pill when the song changes. Turn off to swap the cover instantly.
   $name: Animations & Performance
 - Themes:
-  - ThemePreset: obsidian
-    $name: Theme preset
-    $description: Select a curated color theme, or choose Custom to use your own hex colors below.
-    $options:
-      - obsidian: iOS Dark - true black (Default)
-      - graphite: iOS Graphite - elevated grey
-      - slate: iOS Midnight - cool near-black
-      - nord: iOS Fog - neutral grey
-      - evergreen: iOS Moss - a trace of green
-      - espresso: iOS Sand - a trace of warmth
-      - plum: iOS Mauve - a trace of mauve
-      - porcelain: iOS Light - light theme
-      - custom: Custom colours (use hex below)
-  - PillOpacity: 100
-    $name: Pill transparency
-    $description: 35 to 100. Lower values make the island more see-through.
   - TintIntensity: 72
     $name: Background tint intensity
     $description: 0 to 100. Controls how dark the background tint behind the island is.
   - AlbumArtBackdrop: true
     $name: Album art background (expanded)
     $description: Fills the expanded island with a blurred, full-size copy of the current album art behind the text and controls. Strength is set by the two sliders below. Turn off for a plain flat background.
-  - AlbumArtBlur: 20
+  - AlbumArtBlur: 6
     $name: Album art background blur
-    $description: 0 to 60 pixels. How soft the album art background is. 20 is the designed default; 0 shows the cover almost sharp.
-  - AlbumArtBackdropOpacity: 40
+    $description: 0 to 60 pixels. How soft the album art background is. 6 is the designed default; 0 shows the cover almost sharp.
+  - AlbumArtBackdropOpacity: 20
     $name: Album art background opacity
-    $description: 0 to 100. How strongly the blurred cover shows through. 40 is the designed default; 0 hides it completely.
+    $description: 0 to 100. How strongly the blurred cover shows through. 20 is the designed default; 0 hides it completely.
   - AdaptiveText: true
     $name: Adaptive text colour
     $description: Automatically flips the island's text and controls between light and dark based on how bright the blurred album-art background is, so titles stay readable on bright covers. Only active while the album art background is showing.
@@ -205,17 +151,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - TextScale: 100
     $name: Text size
     $description: 70 to 160. Scales all island text independently of the overall Size scale, so you can keep the island compact while making the clock and labels easier to read.
-  - AccentColorMode: ios
-    $name: Accent colour mode
-    $description: How the one accent colour is chosen. iOS Blue is the designed default and keeps the chrome stable while tracks change. Auto follows the album art and is the most colourful option.
-    $options:
-      - ios: iOS Blue (#0A84FF)
-      - auto: Auto, from album art
-      - system: System (Device Accent)
-      - custom: Custom hex
-  - CustomAccentHex: "#0A84FF"
-    $name: Custom accent hex
-    $description: The hex colour to use when the accent mode is set to Custom.
   - CalendarAccent: red
     $name: Calendar accent colour
     $description: Colour for the calendar's month name and today's marker. iOS Red is the Calendar app's own colour; Island accent follows the accent above; System uses the Windows accent.
@@ -223,9 +158,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
       - red: iOS Red (Default)
       - accent: Island accent
       - system: System (Device Accent)
-  - ClockAccentGlow: false
-    $name: Clock background glow
-    $description: Draws a soft accent halo behind the time in the expanded clock view. Off by default; the iOS clock is type on a flat surface, with no halo.
   - FontFamily: ""
     $name: Font family
     $description: Custom font family for island text (e.g. Segoe UI, Arial, Aptos, Consolas). Leave empty for system default.
@@ -272,46 +204,16 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
 - Modules:
   - TabLayout: "home;music;calendar;clipboard;stats;timer;ask"
     $name: Tabs (add, remove, reorder)
-    $description: 'Semicolon-separated tab list: home, music, calendar, clipboard, stats, lyrics, ask, timer. Home is always first and cannot be removed. Removing a tab also turns off that feature, including its hotkey. Editable here or in the island Settings page under Modules.'
+    $description: 'Semicolon-separated tab list: home, music, calendar, clipboard, stats, ask, timer. Home is always first and cannot be removed. Removing a tab also turns off that feature, including its hotkey. Editable here or in the island Settings page under Modules.'
   - MediaAutoExpand: false
     $name: Auto-expand on track change
     $description: Automatically expand the island when a new song or video starts playing. If disabled, album art updates smoothly in the collapsed pill without unprompted expansion.
+  - CollapsedLyrics: false
+    $name: Lyrics on the collapsed island
+    $description: Shows the current lyric line inside the collapsed media pill. Also togglable from the right-click menu.
   - LaunchCommand: "spotify:"
     $name: Music app (play button)
     $description: 'What opens when you hit the play button in the empty player: a URI (spotify:), an exe path (C:\Program Files\...\app.exe) or an app execution alias. Playback auto-starts a moment after launch. Leave empty to hide the button.'
-  - MediaPillClock: false
-    $name: Show clock in the collapsed media pill
-    $description: While media is playing, the collapsed pill also shows the current time on the left, separated from the album cover by a thin divider. Hovering still opens the normal player. Uses the same 12h/24h and seconds options as the clock below. Off by default.
-  - Volume: true
-    $name: Volume slider flyout
-    $description: Shows a volume slider banner on the island when adjusting system volume. Disable if you prefer the default Windows volume flyout.
-  - Brightness: true
-    $name: Brightness slider flyout
-    $description: Shows a brightness slider banner on the island when you change the screen brightness. Works with a laptop's built-in display. Disable if you prefer the default Windows brightness flyout.
-  - Battery: true
-    $name: Battery module
-    $description: Shows an alert when your laptop battery is running low.
-  - BluetoothIndicator: true
-    $name: Bluetooth connect/disconnect indicator
-    $description: Shows a card with the device name, category icon, and battery level (if available) when a Bluetooth device connects or disconnects.
-  - BluetoothShowBattery: true
-    $name: Show Bluetooth battery level
-    $description: Reads battery level over BLE GATT when the device supports it. Not all classic Bluetooth devices report battery this way — when unavailable, only a Connected/Disconnected label is shown.
-  - Progress: true
-    $name: Progress module
-    $description: Shows a progress ring around the island for downloads or file copies.
-  - TimerModule: true
-    $name: Focus Timer module
-    $description: Enables a Pomodoro-style focus/break timer, startable from the right-click menu or the Timer tab, with a live chip in the dock pill while a session runs.
-  - StatusCountdownProgress: false
-    $name: Status countdown progress bar
-    $description: Shows a subtle countdown progress bar at the bottom of temporary status alert cards (such as Clipboard, Notifications, and Device alerts). Disabled by default.
-  - DoNotDisturbIndicator: true
-    $name: Do Not Disturb status alert
-    $description: Shows a status alert card when Do Not Disturb is toggled in the Windows notification panel.
-  - NotificationRespectDnD: true
-    $name: Notifications respect Do Not Disturb
-    $description: Suppresses Dynamic Island notification alerts when Windows Do Not Disturb is active.
   - ChatThinking: fast
     $name: AI thinking level
     $description: How much work the model is allowed to do before answering. Off and Fast answer immediately, Think and Deep give the model more room before it replies.
@@ -320,38 +222,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
       - fast: Fast
       - think: Think
       - deep: Deep
-  - MediaTabLyrics: false
-    $name: Lyrics in the media tab
-    $description: Adds a lyrics button to the media player controls to toggle an immersive lyrics view over the media tab. Can also be toggled from the right-click menu.
-  - LyricsVisualizer: true
-    $name: Show visualizer in Lyrics tab
-    $description: Shows a small live audio waveform next to the Lyrics title while a track is playing.
-  - KaraokeLyrics: true
-    $name: Karaoke-style glow
-    $description: Lights up the active lyric line progressively, left to right, in sync with the song.
-  - KaraokeLetterGlow: false
-    $name: Karaoke letter glow
-    $description: As the karaoke light sweeps across the line, letters near the wipe boundary softly glow, then fade behind it. Off by default for a clean wipe.
-  - LyricsOffsetMs: 0
-    $name: Lyrics sync offset - speakers / wired (ms)
-    $description: "Fine-tunes lyric timing in milliseconds (-3000 to 3000, 1 ms steps). Positive = lyrics appear EARLIER, negative = LATER. Raise it if lyrics feel late, lower it if they feel early. Applies to every lyric view (Lyrics tab, collapsed pill, media-tab panel and the karaoke wipe). This value is used whenever the default audio output is NOT a Bluetooth device. You can also nudge it from the right-click menu under Lyrics sync."
-  - LyricsOffsetBluetoothMs: 0
-    $name: Lyrics sync offset - Bluetooth output (ms)
-    $description: "Same as above (-3000 to 3000 ms, positive = EARLIER, negative = LATER), but used automatically while the default audio output is a Bluetooth device. Bluetooth adds latency, so lyrics usually need to be shifted LATER (a negative value) here. The island switches between the two values by itself when the output changes."
-  - LyricsNeighborLinesVisible: false
-    $name: Show neighboring lyric lines clearly
-    $description: By default the lines above and below the active line are only a faint ghost. Turn this on to make them clearly readable.
-  - LyricsCache: true
-    $name: Lyrics cache (disk)
-    $description: Instant lyrics, less load on LRCLIB, tiny disk use, clearable anytime. Stored in the mod's storage folder. Turn off to stop all lyrics disk reads and writes.
-  - LyricsCacheMaxMB: '25'
-    $name: Lyrics cache size limit
-    $description: Least recently used files are deleted once the cache grows past this. Off disables the disk cache.
-    $options:
-      - '0': Off
-      - '10': 10 MB
-      - '25': 25 MB (default)
-      - '100': 100 MB
   - Language: auto
     $name: Language
     $description: Language for the island's own text labels. Auto follows your Windows display language.
@@ -987,7 +857,25 @@ namespace MediaPillLayout {
     constexpr float kDividerWidth = 1.0f;
     constexpr float kDividerInsetY = 8.0f;
     constexpr float kWidthQuantum = 2.0f;
+
+    // Combined media + timer pill: cover, spectrum, divider, ring, m:ss. The
+    // gaps are tighter than either pill gets alone so the pair still reads as
+    // one compact live activity.
+    constexpr float kArtPad = 6.0f;         // must match kCollapsedArtPad in DrawMedia
+    constexpr float kArtSize = 32.0f;       // must match kCollapsedArtSize in DrawMedia
+    constexpr float kWaveWidth = 28.0f;     // spectrum in the plain pill
+    constexpr float kWaveOverlayScale = 0.8f;  // spectrum over the cover: 20% smaller
+    constexpr float kTimerGap = 8.0f;       // cover -> divider
+    constexpr float kTimerRingGap = 8.0f;   // divider -> ring
+    constexpr float kTimerRingD = 26.0f;    // ring diameter (r 13, the timer pill's)
+    constexpr float kTimerTextGap = 6.0f;   // ring -> digits
+    constexpr float kTimerRightPad = 12.0f; // digits -> right edge
 }
+
+// 1 while the collapsed pill is the combined media + timer layout. Published
+// by the render loop, read by the painter and by MeasureCombinedPill so the
+// measured width and the painted layout cannot drift apart.
+std::atomic<bool> g_timerMediaCombined{false};
 
 // ── Media dashboard hit-test geometry ────────────────────────────────────────
 // DrawMedia publishes the exact content-space rect it painted into, together
@@ -1111,15 +999,6 @@ enum class ProgressStyle {
     Bar,
 };
 
-enum class SpectrumStyle {
-    Bars,
-    Orb,
-    Plasma,
-    Led,
-};
-
-constexpr int kSpectrumBands = 24;  // log-spaced bands from SpectrumAnalyzer, stored in SharedState::bands
-
 enum class CalendarAccentMode {
     Red,
     Accent,  // persisted as "red", from when it was a hardcoded red
@@ -1231,46 +1110,6 @@ static constexpr ThemePalette kThemePalettes[] = {
     {L"porcelain", L"iOS Light",          L"#F2F2F7", L"#000000", L"#6C6C70", L"#D1D1D6"},
 };
 
-// Custom sits one past the last real palette. Derived, so adding a palette
-// cannot leave a stale literal behind.
-static constexpr int kCustomThemeIndex = static_cast<int>(ARRAYSIZE(kThemePalettes));
-
-// Persisted under a new key. Retiring the original palettes renumbered these
-// integers, and reusing "ColorTheme" would have silently reinterpreted a saved
-// 4 (previously Custom) as the palette that now sits at index 4.
-static constexpr const wchar_t* kThemeValueName = L"ColorThemeV2";
-static constexpr const wchar_t* kLegacyThemeValueName = L"ColorTheme";
-
-// Base menu command id for the theme submenu; entries occupy
-// [kThemeMenuIdBase, kThemeMenuIdBase + kCustomThemeIndex].
-static constexpr UINT kThemeMenuIdBase = 20;
-
-// Maps a preset id to its palette index, accepting the retired ids too: a
-// user's stored setting keeps its old string after the option disappears from
-// the dropdown, so each legacy id is pointed at the new palette closest to it.
-inline int ThemeIndexFromId(std::wstring_view id) {
-    auto iequals = [](std::wstring_view a, std::wstring_view b) {
-        if (a.size() != b.size()) return false;
-        for (size_t i = 0; i < a.size(); ++i) {
-            if (towlower(a[i]) != towlower(b[i])) return false;
-        }
-        return true;
-    };
-
-    for (int i = 0; i < kCustomThemeIndex; ++i) {
-        if (iequals(id, kThemePalettes[i].id)) return i;
-    }
-    if (iequals(id, L"custom")) return kCustomThemeIndex;
-
-    if (iequals(id, L"oled-black")) return 0;     // -> Obsidian
-    if (iequals(id, L"fluent") ||
-        iequals(id, L"mica") ||
-        iequals(id, L"dark-gray")) return 1;      // -> Graphite
-    if (iequals(id, L"midnight-blue")) return 2;  // -> Slate
-    if (iequals(id, L"deep-purple")) return 6;    // -> Plum
-    return -1;
-}
-
 enum class ContourBorderMode {
     Default,
     Auto,
@@ -1292,10 +1131,9 @@ struct Settings {
     int targetFps = 0; // 0 = Auto
     AnimationStyle animationStyle = AnimationStyle::Default;
     ProgressStyle progressStyle = ProgressStyle::Slim;
-    SpectrumStyle spectrumStyle = SpectrumStyle::Bars;
     bool expandedMediaAnim = false;   // hover player: text/cover flip/controls transitions
     bool pillCoverAnim = false;      // collapsed pill: cover spin/drop
-    float animationSpeed = 1.0f;
+    float animationSpeed = 0.85f;
     bool media = true;
     std::wstring tabLayout = L"home;music;calendar;clipboard;stats;timer;ask";
     std::vector<int> tabIds = {0, 1, 2, 3, 4, 7, 6};
@@ -1342,28 +1180,23 @@ struct Settings {
     D2D1_COLOR_F privacyDotsCamHex = Ios::Color(Ios::kGreen);   // #30D158
     float tintOpacity = 0.72f;
     float pillOpacity = 0.96f;
-    bool lyrics = false;
-    bool lyricsVisualizer = true;
     bool karaokeLyrics = true;
     bool karaokeLetterGlow = false;  // steady karaoke wipe by default
     bool lyricsNeighborLinesVisible = false;
-    int lyricsOffsetMs = 0;      // Modules.LyricsOffsetMs, speakers / wired, ms
-    int lyricsOffsetBtMs = 0;    // Modules.LyricsOffsetBluetoothMs, Bluetooth output, ms
     bool collapsedLyrics = false;  // lyrics inside the collapsed media pill (right-click toggle)
-    bool lyricsPinnedFirst = false;  // Lyrics tab is the first tab of the expanded media view (right-click toggle)
     bool lyricsCache = true;       // Modules.LyricsCache
     int lyricsCacheMaxMB = 25;     // Modules.LyricsCacheMaxMB; 0 = disk cache off
     bool mediaTabLyrics = false;   // lyrics side panel in the expanded media tab
     int autoHideIdleSeconds = 0;
     bool autoHideFullscreen = true;
-    bool borderMergedMode = false;
+    bool borderMergedMode = true;
     bool unhideOnHover = true;
     bool alwaysOnTop = true;
     bool expandOnHover = true;
     bool autoDpiScale = true;
     bool w11Style = false;
-    bool notchStyle = false;
-    bool notchFlare = false;   // Appearance.NotchFlare: scooped top corners (notch only)
+    bool notchStyle = true;
+    bool notchFlare = true;    // scooped top corners (notch only), always on
     // Color customization
     ThemePreset themePreset = ThemePreset::Obsidian;
     D2D1_COLOR_F pillBgColor = Ios::Color(0x000000);       // systemBackground, dark
@@ -1372,7 +1205,6 @@ struct Settings {
     ContourBorderMode contourBorderMode = ContourBorderMode::Default;
     bool contourBorderEnabled = true;
     D2D1_COLOR_F contourBorderColor = Ios::Color(Ios::kSeparator);
-    bool clockAccentGlow = false;  // no halo behind the clock
     bool privacyDotsEnabled = true;
     bool privacyDotPulsing = false;
     D2D1_COLOR_F micDotColor = Ios::Color(Ios::kOrange);
@@ -1387,8 +1219,8 @@ struct Settings {
     float accentBloom = 0.0f;       // 0..2 multiplier; off by default (no colour wash)
     float textScale = 1.0f;         // independent typography scale (#41)
     bool artBackdrop = true;           // blurred album art fills the expanded island
-    float artBackdropBlur = 20.0f;     // blur radius, content px
-    float artBackdropOpacity = 0.40f;  // 0..1
+    float artBackdropBlur = 6.0f;      // blur radius, content px
+    float artBackdropOpacity = 0.20f;  // 0..1
     bool adaptiveText = true;          // flip text light/dark over bright art backdrops
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
@@ -1518,7 +1350,6 @@ struct BrightnessSnapshot {
 struct TimerSnapshot {
     bool active = false;          // a session exists (running or paused)
     bool running = false;         // currently counting down
-    bool isBreak = false;         // work vs break session
     int totalSeconds = 0;
     double endsAt = 0.0;          // NowSeconds() at completion, while running
     double remainingAtPause = 0.0;
@@ -1930,7 +1761,6 @@ struct SharedState {
     std::vector<LookupRecent> lookupRecent;  // newest first, guarded by g_stateMutex
     std::array<float, 48> waveform{};
     size_t waveformWrite = 0;
-    std::array<float, kSpectrumBands> bands{};  // smoothed 0..1 magnitude per band (low -> high)
     bool muted = false;
 };
 
@@ -2024,9 +1854,6 @@ HANDLE g_bluetoothThread = nullptr;
 HANDLE g_privacyThread = nullptr;
 std::atomic<bool> g_running = false;
 std::atomic<int> g_idleTab = 0;
-// True while a media pill exists, i.e. while the Lyrics tab can be shown.
-// Set by the render loop; read by ActiveTabCount().
-std::atomic<bool> g_lyricsTabAvailable{false};
 int g_plainLyricsScroll = 0;
 int g_plainLyricsVisible = 6;
 
@@ -2054,6 +1881,9 @@ std::atomic<int> g_homeChipBatteryW{0};
 std::atomic<int> g_homeChipBtW{0};
 std::atomic<int> g_homeChipTodosW{0};
 std::atomic<int> g_homeChipNowW{0};
+// Icon zone of the now-playing pill (milli-px from its left edge): the glyph
+// toggles playback, the rest of the pill jumps to the media tab.
+std::atomic<int> g_homePlayIconW{0};
 // Gear hover on the home tab, same exchange-then-repaint pattern as the dock.
 // (The DND moon is a status glyph: no hover state, no click target.)
 std::atomic<bool> g_hoveredHomeGear{false};
@@ -2090,6 +1920,7 @@ std::atomic<unsigned> g_dockOverrideRev{0};        // bumped on every dock pick 
 std::atomic<int> g_switchDir{1};
 std::atomic<unsigned> g_switchSeq{0};
 std::atomic<double> g_userSourceSwitchAt{-100.0};  // NowSeconds() of the last user switch
+std::atomic<double> g_userTransportAt{-100.0};     // NowSeconds() of the last user play/pause
 HANDLE g_mediaRefreshEvent = nullptr;              // wakes MediaThreadProc
 std::atomic<int> g_hoveredSourceSlot{-1};
 std::atomic<int> g_pressedSourceSlot{-1};
@@ -2100,8 +1931,9 @@ std::atomic<bool> g_scrubbing = false;           // true while press-dragging th
 std::atomic<float> g_scrubDragFraction = 0.0f;   // live 0..1 drag position while g_scrubbing is true
 std::atomic<int64_t> g_seekGeneration{0};         // newest seek wins; stale async seeks are dropped
 std::atomic<double> g_lastLiveSeekTime = 0.0;    // throttle gate for live seeks while dragging
+std::atomic<int64_t> g_localSeekTargetTicks{-1}; // our own seek: held until the player reports it
+std::atomic<ULONGLONG> g_localSeekAtMs{0};       // when that seek was issued
 std::atomic<bool> g_audioCaptureNeeded = false;  // gates the WASAPI loopback thread
-std::atomic<bool> g_spectrumBandsNeeded = false; // only Pulse Orb / Plasma Thread read the frequency bands
 std::atomic<bool> g_manuallyHidden = false;      // user-toggled hide, via menu or hotkey
 UINT g_registeredHotkeyModifiers = 0;            // modifiers currently registered with the OS
 UINT g_registeredHotkeyVk = 0;                   // vk currently registered with the OS
@@ -2185,22 +2017,10 @@ int ClampInt(int v, int lo, int hi) {
 // ── Lyrics sync offset ───────────────────────────────────────────────────────
 // Convention: positive offset = lyrics appear EARLIER, negative = LATER.
 // Draw code only reads the atomics, so nothing here takes a lock or polls anything.
-constexpr double kLyricsBaseLookaheadSec = 0.49;  // built-in baseline; the user offset is added on top
-constexpr int kLyricsOffsetLimitMs = 3000;
+constexpr double kLyricsBaseLookaheadSec = 0.49;  // built-in baseline for the lyric clock
 
 // Effective offset = Mod Settings value + right-click nudge, clamped. Called from
 // LoadSettings() and from the right-click menu.
-void PublishLyricsOffsets(int settingMs, int settingBtMs) {
-    g_lyricsEffectiveOffsetMs.store(
-        ClampInt(settingMs + Wh_GetIntValue(L"LyricsNudgeMs", 0),
-                 -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs),
-        std::memory_order_relaxed);
-    g_lyricsEffectiveOffsetBtMs.store(
-        ClampInt(settingBtMs + Wh_GetIntValue(L"LyricsNudgeBtMs", 0),
-                 -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs),
-        std::memory_order_relaxed);
-}
-
 // Seconds added to the reported playback position for every lyric surface.
 double LyricsLookaheadSec() {
     const int offsetMs = g_defaultOutputIsBluetooth.load(std::memory_order_relaxed)
@@ -2209,7 +2029,7 @@ double LyricsLookaheadSec() {
     return kLyricsBaseLookaheadSec + static_cast<double>(offsetMs) / 1000.0;
 }
 
-// Smoothstep easing (ease in / ease out). Used by the Lyrics tab.
+// Smoothstep easing (ease in / ease out). Used by the lyrics views.
 float SmoothStep01(float t) {
     t = Clamp(t, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
@@ -2229,12 +2049,17 @@ constexpr double kUiMorphSec = 0.28;
 
 // Time-based 0..1 morph. The target may flip mid-flight; the new leg starts
 // from the value currently on screen, so reversing never jumps.
+enum class MorphEase {
+    Smooth,    // symmetric cubic in-out (default)
+    OutQuint,  // fast start, long settle: reads as "buttery", never linear
+};
 struct TimedMorph {
     float value = 0.0f;
     float from = 0.0f;
     float target = 0.0f;
     double startedAt = 0.0;
     double duration = kUiMorphSec;
+    MorphEase ease = MorphEase::Smooth;
 
     void Begin(float to, double now, double sec = kUiMorphSec) {
         if (to == target) return;   // settled, or already heading there
@@ -2252,7 +2077,10 @@ struct TimedMorph {
         if (startedAt <= 0.0) return false;
         if (value == target) { startedAt = 0.0; return false; }
         const float p = Clamp(static_cast<float>((now - startedAt) / duration), 0.0f, 1.0f);
-        value = from + (target - from) * EaseInOutCubic01(p);
+        const float eased = ease == MorphEase::OutQuint
+                                ? 1.0f - std::pow(1.0f - p, 5.0f)
+                                : EaseInOutCubic01(p);
+        value = from + (target - from) * eased;
         if (p >= 1.0f) {
             value = target;
             startedAt = 0.0;
@@ -2361,11 +2189,10 @@ constexpr TabSpec kTabSpecs[] = {
     {L"calendar", 2, L"Calendar"},
     {L"clipboard", 3, L"Clipboard"},
     {L"stats", 4, L"Stats"},
-    {L"lyrics", 5, L"Lyrics"},
     {L"ask", 6, L"Ask"},
     {L"timer", 7, L"Timer"},
 };
-constexpr int kTabSpecCount = 8;
+constexpr int kTabSpecCount = 7;
 
 int TabIdFromToken(const std::wstring& token) {
     for (const TabSpec& t : kTabSpecs) {
@@ -2471,7 +2298,6 @@ int MediaTabIndex(const Settings& settings) { return TabIndexOfId(settings, 1); 
 [[maybe_unused]] int CalendarTabIndex(const Settings& settings) { return TabIndexOfId(settings, 2); }
 [[maybe_unused]] int ClipboardTabIndex(const Settings& settings) { return TabIndexOfId(settings, 3); }
 int HardwareMonitorTabIndex(const Settings& settings) { return TabIndexOfId(settings, 4); }
-[[maybe_unused]] int LyricsTabIndex(const Settings& settings) { return TabIndexOfId(settings, 5); }
 [[maybe_unused]] int AiTabIndex(const Settings& settings) { return TabIndexOfId(settings, 6); }
 [[maybe_unused]] int TimerTabIndex(const Settings& settings) { return TabIndexOfId(settings, 7); }
 
@@ -2526,18 +2352,18 @@ namespace SettingsUiLayout {
 bool ChatMiniMode();
 void ChatEnterMini(bool mini);
 
-// Timer tab: a tick ruler flanked by - / +, three quick presets, a focus/break
-// pill in the header and one accent action pill that becomes Pause + Stop while
-// a session exists. Rows are centred inside whatever width the card actually
-// has, anchored to the top like the other tabs.
+// Timer tab: at rest a tick ruler flanked by - / + and three quick presets;
+// while a session exists the picker is gone and the countdown hero owns the
+// space, over one accent action pill that becomes Pause + Stop. Rows are
+// centred inside whatever width the card actually has, anchored to the top
+// like the other tabs.
 namespace TimerTabLayout {
     constexpr float kWidth = 380.0f;
     constexpr float kHeight = 270.0f;
     constexpr float kPadX = 20.0f;
     constexpr float kTitleY = 20.0f;
     constexpr float kTitleH = 22.0f;
-    constexpr float kStateW = 92.0f;        // header mode/state pill
-    constexpr float kTimeY = 48.0f;
+    constexpr float kTimeY = 40.0f;
     constexpr float kTimeH = 58.0f;
     constexpr float kRulerY = 118.0f;
     constexpr float kRulerBtn = 32.0f;      // round - / + buttons
@@ -2861,8 +2687,6 @@ const wchar_t* Loc(const wchar_t* english) {
         {L"On", {nullptr, L"Activé", L"Activado", L"Ein", L"Ligado", L"Attivo", L"Вкл", L"Açık", L"चालू", L"开", L"オン", L"켜짐"}},
         {L"Off", {nullptr, L"Désactivé", L"Desactivado", L"Aus", L"Desligado", L"Disattivo", L"Выкл", L"Kapalı", L"बंद", L"关", L"オフ", L"꺼짐"}},
         {L"Do Not Disturb", {nullptr, L"Ne pas déranger", L"No molestar", L"Nicht stören", L"Não perturbe", L"Non disturbare", L"Не беспокоить", L"Rahatsız Etme", L"परेशान न करें", L"专注助手", L"応答不可", L"방해 금지"}},
-        {L"Focus", {nullptr, L"Concentration", L"Concentración", L"Fokus", L"Foco", L"Concentrazione", L"Фокус", L"Odak", L"फ़ोकस", L"专注", L"集中", L"집중"}},
-        {L"Break", {nullptr, L"Pause", L"Descanso", L"Pause", L"Pausa", L"Pausa", L"Перерыв", L"Mola", L"विराम", L"休息", L"休憩", L"휴식"}},
         {L"Unknown", {nullptr, L"Inconnu", L"Desconocido", L"Unbekannt", L"Desconhecido", L"Sconosciuto", L"Неизвестно", L"Bilinmiyor", L"अज्ञात", L"未知", L"不明", L"알 수 없음"}},
         {L"No devices", {nullptr, L"Aucun appareil", L"Sin dispositivos", L"Keine Geräte", L"Nenhum dispositivo", L"Nessun dispositivo", L"Нет устройств", L"Cihaz yok", L"कोई डिवाइस नहीं", L"无设备", L"デバイスなし", L"장치 없음"}},
         {L"Media source", {nullptr, L"Source multimédia", L"Fuente multimedia", L"Medienquelle", L"Fonte de mídia", L"Sorgente multimediale", L"Источник медиа", L"Medya kaynağı", L"मीडिया स्रोत", L"媒体来源", L"メディア ソース", L"미디어 소스"}},
@@ -2975,7 +2799,8 @@ MediaContentPoint MediaContentFromClient(int clientX, int clientY) {
 constexpr int kDockTimerHit = -2;
 constexpr int kDockSettingsHit = -3;   // home-tab gear: opens the settings popup
 constexpr int kHomeTodosHit = -4;      // home-tab to-dos chip: switches to Calendar
-constexpr int kHomePlayHit = -5;       // home-tab media pill: launches the app (idle)
+constexpr int kHomePlayHit = -5;       // home-tab media pill glyph: play/pause (or launch)
+constexpr int kHomeNowHit = -6;        // home-tab media pill text: opens the media tab
 constexpr int kSetApplistMax = 5;      // max entries in the Music app list
 
 int DockHitTest(int clientX, int clientY, const Settings& settings) {
@@ -3186,10 +3011,15 @@ HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn, b
     if (nowOn) {
         float w = std::min(nowTextW + HomeChromeLayout::kChipPadH * 2.0f,
                            HomeChromeLayout::kNowMaxW);
-        const float leftX = rect.left + HomeChromeLayout::kPadX - 4.0f;
+        float leftX = rect.left + HomeChromeLayout::kPadX - 4.0f;
         const float rightLimit2 =
             (r.todosVisible ? r.todos.left - HomeChromeLayout::kGap
                             : rect.right - HomeChromeLayout::kPadX);
+        if (!r.todosVisible) {
+            // Nothing on the right: centre the pill instead of stranding it
+            // on the left edge.
+            leftX = rect.left + ((rect.right - rect.left) - w) * 0.5f;
+        }
         if (rightLimit2 - leftX >= 60.0f) {
             if (w > rightLimit2 - leftX) w = rightLimit2 - leftX;
             r.now = D2D1::RectF(leftX, botCy - halfH, leftX + w, botCy + halfH);
@@ -3223,12 +3053,10 @@ HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
         }
     }
     bool batteryPresent = false;
-    bool nowPlaying = false;
     bool btBattery = false;
     {
         std::lock_guard lock(g_stateMutex);
         batteryPresent = g_state.battery.present;
-        nowPlaying = g_state.media.available && !g_state.media.title.empty();
         btBattery = g_state.bluetoothDevice.connected &&
                     g_state.bluetoothDevice.batteryPercent >= 0;
     }
@@ -3258,9 +3086,12 @@ HomeHit HomeTabHitTest(int clientX, int clientY, const Settings& settings) {
         hit.action = kDockSettingsHit;
     } else if (chrome.todosVisible && inBox(chrome.todos)) {
         hit.action = kHomeTodosHit;
-    } else if (chrome.nowVisible && !nowPlaying && inBox(chrome.now)) {
-        // Only the idle pill is a control; while a track is loaded it is status.
-        hit.action = kHomePlayHit;
+    } else if (chrome.nowVisible && inBox(chrome.now)) {
+        // Two zones: the glyph toggles playback (or launches the app while
+        // nothing is loaded), the song name jumps to the media tab.
+        const float iconW =
+            static_cast<float>(g_homePlayIconW.load(std::memory_order_relaxed)) / 1000.0f;
+        hit.action = px <= chrome.now.left + iconW ? kHomePlayHit : kHomeNowHit;
     }
     return hit;
 }
@@ -4278,19 +4109,8 @@ void ApplyLookupHotkey();  // forward declaration; defined with Quick Lookup
 void LoadSettings() {
     Settings next;
 
-    const std::wstring position = SetEffectiveString(L"Set.Appearance.Position",
-                                GetStringSettingCopy(L"Appearance.Position"));
-    if (EqualsNoCase(position, L"top-left")) {
-        next.position = Position::TopLeft;
-    } else if (EqualsNoCase(position, L"top-right")) {
-        next.position = Position::TopRight;
-    } else if (EqualsNoCase(position, L"bottom-center")) {
-        next.position = Position::BottomCenter;
-    } else if (EqualsNoCase(position, L"bottom-left")) {
-        next.position = Position::BottomLeft;
-    } else if (EqualsNoCase(position, L"bottom-right")) {
-        next.position = Position::BottomRight;
-    }
+    // One fixed position: top center. (Position used to be a setting.)
+    next.position = Position::TopCenter;
 
     const std::wstring scale = SetEffectiveString(L"Set.Appearance.SizeScale",
                                 GetStringSettingCopy(L"Appearance.SizeScale"));
@@ -4325,22 +4145,9 @@ void LoadSettings() {
         next.fontFamily.clear();
     }
 
-    const std::wstring accentMode = SetEffectiveString(L"Set.Themes.AccentColorMode",
-                                GetStringSettingCopy(L"Themes.AccentColorMode"));
-    if (EqualsNoCase(accentMode, L"ios")) {
-        next.accentMode = AccentMode::Ios;
-    } else if (EqualsNoCase(accentMode, L"system")) {
-        next.accentMode = AccentMode::System;
-    } else if (EqualsNoCase(accentMode, L"custom")) {
-        next.accentMode = AccentMode::Custom;
-    } else {
-        // Empty or unknown: keep the designed default instead of silently
-        // falling back to album-art sampling.
-        next.accentMode = AccentMode::Ios;
-    }
-
-    next.customAccent = ColorFromHex(SetEffectiveString(L"Set.Themes.CustomAccentHex",
-                                GetStringSettingCopy(L"Themes.CustomAccentHex")), next.customAccent);
+    // One accent: the designed iOS default. The mode picker and the custom hex
+    // were removed (user request).
+    next.accentMode = AccentMode::Ios;
 
     const std::wstring calAccent = SetEffectiveString(L"Set.Themes.CalendarAccent",
         GetStringSettingWithFallback(L"Themes.CalendarAccent",
@@ -4364,7 +4171,9 @@ void LoadSettings() {
         if (next.targetFps < 0) next.targetFps = 0;
     }
 
-    const std::wstring styleStr = GetStringSettingWithFallback(L"Animations.AnimationStyle", L"Appearance.AnimationStyle");
+    const std::wstring styleStr = SetEffectiveString(
+        L"Set.Animations.AnimationStyle",
+        GetStringSettingWithFallback(L"Animations.AnimationStyle", L"Appearance.AnimationStyle"));
     if (EqualsNoCase(styleStr, L"smooth")) {
         next.animationStyle = AnimationStyle::Smooth;
     } else if (EqualsNoCase(styleStr, L"bouncy")) {
@@ -4375,30 +4184,8 @@ void LoadSettings() {
         next.animationStyle = AnimationStyle::Default;
     }
 
-    const std::wstring progressStr = GetStringSettingCopy(L"Appearance.ProgressStyle");
-    if (EqualsNoCase(progressStr, L"wavy")) {
-        next.progressStyle = ProgressStyle::Wavy;
-    } else if (EqualsNoCase(progressStr, L"squiggle")) {
-        next.progressStyle = ProgressStyle::Squiggle;
-    } else if (EqualsNoCase(progressStr, L"bar")) {
-        next.progressStyle = ProgressStyle::Bar;
-    } else {
-        next.progressStyle = ProgressStyle::Slim;  // default
-    }
+    next.progressStyle = ProgressStyle::Slim;  // one bar style
 
-    const std::wstring spectrumStr = GetStringSettingCopy(L"Appearance.SpectrumStyle");
-    if (EqualsNoCase(spectrumStr, L"orb")) {
-        next.spectrumStyle = SpectrumStyle::Orb;
-    } else if (EqualsNoCase(spectrumStr, L"plasma")) {
-        next.spectrumStyle = SpectrumStyle::Plasma;
-    } else if (EqualsNoCase(spectrumStr, L"led")) {
-        next.spectrumStyle = SpectrumStyle::Led;
-    } else {
-        next.spectrumStyle = SpectrumStyle::Bars;  // default
-    }
-    g_spectrumBandsNeeded.store(next.spectrumStyle == SpectrumStyle::Orb ||
-                                    next.spectrumStyle == SpectrumStyle::Plasma,
-                                std::memory_order_relaxed);
     next.expandedMediaAnim = SetEffectiveInt(L"Set.Animations.ExpandedMediaTransitions",
                         Wh_GetIntSetting(L"Animations.ExpandedMediaTransitions")) != 0;
     next.pillCoverAnim = SetEffectiveInt(L"Set.Animations.PillCoverSpin",
@@ -4412,6 +4199,8 @@ void LoadSettings() {
         next.animationSpeed = 0.5f;
     } else if (EqualsNoCase(speed, L"slow")) {
         next.animationSpeed = 0.75f;
+    } else if (EqualsNoCase(speed, L"0.85")) {
+        next.animationSpeed = 0.85f;
     } else if (EqualsNoCase(speed, L"fast")) {
         next.animationSpeed = 1.35f;
     } else if (EqualsNoCase(speed, L"very-fast")) {
@@ -4419,30 +4208,21 @@ void LoadSettings() {
     } else if (EqualsNoCase(speed, L"ultra-fast")) {
         next.animationSpeed = 2.0f;
     } else {
-        next.animationSpeed = 1.0f;
+        next.animationSpeed = 0.85f;  // designed default: a touch slower than 1x
     }
 
     next.media = SetEffectiveInt(L"Set.Modules.Media",
                         Wh_GetIntSetting(L"Modules.Media")) != 0;
         next.mediaAutoExpand = SetEffectiveInt(L"Set.Modules.MediaAutoExpand",
                         Wh_GetIntSetting(L"Modules.MediaAutoExpand")) != 0;
-    next.volume = SetEffectiveInt(L"Set.Modules.Volume",
-                        Wh_GetIntSetting(L"Modules.Volume")) != 0;
-    if (!next.volume) {
-        std::lock_guard lock(g_stateMutex);
-        g_state.volume.active = false;
-    }
-    next.brightness = SetEffectiveInt(L"Set.Modules.Brightness",
-                        Wh_GetIntSetting(L"Modules.Brightness")) != 0;
-    if (!next.brightness) {
-        std::lock_guard lock(g_stateMutex);
-        g_state.brightness.active = false;
-        g_brightnessInitialized = false;
-    }
+    // Every status module is always on now; their toggles were removed.
+    next.volume = true;
+    next.brightness = true;
     next.clipboard = SetEffectiveInt(L"Set.Modules.Clipboard",
                         Wh_GetIntSetting(L"Modules.Clipboard")) != 0;
     {
-        const std::wstring thinking = GetStringSettingCopy(L"Modules.ChatThinking");
+        const std::wstring thinking = SetEffectiveString(
+            L"Set.Modules.ChatThinking", GetStringSettingCopy(L"Modules.ChatThinking"));
         if (EqualsNoCase(thinking, L"off") || EqualsNoCase(thinking, L"instant")) {
             next.chatThinkingLevel = 0;
         } else if (EqualsNoCase(thinking, L"think")) {
@@ -4457,15 +4237,11 @@ void LoadSettings() {
                         Wh_GetIntSetting(L"Modules.AiTab")) != 0;
     next.timerTab = SetEffectiveInt(L"Set.Modules.TimerTab",
                         Wh_GetIntSetting(L"Modules.TimerTab")) != 0;
-    next.statusCountdownProgress = SetEffectiveInt(L"Set.Modules.StatusCountdownProgress",
-                        Wh_GetIntSetting(L"Modules.StatusCountdownProgress")) != 0;
+    next.statusCountdownProgress = true;
 
-    next.battery = SetEffectiveInt(L"Set.Modules.Battery",
-                        Wh_GetIntSetting(L"Modules.Battery")) != 0;
-    next.progress = SetEffectiveInt(L"Set.Modules.Progress",
-                        Wh_GetIntSetting(L"Modules.Progress")) != 0;
-    next.timerEnabled = SetEffectiveInt(L"Set.Modules.TimerModule",
-                        Wh_GetIntSetting(L"Modules.TimerModule")) != 0;
+    next.battery = true;
+    next.progress = true;
+    next.timerEnabled = true;
 
     next.hideShowHotkeyEnabled = SetEffectiveInt(L"Set.Shortcuts.HideShowHotkeyEnabled",
                        Wh_GetIntSetting(L"Shortcuts.HideShowHotkeyEnabled")) != 0;
@@ -4606,14 +4382,10 @@ void LoadSettings() {
         }
     }
 
-    next.bluetoothIndicator = SetEffectiveInt(L"Set.Modules.BluetoothIndicator",
-                        Wh_GetIntSetting(L"Modules.BluetoothIndicator")) != 0;
-    next.bluetoothShowBattery = SetEffectiveInt(L"Set.Modules.BluetoothShowBattery",
-                        Wh_GetIntSetting(L"Modules.BluetoothShowBattery")) != 0;
-    next.doNotDisturbIndicator = SetEffectiveInt(L"Set.Modules.DoNotDisturbIndicator",
-                        Wh_GetIntSetting(L"Modules.DoNotDisturbIndicator")) != 0;
-    next.notificationRespectDnD = SetEffectiveInt(L"Set.Modules.NotificationRespectDnD",
-                        Wh_GetIntSetting(L"Modules.NotificationRespectDnD")) != 0;
+    next.bluetoothIndicator = true;
+    next.bluetoothShowBattery = true;
+    next.doNotDisturbIndicator = true;
+    next.notificationRespectDnD = true;
 
     // ── Premium material / redesign ──────────────────────────────────────────
     next.artBackdrop = SetEffectiveInt(L"Set.Themes.AlbumArtBackdrop",
@@ -4654,8 +4426,7 @@ void LoadSettings() {
     } else {
         next.firstDayOfWeek = -1;
     }
-    next.mediaPillClock = SetEffectiveInt(L"Set.Modules.MediaPillClock",
-                        Wh_GetIntSetting(L"Modules.MediaPillClock")) != 0;
+    next.mediaPillClock = false;  // off by design: the collapsed pill stays clean
 
     // ── Localization (#35) ───────────────────────────────────────────────────
     {
@@ -4698,43 +4469,16 @@ void LoadSettings() {
 
     next.tintOpacity = Clamp(SetEffectiveInt(L"Set.Themes.TintIntensity",
         Wh_GetIntSetting(L"Themes.TintIntensity")) / 100.0f, 0.0f, 1.0f);
-    const int settingOpacity = Wh_GetIntSetting(L"Themes.PillOpacity");
-    const int localOpacity = Wh_GetIntValue(L"PillOpacityOverride", -1);
-    g_pillOpacityOverride.store(localOpacity);
+    // Fully opaque, always: the pill-opacity customization is gone.
+    g_pillOpacityOverride.store(100);
     g_pinnedExpanded.store(Wh_GetIntValue(L"PinnedExpanded", 0) != 0);
-    next.pillOpacity = Clamp((localOpacity >= 0 ? localOpacity : settingOpacity) / 100.0f,
-                             0.35f, 1.0f);
-    next.lyrics = SetEffectiveInt(L"Set.Modules.Lyrics",
-                        Wh_GetIntSetting(L"Modules.Lyrics")) != 0;
-    next.lyricsVisualizer = SetEffectiveInt(L"Set.Modules.LyricsVisualizer",
-                        Wh_GetIntSetting(L"Modules.LyricsVisualizer")) != 0;
-    next.karaokeLyrics = SetEffectiveInt(L"Set.Modules.KaraokeLyrics",
-                        Wh_GetIntSetting(L"Modules.KaraokeLyrics")) != 0;
-    next.karaokeLetterGlow = SetEffectiveInt(L"Set.Modules.KaraokeLetterGlow",
-                        Wh_GetIntSetting(L"Modules.KaraokeLetterGlow")) != 0;
-    next.lyricsNeighborLinesVisible = SetEffectiveInt(L"Set.Modules.LyricsNeighborLinesVisible",
-                       Wh_GetIntSetting(L"Modules.LyricsNeighborLinesVisible")) != 0;
-    next.lyricsOffsetMs = ClampInt(SetEffectiveInt(L"Set.Modules.LyricsOffsetMs",
-                       Wh_GetIntSetting(L"Modules.LyricsOffsetMs")),
-                       -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs);
-    next.lyricsOffsetBtMs = ClampInt(SetEffectiveInt(L"Set.Modules.LyricsOffsetBluetoothMs",
-                       Wh_GetIntSetting(L"Modules.LyricsOffsetBluetoothMs")),
-                       -kLyricsOffsetLimitMs, kLyricsOffsetLimitMs);
-    PublishLyricsOffsets(next.lyricsOffsetMs, next.lyricsOffsetBtMs);
-    next.lyricsCache = SetEffectiveInt(L"Set.Modules.LyricsCache",
-                        Wh_GetIntSetting(L"Modules.LyricsCache")) != 0;
-    {
-        const std::wstring capStr = GetStringSettingCopy(L"Modules.LyricsCacheMaxMB");
-        int capMb = 25;  // default, also used if the value is unparsable
-        if (capStr == L"0") {
-            capMb = 0;
-        } else if (!capStr.empty()) {
-            const int parsed = _wtoi(capStr.c_str());
-            if (parsed > 0) capMb = ClampInt(parsed, 1, 1024);
-        }
-        next.lyricsCacheMaxMB = ClampInt(
-            SetEffectiveInt(L"Set.Modules.LyricsCacheMaxMB", capMb), 0, 1024);
-    }
+    next.pillOpacity = 1.0f;
+    // Every lyrics surface is always on now; the toggles were removed.
+    next.karaokeLyrics = true;
+    next.karaokeLetterGlow = true;
+    next.lyricsNeighborLinesVisible = true;
+    next.lyricsCache = true;
+    next.lyricsCacheMaxMB = 25;
     const std::wstring hideSec = GetStringSettingWithFallback(
         L"Behavior.AutoHideIdleSeconds", L"Appearance.AutoHideIdleSeconds");
     next.autoHideIdleSeconds = SetEffectiveInt(L"Set.Behavior.AutoHideIdleSeconds",
@@ -4746,19 +4490,12 @@ void LoadSettings() {
     const int localExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1);
     next.expandOnHover = localExpandOnHover >= 0 ? (localExpandOnHover != 0) : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
     // Right-click toggle; stored with Wh_SetIntValue so it survives restarts.
-    next.collapsedLyrics = Wh_GetIntValue(L"CollapsedLyrics", 0) != 0;
-    next.lyricsPinnedFirst = Wh_GetIntValue(L"LyricsPinnedFirst", 0) != 0;
+    // The Windhawk setting is the initial value until the menu toggles it.
+    next.collapsedLyrics =
+        Wh_GetIntValue(L"CollapsedLyrics",
+                       Wh_GetIntSetting(L"Modules.CollapsedLyrics") != 0 ? 1 : 0) != 0;
     {
-        // Right-click choice wins until the Mod Settings value is changed.
-        const int mediaTabLyricsSetting = Wh_GetIntSetting(L"Modules.MediaTabLyrics") != 0 ? 1 : 0;
-        int mediaTabLyricsOverride = Wh_GetIntValue(L"MediaTabLyricsOverride", -1);
-        if (mediaTabLyricsOverride >= 0 &&
-            Wh_GetIntValue(L"MediaTabLyricsOverrideBase", -1) != mediaTabLyricsSetting) {
-            Wh_SetIntValue(L"MediaTabLyricsOverride", -1);
-            mediaTabLyricsOverride = -1;
-        }
-        next.mediaTabLyrics = mediaTabLyricsOverride >= 0 ? (mediaTabLyricsOverride != 0)
-                                                          : (mediaTabLyricsSetting != 0);
+        next.mediaTabLyrics = true;  // always on: the toggle was removed
     }
     next.autoDpiScale = SetEffectiveInt(L"Set.Appearance.AutoDpiScale",
                        Wh_GetIntSetting(L"Appearance.AutoDpiScale")) != 0;
@@ -4772,31 +4509,11 @@ void LoadSettings() {
                        Wh_GetIntSetting(L"Appearance.OffsetYExpanded"));
 
 
-    std::wstring shapeStr = GetStringSettingCopy(L"Appearance.ShapeStyle");
-    static std::wstring s_lastConfiguredShape = L"";
-    if (!shapeStr.empty() && shapeStr != s_lastConfiguredShape) {
-        s_lastConfiguredShape = shapeStr;
-        Wh_SetIntValue(L"W11StyleOverride", -1);
-        Wh_SetIntValue(L"NotchStyleOverride", -1);
-    }
-    bool baseW11 = EqualsNoCase(shapeStr, L"w11");
-    bool baseNotch = EqualsNoCase(shapeStr, L"notch");
-
-    const int localW11Style = Wh_GetIntValue(L"W11StyleOverride", -1);
-    next.w11Style = localW11Style >= 0 ? (localW11Style != 0) : baseW11;
-
-    const int localNotchStyle = Wh_GetIntValue(L"NotchStyleOverride", -1);
-    next.notchStyle = localNotchStyle >= 0 ? (localNotchStyle != 0) : baseNotch;
-
-    // A bottom-anchored island cannot be a top-edge macOS notch.
-    if (IsBottomPosition(next.position)) {
-        next.notchStyle = false;
-    }
-    // The flare is the top-edge shoulder curve; without the notch shape there is
-    // no top edge to curve into, so it rides along with it.
-    next.notchFlare = next.notchStyle &&
-                      SetEffectiveInt(L"Set.Appearance.NotchFlare",
-                          Wh_GetIntSetting(L"Appearance.NotchFlare")) != 0;
+    // One fixed shape: the macOS notch with its shoulder flare. The pill / W11
+    // shapes and their right-click overrides were removed.
+    next.w11Style = false;
+    next.notchStyle = true;
+    next.notchFlare = true;
 
     // Color settings — check local theme override first, then settings YAML.
     // Palettes live in kThemePalettes at file scope so the right-click menu
@@ -4864,59 +4581,12 @@ void LoadSettings() {
             ColorFromHex(p.border, Ios::Color(Ios::kSeparator)));
     };
 
-    std::wstring themePresetStr = GetStringSettingCopy(L"Themes.ThemePreset");
-    // The active palette is persisted as an integer so the right-click menu can
-    // change it without rewriting the settings file. Migrate the old key across
-    // once, since the integers were renumbered when the palettes changed.
-    if (Wh_GetIntValue(kThemeValueName, -1) < 0) {
-        const int legacy = Wh_GetIntValue(kLegacyThemeValueName, -1);
-        if (legacy >= 0) {
-            int migrated;
-            switch (legacy) {
-                case 0:  migrated = 0; break;                  // OLED Black    -> Obsidian
-                case 1:  migrated = 1; break;                  // Fluent        -> Graphite
-                case 2:  migrated = 2; break;                  // Midnight Blue -> Slate
-                case 3:  migrated = 6; break;                  // Deep Purple   -> Plum
-                case 4:  migrated = 1; break;                  // Fluent Design -> Graphite
-                default: migrated = kCustomThemeIndex; break;   // out of range meant Custom
-            }
-            Wh_SetIntValue(kThemeValueName, migrated);
-        }
-    }
+    // One theme: iOS Graphite. The picker, the other palettes and the custom
+    // hex colours were removed (user request).
+    next.themePreset = ThemePreset::Graphite;
+    applyPreset(next, 1);
 
-    static std::wstring s_lastConfiguredPreset = L"";
-    if (!themePresetStr.empty() && themePresetStr != s_lastConfiguredPreset) {
-        s_lastConfiguredPreset = themePresetStr;
-        const int fromSettings = ThemeIndexFromId(themePresetStr);
-        if (fromSettings >= 0) {
-            Wh_SetIntValue(kThemeValueName, fromSettings);
-        }
-    }
-
-    const int theme = Wh_GetIntValue(kThemeValueName, -1);
-    if (theme >= 0 && theme < kCustomThemeIndex) {
-        next.themePreset = static_cast<ThemePreset>(theme);
-        applyPreset(next, theme);
-    } else if (theme >= kCustomThemeIndex || EqualsNoCase(themePresetStr, L"custom")) {
-        // Explicit Custom: the hex fields are authoritative, defaults included.
-        next.themePreset = ThemePreset::Custom;
-        next.pillBgColor = ColorFromHex(SetEffectiveString(L"Set.Themes.PillBgColor",
-            GetStringSettingCopy(L"Themes.PillBgColor")), Ios::Color(0x000000));
-        next.textPrimaryColor = ColorFromHex(SetEffectiveString(L"Set.Themes.TextPrimaryColor",
-            GetStringSettingCopy(L"Themes.TextPrimaryColor")), Ios::Color(Ios::kLabel));
-        next.textSecondaryColor = ColorFromHex(SetEffectiveString(L"Set.Themes.TextSecondaryColor",
-            GetStringSettingCopy(L"Themes.TextSecondaryColor")), Ios::Color(Ios::kSecondaryLabel));
-        next.contourBorderColor = ColorFromHex(SetEffectiveString(L"Set.Themes.ContourBorderHex",
-            GetStringSettingCopy(L"Themes.ContourBorderHex")), Ios::Color(Ios::kSeparator));
-    } else {
-        const int fromSettings = ThemeIndexFromId(themePresetStr);
-        const int presetIdx = (fromSettings >= 0 && fromSettings < kCustomThemeIndex) ? fromSettings : 0;
-        next.themePreset = static_cast<ThemePreset>(presetIdx);
-        applyPreset(next, presetIdx);
-    }
-
-    next.borderMergedMode = SetEffectiveInt(L"Set.Appearance.BorderMergedMode",
-                       Wh_GetIntSetting(L"Appearance.BorderMergedMode")) != 0;
+    next.borderMergedMode = true;  // always fused to the top edge
     next.autoHideFullscreen = SetEffectiveInt(L"Set.Behavior.AutoHideFullscreen",
                         Wh_GetIntSetting(L"Behavior.AutoHideFullscreen")) != 0;
     next.hardwareMonitorModule = SetEffectiveInt(L"Set.Modules.HardwareMonitorModule",
@@ -4936,8 +4606,6 @@ void LoadSettings() {
         next.contourBorderEnabled = true;  // no such setting; the mode dropdown drives this
         next.contourBorderMode = next.contourBorderEnabled ? ContourBorderMode::Default : ContourBorderMode::Borderless;
     }
-    next.clockAccentGlow = SetEffectiveInt(L"Set.Themes.ClockAccentGlow",
-                        Wh_GetIntSetting(L"Themes.ClockAccentGlow")) != 0;
     bool settingsChangedWhileHidden = (g_autoHiddenParked.load() || g_manuallyHidden.load());
     bool unhideRequested = (next.autoHideIdleSeconds == 0) ||
                            (next.unhideOnHover && !g_settings.unhideOnHover);
@@ -4991,7 +4659,6 @@ void LoadSettings() {
         next.media = TabInLayout(next.tabIds, 1);
         next.clipboard = TabInLayout(next.tabIds, 3);
         next.hardwareMonitorModule = TabInLayout(next.tabIds, 4);
-        next.lyrics = TabInLayout(next.tabIds, 5);
         next.aiTab = TabInLayout(next.tabIds, 6);
         next.timerTab = TabInLayout(next.tabIds, 7);
     }
@@ -6604,7 +6271,35 @@ DWORD WINAPI MediaThreadProc(void*) {
                         const bool sameTrackPlaying =
                             npP && g_state.media.playing && ne == g_state.media.endTicks;
 
-                        if (sameTrackPlaying) {
+                        // A seek we issued ourselves is authoritative until the player
+                        // reports the seeked position: SMTC keeps returning the OLD
+                        // position for a poll or two, and the jitter guard below only
+                        // rejects positions BEHIND the prediction -- so a backward seek
+                        // was instantly undone and a forward one stalled.
+                        bool seekHeld = false;
+                        {
+                            const int64_t seekTarget =
+                                g_localSeekTargetTicks.load(std::memory_order_relaxed);
+                            if (seekTarget >= 0) {
+                                const ULONGLONG seekAt =
+                                    g_localSeekAtMs.load(std::memory_order_relaxed);
+                                const ULONGLONG age = GetTickCount64() - seekAt;
+                                const int64_t drift =
+                                    np >= seekTarget ? np - seekTarget : seekTarget - np;
+                                if (age >= 2500 || drift <= kJitterToleranceTicks) {
+                                    // The player caught up (or gave up waiting): its
+                                    // position is real again.
+                                    g_localSeekTargetTicks.store(-1, std::memory_order_relaxed);
+                                    pendingSeekBaseline = -1;
+                                } else {
+                                    np = seekTarget + (npP ? static_cast<int64_t>(age) * 10000 : 0);
+                                    pendingSeekBaseline = -1;
+                                    seekHeld = true;
+                                }
+                            }
+                        }
+
+                        if (sameTrackPlaying && !seekHeld) {
                             const int64_t predictedNow = g_state.media.positionTicks +
                                 (static_cast<int64_t>(GetTickCount64()) - g_state.media.lastUpdatedTicks) * 10000;
 
@@ -6631,7 +6326,7 @@ DWORD WINAPI MediaThreadProc(void*) {
                             } else {
                                 pendingSeekBaseline = -1;
                             }
-                        } else {
+                        } else if (!seekHeld) {
                             pendingSeekBaseline = -1;
                         }
                         if (np != g_state.media.positionTicks ||
@@ -6812,8 +6507,12 @@ DWORD WINAPI MediaThreadProc(void*) {
                 next.titleChangedAt = g_state.media.titleChangedAt;
             }
 
+            // A resume the user just asked for (home pill glyph) is not a new
+            // track: it must not steal the selected tab or auto-expand.
+            const bool userTransport = NowSeconds() - g_userTransportAt.load() < 3.5;
             const bool isDifferentTrack = !userSourceSwitch && (!next.title.empty() && next.playing) &&
-                (next.title != g_state.media.title || next.artist != g_state.media.artist || (!g_state.media.playing && next.playing));
+                (next.title != g_state.media.title || next.artist != g_state.media.artist ||
+                 (!userTransport && !g_state.media.playing && next.playing));
 
             if (isDifferentTrack) {
                 next.titleChangedAt = NowSeconds();
@@ -7770,198 +7469,6 @@ float SampleAudioAmplitude(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
     return Clamp(static_cast<float>(rms * 4.0), 0.0f, 1.0f);
 }
 
-// Goertzel filter bank over a sliding window of the mixed-down system audio.
-// Produces kSpectrumBands log-spaced magnitudes (50 Hz .. 14 kHz) with an
-// attack/release envelope and a slow auto-gain so quiet and loud tracks both
-// fill the visualizer. Only ever touched from the audio thread.
-struct SpectrumAnalyzer {
-    static constexpr size_t kWindow = 1024;
-    static constexpr size_t kHop = 512;
-
-    static constexpr int kLog2Window = 10;  // kWindow == 1 << 10
-
-    float ring[kWindow]{};
-    float window[kWindow]{};
-    float twCos[kWindow / 2]{};
-    float twSin[kWindow / 2]{};
-    uint16_t bitRev[kWindow]{};
-    int   binLo[kSpectrumBands]{};  // FFT bins covered by each band, [lo, hi)
-    int   binHi[kSpectrumBands]{};
-    float smooth[kSpectrumBands]{};
-    float agc = 0.04f;
-    float sampleRate = 0.0f;
-    size_t write = 0;
-    size_t sinceHop = 0;
-    bool windowReady = false;
-
-    void Configure(float rate) {
-        if (rate < 8000.0f) rate = 48000.0f;
-        if (!windowReady) {
-            for (size_t i = 0; i < kWindow; ++i) {
-                window[i] = 0.5f - 0.5f * std::cos(6.2831853f * i / (kWindow - 1));
-            }
-            for (size_t i = 0; i < kWindow / 2; ++i) {
-                const float a = -6.2831853f * static_cast<float>(i) / static_cast<float>(kWindow);
-                twCos[i] = std::cos(a);
-                twSin[i] = std::sin(a);
-            }
-            for (size_t i = 0; i < kWindow; ++i) {
-                size_t r = 0;
-                for (int bit = 0; bit < kLog2Window; ++bit) {
-                    if (i & (static_cast<size_t>(1) << bit)) {
-                        r |= static_cast<size_t>(1) << (kLog2Window - 1 - bit);
-                    }
-                }
-                bitRev[i] = static_cast<uint16_t>(r);
-            }
-            windowReady = true;
-        }
-        if (rate == sampleRate) return;
-        sampleRate = rate;
-        const float fMin = 50.0f;
-        const float fMax = std::min(14000.0f, rate * 0.45f);
-        const float ratio = std::pow(fMax / fMin, 1.0f / (kSpectrumBands - 1));
-        const float halfStep = std::sqrt(ratio);
-        const float binHz = rate / kWindow;
-        const int nyquistBin = static_cast<int>(kWindow / 2) - 1;
-        for (int b = 0; b < kSpectrumBands; ++b) {
-            const float fc = fMin * std::pow(ratio, static_cast<float>(b));
-            const float lo = fc / halfStep, hi = fc * halfStep;
-            const int centre = static_cast<int>(std::lround(fc / binHz));
-            int b0 = std::min(static_cast<int>(std::floor(lo / binHz)), centre);
-            int b1 = std::max(static_cast<int>(std::ceil(hi / binHz)), centre + 1);
-            b0 = std::clamp(b0, 1, nyquistBin);
-            b1 = std::clamp(b1, b0 + 1, nyquistBin + 1);
-            binLo[b] = b0;
-            binHi[b] = b1;
-        }
-    }
-
-    // In-place radix-2 FFT. Replaces ~100 Goertzel filters (each a 1024-step
-    // dependent chain) with ~5k butterflies.
-    void Fft(float* re, float* im) const {
-        for (size_t i = 0; i < kWindow; ++i) {
-            const size_t j = bitRev[i];
-            if (j > i) {
-                std::swap(re[i], re[j]);
-                std::swap(im[i], im[j]);
-            }
-        }
-        for (size_t len = 2; len <= kWindow; len <<= 1) {
-            const size_t half = len >> 1, step = kWindow / len;
-            for (size_t i = 0; i < kWindow; i += len) {
-                for (size_t k = 0; k < half; ++k) {
-                    const float wr = twCos[k * step], wi = twSin[k * step];
-                    const size_t a = i + k, b = a + half;
-                    const float tr = re[b] * wr - im[b] * wi;
-                    const float ti = re[b] * wi + im[b] * wr;
-                    re[b] = re[a] - tr;
-                    im[b] = im[a] - ti;
-                    re[a] += tr;
-                    im[a] += ti;
-                }
-            }
-        }
-    }
-
-    void Analyze() {
-        float re[kWindow];
-        float im[kWindow];
-        for (size_t i = 0; i < kWindow; ++i) {
-            re[i] = ring[(write + i) % kWindow] * window[i];
-            im[i] = 0.0f;
-        }
-        Fft(re, im);
-        float peak = 0.0f;
-        float raw[kSpectrumBands];
-        for (int b = 0; b < kSpectrumBands; ++b) {
-            float sum = 0.0f, mx = 0.0f;
-            for (int k = binLo[b]; k < binHi[b]; ++k) {
-                const float p = re[k] * re[k] + im[k] * im[k];
-                sum += p;
-                mx = std::max(mx, p);
-            }
-            // Half mean, half strongest bin: broadband energy still counts, but a
-            // single strong partial is not averaged away.
-            const float power = 0.5f * (sum / static_cast<float>(binHi[b] - binLo[b])) + 0.5f * mx;
-            // 4/kWindow normalises a Hann-windowed sinusoid back to ~its amplitude.
-            float amp = std::sqrt(power) * (4.0f / kWindow);
-            // Music has a steep spectral tilt; lift the highs so they stay visible.
-            const float tilt = 1.0f + 2.2f * static_cast<float>(b) / (kSpectrumBands - 1);
-            amp *= tilt;
-            raw[b] = amp;
-            peak = std::max(peak, amp);
-        }
-        agc = std::max(peak, agc * 0.9985f);
-        const float norm = 1.0f / std::max(agc, 0.02f);
-        for (int b = 0; b < kSpectrumBands; ++b) {
-            float v = std::sqrt(Clamp(raw[b] * norm, 0.0f, 1.0f));
-            // Silence must stay silent even though the auto-gain is boosted.
-            v *= Clamp(peak * 40.0f, 0.0f, 1.0f);
-            smooth[b] += (v > smooth[b] ? 0.65f : 0.14f) * (v - smooth[b]);
-        }
-    }
-
-    void Decay() {
-        for (int b = 0; b < kSpectrumBands; ++b) smooth[b] *= 0.88f;
-    }
-
-    // Returns true when at least one new analysis frame was produced.
-    bool Feed(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
-        if (!data || !frames || !format || !format->nChannels) { Decay(); return true; }
-        const bool isFloat =
-            format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-            (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-             format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX) &&
-             IsEqualGUID(reinterpret_cast<WAVEFORMATEXTENSIBLE*>(format)->SubFormat,
-                         kSubTypeIeeeFloat));
-        const bool is16 = format->wBitsPerSample == 16;
-        if (!isFloat && !is16) { Decay(); return true; }
-
-        Configure(static_cast<float>(format->nSamplesPerSec));
-        const UINT32 ch = format->nChannels;
-        bool produced = false;
-        for (UINT32 f = 0; f < frames; ++f) {
-            float mono = 0.0f;
-            if (isFloat) {
-                const float* p = reinterpret_cast<const float*>(data) + static_cast<size_t>(f) * ch;
-                for (UINT32 c = 0; c < ch; ++c) mono += p[c];
-            } else {
-                const int16_t* p = reinterpret_cast<const int16_t*>(data) + static_cast<size_t>(f) * ch;
-                for (UINT32 c = 0; c < ch; ++c) mono += p[c] / 32768.0f;
-            }
-            ring[write] = mono / ch;
-            write = (write + 1) % kWindow;
-            if (++sinceHop >= kHop) {
-                sinceHop = 0;
-                Analyze();
-                produced = true;
-            }
-        }
-        return produced;
-    }
-};
-
-SpectrumAnalyzer g_spectrumAnalyzer;
-
-void PublishSpectrumBands() {
-    std::lock_guard lock(g_stateMutex);
-    for (int b = 0; b < kSpectrumBands; ++b) {
-        g_state.bands[b] = g_spectrumAnalyzer.smooth[b];
-    }
-}
-
-void DecayAndPublishSpectrum() {
-    if (!g_spectrumBandsNeeded.load(std::memory_order_relaxed)) {
-        return;
-    }
-    g_spectrumAnalyzer.Decay();
-    std::lock_guard lock(g_stateMutex);
-    for (int b = 0; b < kSpectrumBands; ++b) {
-        g_state.bands[b] = g_spectrumAnalyzer.smooth[b];
-    }
-}
-
 void PushWaveformSample(float amplitude) {
     std::lock_guard lock(g_stateMutex);
 
@@ -7984,10 +7491,6 @@ void PushWaveformSample(float amplitude) {
 }
 
 void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
-    if (g_spectrumBandsNeeded.load(std::memory_order_relaxed) &&
-        g_spectrumAnalyzer.Feed(data, frames, format)) {
-        PublishSpectrumBands();
-    }
     if (!data || !frames || !format || !format->nChannels) {
         PushWaveformSample(0.0f);
         return;
@@ -8336,18 +7839,6 @@ int LyricScript(const std::wstring& text) {
     return -1;   // no script: marker / instrumental line
 }
 
-int LyricTokenCount(const std::wstring& text) {
-    int tokens = 0;
-    bool inWord = false;
-    for (wchar_t c : text) {
-        const bool wordChar = (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
-                              (c >= L'0' && c <= L'9');
-        if (wordChar && !inWord) ++tokens;
-        inWord = wordChar;
-    }
-    return tokens;
-}
-
 bool LooksLikeEnglish(const std::wstring& text) {
     static const wchar_t* const kWords[] = {
         L"i", L"you", L"my", L"the", L"a", L"an", L"is", L"are", L"was", L"were", L"be",
@@ -8387,41 +7878,63 @@ bool LooksLikeEnglish(const std::wstring& text) {
 
 std::vector<LyricsLine> FilterLyricTranslations(std::vector<LyricsLine> lines) {
     if (lines.size() < 2) return lines;
-    int nonLatin = 0, english = 0, strongForeign = 0;
+    int nonLatin = 0, latin = 0;
     for (const LyricsLine& l : lines) {
-        const int sc = LyricScript(l.text);
-        if (sc == 1) { ++nonLatin; ++strongForeign; }
-        else if (sc == 0) {
-            if (LooksLikeEnglish(l.text)) ++english;
-            else {
-                if (LyricTokenCount(l.text) >= 5) ++strongForeign;
-            }
-        }
+        if (l.text.empty()) continue;
+        if (LyricScript(l.text) == 1) ++nonLatin;
+        else ++latin;
     }
-    // 0 = drop every Latin line (native script + English translation),
-    // 2 = drop only the English-looking lines (romanized original + translation).
-    int dropKind = -1;
-    if (nonLatin > english) dropKind = 0;
-    else if (strongForeign > 0 && english > 0) dropKind = 2;
-    if (dropKind < 0) return lines;
+    // Only clearly foreign-language tracks are filtered. The old version
+    // flipped a mostly-English song into "drop every English line" as soon as
+    // one line looked foreign, which cut normal English lyrics off.
+    const int total = nonLatin + latin;
+    if (nonLatin == 0 || nonLatin * 3 < total) return lines;
 
-    auto dropped = [&](const LyricsLine& l) {
-        const int sc = LyricScript(l.text);
-        if (sc != 0) return false;
-        return dropKind == 0 || (dropKind == 2 && LooksLikeEnglish(l.text));
-    };
+    bool timings = false;
+    for (const LyricsLine& l : lines) {
+        if (l.timeMs >= 0) { timings = true; break; }
+    }
+    if (!timings) return lines;  // unsynced: a translation cannot be identified
 
+    // Drop a line only when it is a TRANSLATION of another line in the same
+    // slot (same timestamp, +-250 ms): keep the native-script original over
+    // any Latin variant, and the non-English Latin (Hinglish/romanized)
+    // variant over an English-looking one. Unpaired lines always survive.
     std::vector<LyricsLine> out;
     out.reserve(lines.size());
-    for (LyricsLine& l : lines) {
-        if (dropped(l)) continue;
-        // A translated line often reuses the original timestamp.
-        if (!out.empty() && l.timeMs >= 0 && out.back().timeMs >= 0 &&
-            l.timeMs - out.back().timeMs <= 250) {
-            if (dropped(out.back()) && !dropped(l)) out.back() = std::move(l);
-            continue;
+    size_t i = 0;
+    while (i < lines.size()) {
+        size_t j = i + 1;
+        if (lines[i].timeMs >= 0) {
+            while (j < lines.size() && lines[j].timeMs >= 0 &&
+                   lines[j].timeMs - lines[i].timeMs <= 250) {
+                ++j;
+            }
         }
-        out.push_back(std::move(l));
+        bool hasForeign = false, hasEnglishLooking = false, hasLatinNonEnglish = false;
+        for (size_t k = i; k < j; ++k) {
+            const LyricsLine& l = lines[k];
+            if (l.text.empty()) continue;
+            if (LyricScript(l.text) == 1) {
+                hasForeign = true;
+            } else if (LooksLikeEnglish(l.text)) {
+                hasEnglishLooking = true;
+            } else {
+                hasLatinNonEnglish = true;
+            }
+        }
+        for (size_t k = i; k < j; ++k) {
+            const LyricsLine& l = lines[k];
+            bool drop = false;
+            if (hasForeign && LyricScript(l.text) == 0) {
+                drop = true;  // romanization / translation next to the original
+            } else if (!hasForeign && hasEnglishLooking && hasLatinNonEnglish &&
+                       LooksLikeEnglish(l.text)) {
+                drop = true;  // English translation next to a Hinglish original
+            }
+            if (!drop) out.push_back(l);
+        }
+        i = j;
     }
     return out.empty() ? lines : out;
 }
@@ -8437,17 +7950,30 @@ std::vector<LyricsLine> ParseSyncedLyrics(const std::wstring& text) {
         if (line.size() >= 3 && line[0] == L'[') {
             const size_t closeBracket = line.find(L']');
             if (closeBracket != std::wstring::npos) {
-                int minutes = 0, seconds = 0, hundredths = 0;
+                int minutes = 0, seconds = 0;
                 const std::wstring ts = line.substr(1, closeBracket - 1);
-                if (swscanf_s(ts.c_str(), L"%d:%d.%d", &minutes, &seconds, &hundredths) >= 2) {
+                if (swscanf_s(ts.c_str(), L"%d:%d", &minutes, &seconds) >= 2) {
                     std::wstring lyricText = line.substr(closeBracket + 1);
                     while (!lyricText.empty() && lyricText.front() == L' ') {
                         lyricText.erase(lyricText.begin());
                     }
                     LyricsLine ll;
+                    // [mm:ss.xx] is hundredths but [mm:ss.xxx] is milliseconds:
+                    // reading the 3-digit form as hundredths made whole songs
+                    // drift by up to a second. Normalise 1/2/3 digits to ms.
+                    int frac = 0, digits = 0;
+                    const size_t dot = ts.find(L'.');
+                    if (dot != std::wstring::npos) {
+                        for (size_t k = dot + 1; k < ts.size() && digits < 3; ++k) {
+                            if (ts[k] < L'0' || ts[k] > L'9') break;
+                            frac = frac * 10 + (ts[k] - L'0');
+                            ++digits;
+                        }
+                    }
+                    const int fracMs =
+                        digits == 1 ? frac * 100 : (digits == 2 ? frac * 10 : frac);
                     ll.timeMs = static_cast<int64_t>(minutes) * 60000 +
-                               static_cast<int64_t>(seconds) * 1000 +
-                               static_cast<int64_t>(hundredths) * 10;
+                               static_cast<int64_t>(seconds) * 1000 + fracMs;
                     ll.text = std::move(lyricText);
                     lines.push_back(std::move(ll));
                 }
@@ -10193,7 +9719,7 @@ DWORD WINAPI LyricsThreadProc(void*) {
         uint64_t diskCapBytes = 0;
         {
             std::lock_guard lock(g_settingsMutex);
-            lyricsEnabled = (g_settings.lyrics || g_settings.collapsedLyrics ||
+            lyricsEnabled = (g_settings.collapsedLyrics ||
                              g_settings.mediaTabLyrics) && g_settings.media;
             diskCacheOn = g_settings.lyricsCache && g_settings.lyricsCacheMaxMB > 0;
             diskCapBytes = static_cast<uint64_t>(std::max(0, g_settings.lyricsCacheMaxMB)) * 1024ull * 1024ull;
@@ -10394,7 +9920,6 @@ DWORD WINAPI AudioThreadProc(void*) {
                     PushAudioChunks(data, frames, mixFormat);
                 } else {
                     PushWaveformSample(0.0f);
-                    DecayAndPublishSpectrum();
                 }
                 capture->ReleaseBuffer(frames);
                 ++packets;
@@ -10407,11 +9932,9 @@ DWORD WINAPI AudioThreadProc(void*) {
             if (packets > 0) {
                 if (amplitude <= 0.001f) {
                     PushWaveformSample(0.0f);
-                    DecayAndPublishSpectrum();
                 }
             } else {
                 PushWaveformSample(0.0f);
-                DecayAndPublishSpectrum();
             }
 
             // --- Stall watchdog -------------------------------------------
@@ -15249,8 +14772,7 @@ std::wstring ChatStateDigest() {
                                                  : st.timer.remainingAtPause;
             wchar_t buf[96] = {};
             const int secs = static_cast<int>(std::ceil(left));
-            swprintf_s(buf, L"a %ls timer is %ls with %d:%02d left",
-                       st.timer.isBreak ? L"break" : L"focus",
+            swprintf_s(buf, L"a timer is %ls with %d:%02d left",
                        st.timer.running ? L"running" : L"paused", secs / 60, secs % 60);
             out += buf;
         }
@@ -15503,7 +15025,7 @@ void SeekMediaToTicks(int64_t targetTicks);
 
 void HandleStatusClickAtPoint(HWND, LPARAM) {}
 
-void StartFocusTimer(int minutes, bool isBreak, int extraSeconds = 0) {
+void StartFocusTimer(int minutes, int extraSeconds = 0) {
     // extraSeconds carries the seconds a user typed straight into the Timer tab's
     // hero number (MM:SS); every other caller leaves it at 0.
     const int total = std::max(1, minutes * 60 + extraSeconds);
@@ -15511,7 +15033,6 @@ void StartFocusTimer(int minutes, bool isBreak, int extraSeconds = 0) {
         std::lock_guard lock(g_stateMutex);
         g_state.timer.active = true;
         g_state.timer.running = true;
-        g_state.timer.isBreak = isBreak;
         g_state.timer.totalSeconds = total;
         g_state.timer.endsAt = NowSeconds() + total;
         g_state.timer.remainingAtPause = 0.0;
@@ -15555,7 +15076,8 @@ void StopFocusTimer() {
 // running session always wins for what the countdown shows.
 int g_timerTabMinutes = 25;
 int g_timerTabSeconds = 0;   // only non-zero when typed straight into the hero
-bool g_timerTabBreak = false;
+std::atomic<int> g_timerHoverAction{0};         // hovered Timer tab control (0 = none)
+std::atomic<bool> g_timerRulerDragging{false};  // pointer is dragging the ruler
 // Set when a session is started from the Timer tab: that tab keeps the surface
 // (Start morphs into Pause/Stop in place) instead of the island swapping itself
 // for the collapsed ring pill. Cleared when the island collapses, the timer ends,
@@ -15720,13 +15242,6 @@ TimerHit TimerTabHitTest(int clientX, int clientY) {
     }
     const bool locked = timerActive || timerFinished;
 
-    // Header pill: Focus/Break switch before a session, read-only state after.
-    const float stateX = W - kPadX - kStateW;
-    if (!locked && inBox(stateX, kTitleY, kStateW, kTitleH)) {
-        hit.action = 14;
-        return hit;
-    }
-
     // Action row. One full-width Start at rest, Clear once finished, and
     // Pause + Stop while a session runs.
     const float btnX = kPadX;
@@ -15815,9 +15330,6 @@ bool HandleTimerClick(int clientX, int clientY) {
         case 15:
             BeginTimerEdit(g_hwnd, hit.part);
             return true;
-        case 14:
-            g_timerTabBreak = !g_timerTabBreak;
-            break;
         case 10: case 11: {
             TimerSnapshot timer;
             {
@@ -15829,7 +15341,7 @@ bool HandleTimerClick(int clientX, int clientY) {
             } else if (timer.justFinished) {
                 StopFocusTimer();
             } else if (!timer.active) {
-                StartFocusTimer(g_timerTabMinutes, g_timerTabBreak, g_timerTabSeconds);
+                StartFocusTimer(g_timerTabMinutes, g_timerTabSeconds);
                 // Started from this tab: keep this tab (button morphs to Pause/Stop,
                 // hero counts down) instead of handing the island to the ring pill.
                 g_timerTabOwnsSurface = true;
@@ -15845,9 +15357,6 @@ bool HandleTimerClick(int clientX, int clientY) {
     return true;
 }
 
-bool TimerHoverHit(int clientX, int clientY) {
-    return TimerTabHitTest(clientX, clientY).action != 0;
-}
 
 struct MaterialTokens {
     D2D1_COLOR_F base{};          // the pill's own fill
@@ -15943,11 +15452,12 @@ enum SetRowKind {
 
 // Dropdown ids (SetDdCurrent / SetDdApply switch on these).
 enum SetDd {
-    SET_DD_SHAPE = 0, SET_DD_POSITION, SET_DD_TARGETMONITOR, SET_DD_ACCENTMODE,
+    SET_DD_TARGETMONITOR = 0,
     SET_DD_CALENDARACCENT, SET_DD_CONTOUR, SET_DD_CLOCKFORMAT, SET_DD_FIRSTDAY,
-    SET_DD_THEME, SET_DD_LANGUAGE, SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
+    SET_DD_LANGUAGE, SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
     SET_DD_LOOKUPMODS, SET_DD_LOOKUPKEY, SET_DD_CLIPMODS, SET_DD_CLIPKEY,
-    SET_DD_MODEL, SET_DD_LOOKUPSOURCE,
+    SET_DD_MODEL, SET_DD_LOOKUPSOURCE, SET_DD_ANIMSPEED, SET_DD_ANIMSTYLE,
+    SET_DD_CHATTHINK,
 };
 
 struct SetRowDef {
@@ -15970,11 +15480,7 @@ constexpr float kSetSliderW = 140.0f;
 
 const SetRowDef kSetRows[] = {
     // ── Appearance ──────────────────────────────────────────────────────
-    {L"Shape", SET_CHOICE, nullptr, SET_DD_SHAPE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Notch flare", SET_TOGGLE, L"Set.Appearance.NotchFlare", 0, &Settings::notchFlare, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Merged bottom border", SET_TOGGLE, L"Set.Appearance.BorderMergedMode", 0, &Settings::borderMergedMode, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Auto DPI scale", SET_TOGGLE, L"Set.Appearance.AutoDpiScale", 0, &Settings::autoDpiScale, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Position", SET_CHOICE, L"Set.Appearance.Position", SET_DD_POSITION, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Target monitor", SET_CHOICE, L"Set.Appearance.TargetMonitor", SET_DD_TARGETMONITOR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Offset X", SET_STEPPER, L"Set.Appearance.OffsetX", 0, nullptr, &Settings::offsetX, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
     {L"Offset Y", SET_STEPPER, L"Set.Appearance.OffsetY", 0, nullptr, &Settings::offsetY, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
@@ -15982,10 +15488,7 @@ const SetRowDef kSetRows[] = {
     {L"Expanded offset Y", SET_STEPPER, L"Set.Appearance.OffsetYExpanded", 0, nullptr, &Settings::offsetYExpanded, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
     {L"Island size", SET_SLIDER, L"Set.Appearance.SizeScale", 0, nullptr, nullptr, &Settings::sizeScale, nullptr, false, 0.5f, 2.0f, 0, 0, L"x"},
     // ── Theme ───────────────────────────────────────────────────────────
-    {L"Theme palette", SET_CHOICE, nullptr, SET_DD_THEME, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Accent colour", SET_CHOICE, L"Set.Themes.AccentColorMode", SET_DD_ACCENTMODE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Calendar accent", SET_CHOICE, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Pill transparency", SET_SLIDER, L"PillOpacityOverride", 0, nullptr, nullptr, &Settings::pillOpacity, nullptr, false, 0.35f, 1.0f, 0, 100, L"%"},
     {L"Tint intensity", SET_SLIDER, L"Set.Themes.TintIntensity", 0, nullptr, nullptr, &Settings::tintOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
     {L"Text size", SET_SLIDER, L"Set.Themes.TextScale", 0, nullptr, nullptr, &Settings::textScale, nullptr, false, 0.7f, 1.6f, 0, 100, L"%"},
     {L"Accent bloom", SET_SLIDER, L"Set.Themes.AccentBloom", 0, nullptr, nullptr, &Settings::accentBloom, nullptr, false, 0.0f, 2.0f, 0, 100, L"%"},
@@ -15995,43 +15498,26 @@ const SetRowDef kSetRows[] = {
     {L"Adaptive text", SET_TOGGLE, L"Set.Themes.AdaptiveText", 0, &Settings::adaptiveText, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Material depth", SET_TOGGLE, L"Set.Themes.MaterialDepth", 0, &Settings::materialDepth, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Drop shadow", SET_TOGGLE, L"Set.Themes.DropShadow", 0, &Settings::dropShadow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Clock accent glow", SET_TOGGLE, L"Set.Themes.ClockAccentGlow", 0, &Settings::clockAccentGlow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Contour border", SET_CHOICE, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Modules ─────────────────────────────────────────────────────────
     {L"MEDIA", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Music app (play button)", SET_APPLIST, L"Set.Modules.LaunchCommand", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Clock in the media pill", SET_TOGGLE, L"Set.Modules.MediaPillClock", 0, &Settings::mediaPillClock, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"STATUS INDICATORS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Volume", SET_TOGGLE, L"Set.Modules.Volume", 0, &Settings::volume, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Brightness", SET_TOGGLE, L"Set.Modules.Brightness", 0, &Settings::brightness, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Countdown in the status pill", SET_TOGGLE, L"Set.Modules.StatusCountdownProgress", 0, &Settings::statusCountdownProgress, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Battery", SET_TOGGLE, L"Set.Modules.Battery", 0, &Settings::battery, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Progress", SET_TOGGLE, L"Set.Modules.Progress", 0, &Settings::progress, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Timer", SET_TOGGLE, L"Set.Modules.TimerModule", 0, &Settings::timerEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Quick Lookup", SET_TOGGLE, L"Set.Modules.QuickLookup", 0, &Settings::quickLookup, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Bluetooth indicator", SET_TOGGLE, L"Set.Modules.BluetoothIndicator", 0, &Settings::bluetoothIndicator, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Bluetooth battery", SET_TOGGLE, L"Set.Modules.BluetoothShowBattery", 0, &Settings::bluetoothShowBattery, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"NOTIFICATIONS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Do Not Disturb", SET_TOGGLE, L"Set.Modules.DoNotDisturbIndicator", 0, &Settings::doNotDisturbIndicator, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Respect Do Not Disturb", SET_TOGGLE, L"Set.Modules.NotificationRespectDnD", 0, &Settings::notificationRespectDnD, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"LYRICS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Lyrics visualizer", SET_TOGGLE, L"Set.Modules.LyricsVisualizer", 0, &Settings::lyricsVisualizer, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Karaoke wipe", SET_TOGGLE, L"Set.Modules.KaraokeLyrics", 0, &Settings::karaokeLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Karaoke letter glow", SET_TOGGLE, L"Set.Modules.KaraokeLetterGlow", 0, &Settings::karaokeLetterGlow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Lyrics disk cache", SET_TOGGLE, L"Set.Modules.LyricsCache", 0, &Settings::lyricsCache, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"PRIVACY", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Privacy indicators", SET_TOGGLE, L"Set.Indicators.PrivacyDots", 0, &Settings::privacyDots, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Microphone dot", SET_TOGGLE, L"Set.Indicators.PrivacyDotsMic", 0, &Settings::privacyDotsMic, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Camera dot", SET_TOGGLE, L"Set.Indicators.PrivacyDotsCam", 0, &Settings::privacyDotsCam, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Pulse dots", SET_TOGGLE, L"Set.Indicators.PrivacyDotsPulse", 0, &Settings::privacyDotsPulse, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Media & Lyrics ──────────────────────────────────────────────────
-    {L"Neighbor lyric lines", SET_TOGGLE, L"Set.Modules.LyricsNeighborLinesVisible", 0, &Settings::lyricsNeighborLinesVisible, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Lyrics offset (speakers)", SET_SLIDER, L"Set.Modules.LyricsOffsetMs", 0, nullptr, &Settings::lyricsOffsetMs, nullptr, nullptr, false, -3000.0f, 3000.0f, 0, 1, L"ms"},
-    {L"Lyrics offset (Bluetooth)", SET_SLIDER, L"Set.Modules.LyricsOffsetBluetoothMs", 0, nullptr, &Settings::lyricsOffsetBtMs, nullptr, nullptr, false, -3000.0f, 3000.0f, 0, 1, L"ms"},
-    {L"Lyrics cache size", SET_STEPPER, L"Set.Modules.LyricsCacheMaxMB", 0, nullptr, &Settings::lyricsCacheMaxMB, nullptr, nullptr, false, 0.0f, 500.0f, 25.0f, 1, L"mb"},
     {L"Lyrics in the collapsed pill", SET_TOGGLE, L"CollapsedLyrics", 0, &Settings::collapsedLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Lyrics beside the player", SET_TOGGLE, L"Set.Modules.MediaTabLyrics", 0, &Settings::mediaTabLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Clock & Date ────────────────────────────────────────────────────
     {L"Clock format", SET_CHOICE, L"Set.Modules.ClockFormat", SET_DD_CLOCKFORMAT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Date format", SET_FIELD, L"Set.Modules.DateFormat", 0, nullptr, nullptr, nullptr, &Settings::dateFormat, false, 0, 0, 0, 0, L""},
     {L"Show seconds", SET_TOGGLE, L"Set.Modules.ShowSeconds", 0, &Settings::showSeconds, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Day before month", SET_TOGGLE, L"Set.Modules.DateFirst", 0, &Settings::dateFirst, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"First day of week", SET_CHOICE, L"Set.Modules.FirstDayOfWeek", SET_DD_FIRSTDAY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Assistant ───────────────────────────────────────────────────────
     {L"Answer source", SET_CHOICE, L"Set.Modules.LookupSource", SET_DD_LOOKUPSOURCE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Base URL", SET_FIELD, L"Set.Modules.LookupBaseUrl", 0, nullptr, nullptr, nullptr, &Settings::lookupBaseUrl, false, 0, 0, 0, 0, L""},
@@ -16039,6 +15525,7 @@ const SetRowDef kSetRows[] = {
     {L"Model", SET_CHOICE, L"Set.Modules.LookupModel", SET_DD_MODEL, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"System prompt", SET_FIELD, L"Set.Modules.LookupSystemPrompt", 0, nullptr, nullptr, nullptr, &Settings::lookupSystemPrompt, false, 0, 0, 0, 0, L""},
     {L"Extra headers", SET_FIELD, L"Set.Modules.LookupHeaders", 0, nullptr, nullptr, nullptr, &Settings::lookupHeaders, false, 0, 0, 0, 0, L""},
+    {L"Thinking level", SET_CHOICE, L"Set.Modules.ChatThinking", SET_DD_CHATTHINK, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Hotkeys ─────────────────────────────────────────────────────────
     {L"Hide/show island", SET_TOGGLE, L"Set.Shortcuts.HideShowHotkeyEnabled", 0, &Settings::hideShowHotkeyEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Hide/show modifiers", SET_CHOICE, L"Set.Shortcuts.HideShowModifiers", SET_DD_HIDESHOWMODS, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -16057,6 +15544,8 @@ const SetRowDef kSetRows[] = {
     // ── Animations ──────────────────────────────────────────────────────
     {L"Expanded media transitions", SET_TOGGLE, L"Set.Animations.ExpandedMediaTransitions", 0, &Settings::expandedMediaAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Collapsed pill cover spin", SET_TOGGLE, L"Set.Animations.PillCoverSpin", 0, &Settings::pillCoverAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Animation speed", SET_CHOICE, L"Set.Animations.AnimationSpeed", SET_DD_ANIMSPEED, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Animation style", SET_CHOICE, L"Set.Animations.AnimationStyle", SET_DD_ANIMSTYLE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Language ────────────────────────────────────────────────────────
     {L"Language", SET_CHOICE, L"Set.Modules.Language", SET_DD_LANGUAGE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Tabs ─────────────────────────────────────────────────────────────────
@@ -16065,17 +15554,17 @@ const SetRowDef kSetRows[] = {
 
 struct SetCategorySpec { int firstRow; int rowCount; };
 const SetCategorySpec kSetCategories[SettingsUiLayout::kCategoryCount] = {
-    {0, 11},    // Appearance
-    {11, 15},    // Theme
-    {26, 22},    // Modules
-    {48, 6},    // Media & Lyrics
-    {54, 4},    // Clock & Date
-    {58, 6},    // Assistant
-    {64, 8},    // Hotkeys
-    {72, 5},    // Behavior
-    {77, 2},    // Animations
-    {79, 1},    // Language
-    {80, 1},    // Tabs
+    {0, 7},     // Appearance
+    {7, 11},    // Theme
+    {18, 10},   // Modules
+    {28, 1},    // Media & Lyrics
+    {29, 5},    // Clock & Date
+    {34, 7},    // Assistant
+    {41, 8},    // Hotkeys
+    {49, 5},    // Behavior
+    {54, 4},    // Animations
+    {58, 1},    // Language
+    {59, 1},    // Tabs
 };
 
 // Dropdown options. `tag` is the stored token for string overrides; int-only
@@ -16141,21 +15630,10 @@ void ResetCategoryRows(int cat) {
 }
 
 struct SetChoice { const wchar_t* label; const wchar_t* tag; };
-const SetChoice kChoicesShape[] = {
-    {L"iPhone pill", L"pill"}, {L"Windows 11", L"w11"}, {L"macOS notch", L"notch"},
-};
-const SetChoice kChoicesPosition[] = {
-    {L"Top centre", L"top-center"}, {L"Top left", L"top-left"},
-    {L"Top right", L"top-right"}, {L"Bottom centre", L"bottom-center"},
-    {L"Bottom left", L"bottom-left"}, {L"Bottom right", L"bottom-right"},
-};
 const SetChoice kChoicesMonitor[] = {
     {L"Primary", L"primary"}, {L"Display 1", L"1"}, {L"Display 2", L"2"},
     {L"Display 3", L"3"}, {L"Display 4", L"4"}, {L"Display 5", L"5"},
     {L"Follow mouse", L"follow"},
-};
-const SetChoice kChoicesAccentMode[] = {
-    {L"iOS blue", L"ios"}, {L"System", L"system"}, {L"Custom hex", L"custom"},
 };
 const SetChoice kChoicesCalendarAccent[] = {
     {L"Red", L"red"}, {L"System", L"system"}, {L"Island accent", L"accent"},
@@ -16205,40 +15683,45 @@ std::vector<std::wstring> g_setMenuModelIds;   // model dd: label->id at draw ti
 const SetChoice kChoicesLookupSource[] = {
     {L"AI (OpenAI-compatible)", L"ai"}, {L"Dictionary", L"dictionary"},
 };
+const SetChoice kChoicesAnimSpeed[] = {
+    {L"Very slow (0.5x)", L"very-slow"}, {L"Slow (0.75x)", L"slow"},
+    {L"0.85x (default)", L"0.85"}, {L"Normal (1.0x)", L"normal"},
+    {L"Fast (1.35x)", L"fast"}, {L"Very fast (1.65x)", L"very-fast"},
+    {L"Ultra fast (2.0x)", L"ultra-fast"},
+};
+const SetChoice kChoicesAnimStyle[] = {
+    {L"Smooth", L"smooth"}, {L"Default", L"default"},
+    {L"Bouncy", L"bouncy"}, {L"Snappy", L"snappy"},
+};
+const SetChoice kChoicesChatThink[] = {
+    {L"Instant", L"instant"}, {L"Fast", L"fast"},
+    {L"Think", L"think"}, {L"Deep", L"deep"},
+};
 
 struct SetDdSpec { const SetChoice* items; int count; };
 const SetDdSpec kSetDds[] = {
-    {kChoicesShape, 3}, {kChoicesPosition, 6}, {kChoicesMonitor, 7},
-    {kChoicesAccentMode, 3}, {kChoicesCalendarAccent, 3}, {kChoicesContour, 3},
+    {kChoicesMonitor, 7},
+    {kChoicesCalendarAccent, 3}, {kChoicesContour, 3},
     {kChoicesClockFormat, 3}, {kChoicesFirstDay, 3},
-    {nullptr, 0},              // SET_DD_THEME: built from kThemePalettes
     {kChoicesLanguage, 13},
     {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
     {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
     {kChoicesClipMods, 5}, {kChoicesKeys, 37},
     {nullptr, 0},              // SET_DD_MODEL: built from the live catalog
     {kChoicesLookupSource, 2}, // SET_DD_LOOKUPSOURCE
+    {kChoicesAnimSpeed, 7},    // SET_DD_ANIMSPEED
+    {kChoicesAnimStyle, 4},    // SET_DD_ANIMSTYLE
+    {kChoicesChatThink, 4},    // SET_DD_CHATTHINK
 };
 
 // The selected item of a dropdown, in kChoices index units.
 int SetDdCurrent(int dd) {
     const Settings& st = g_settings;
     switch (dd) {
-        case SET_DD_SHAPE: return st.notchStyle ? 2 : (st.w11Style ? 1 : 0);
-        case SET_DD_POSITION:
-            if (st.position == Position::TopCenter) return 0;
-            if (st.position == Position::TopLeft) return 1;
-            if (st.position == Position::TopRight) return 2;
-            if (st.position == Position::BottomCenter) return 3;
-            if (st.position == Position::BottomLeft) return 4;
-            return 5;
         case SET_DD_TARGETMONITOR:
             if (st.targetMonitor == 0) return 0;
             if (st.targetMonitor == -1) return 6;
             return ClampInt(st.targetMonitor, 1, 5);
-        case SET_DD_ACCENTMODE:
-            return st.accentMode == AccentMode::System ? 1
-                 : (st.accentMode == AccentMode::Custom ? 2 : 0);
         case SET_DD_CALENDARACCENT:
             return st.calendarAccent == CalendarAccentMode::System ? 1
                  : (st.calendarAccent == CalendarAccentMode::Accent ? 2 : 0);
@@ -16249,9 +15732,6 @@ int SetDdCurrent(int dd) {
             return st.clockFollowSystem ? 0 : (st.use24HourClock ? 1 : 2);
         case SET_DD_FIRSTDAY:
             return st.firstDayOfWeek == 1 ? 1 : (st.firstDayOfWeek == 0 ? 2 : 0);
-        case SET_DD_THEME:
-            return ClampInt(Wh_GetIntValue(kThemeValueName, 0),
-                            0, static_cast<int>(ARRAYSIZE(kThemePalettes)) - 1);
         case SET_DD_LANGUAGE: {
             for (int i = 1; i < kChoicesLanguage_count; ++i) {
                 if (EqualsNoCase(st.language.c_str(), kChoicesLanguage[i].tag)) return i;
@@ -16290,6 +15770,20 @@ int SetDdCurrent(int dd) {
             return 21;   // V default
         }
         case SET_DD_LOOKUPSOURCE: return st.lookupUseAi ? 0 : 1;
+        case SET_DD_ANIMSPEED:
+            if (st.animationSpeed <= 0.51f) return 0;
+            if (st.animationSpeed <= 0.76f) return 1;
+            if (st.animationSpeed <= 0.86f) return 2;
+            if (st.animationSpeed <= 1.01f) return 3;
+            if (st.animationSpeed <= 1.36f) return 4;
+            if (st.animationSpeed <= 1.66f) return 5;
+            return 6;
+        case SET_DD_ANIMSTYLE:
+            return st.animationStyle == AnimationStyle::Smooth ? 0
+                 : st.animationStyle == AnimationStyle::Bouncy ? 2
+                 : st.animationStyle == AnimationStyle::Snappy ? 3 : 1;
+        case SET_DD_CHATTHINK:
+            return ClampInt(st.chatThinkingLevel, 0, 3);
         default: return 0;
     }
 }
@@ -16298,13 +15792,7 @@ int SetDdCurrent(int dd) {
 // menu uses, then reloads so every dependent setting re-derives.
 void SetDdApply(int dd, int idx) {
     switch (dd) {
-        case SET_DD_SHAPE:
-            Wh_SetIntValue(L"W11StyleOverride", idx == 1 ? 1 : 0);
-            Wh_SetIntValue(L"NotchStyleOverride", idx == 2 ? 1 : 0);
-            break;
-        case SET_DD_POSITION: Wh_SetStringValue(L"Set.Appearance.Position", kChoicesPosition[idx].tag); break;
         case SET_DD_TARGETMONITOR: Wh_SetStringValue(L"Set.Appearance.TargetMonitor", kChoicesMonitor[idx].tag); break;
-        case SET_DD_ACCENTMODE: Wh_SetStringValue(L"Set.Themes.AccentColorMode", kChoicesAccentMode[idx].tag); break;
         case SET_DD_CALENDARACCENT: Wh_SetStringValue(L"Set.Themes.CalendarAccent", kChoicesCalendarAccent[idx].tag); break;
         case SET_DD_CONTOUR: Wh_SetStringValue(L"Set.Themes.ContourBorderMode", kChoicesContour[idx].tag); break;
         case SET_DD_CLOCKFORMAT: Wh_SetStringValue(L"Set.Modules.ClockFormat", kChoicesClockFormat[idx].tag); break;
@@ -16317,12 +15805,14 @@ void SetDdApply(int dd, int idx) {
         case SET_DD_LOOKUPKEY: Wh_SetStringValue(L"Set.Shortcuts.LookupKey", kChoicesKeys[idx].tag); break;
         case SET_DD_CLIPKEY: Wh_SetStringValue(L"Set.Shortcuts.ClipboardKey", kChoicesKeys[idx].tag); break;
         case SET_DD_LOOKUPSOURCE: Wh_SetStringValue(L"Set.Modules.LookupSource", kChoicesLookupSource[idx].tag); break;
+        case SET_DD_ANIMSPEED: Wh_SetStringValue(L"Set.Animations.AnimationSpeed", kChoicesAnimSpeed[idx].tag); break;
+        case SET_DD_ANIMSTYLE: Wh_SetStringValue(L"Set.Animations.AnimationStyle", kChoicesAnimStyle[idx].tag); break;
+        case SET_DD_CHATTHINK: Wh_SetStringValue(L"Set.Modules.ChatThinking", kChoicesChatThink[idx].tag); break;
         case SET_DD_MODEL:
             if (idx >= 0 && idx < static_cast<int>(g_setMenuModelIds.size())) {
                 Wh_SetStringValue(L"Set.Modules.LookupModel", g_setMenuModelIds[idx].c_str());
             }
             break;
-        case SET_DD_THEME: Wh_SetIntValue(kThemeValueName, idx); break;
         default: return;
     }
     LoadSettings();
@@ -17268,6 +16758,10 @@ class SettingsWindow {
             if (nowTick - hiddenAtMs_ < (ULONGLONG)GetDoubleClickTime()) return;
             Show();
         } else {
+            // Same guard on the close side: a double-click lands both clicks
+            // inside the double-click interval, so without this the popup
+            // opens and instantly closes -- reading as "it never opened".
+            if (nowTick - shownAtMs_ < (ULONGLONG)GetDoubleClickTime()) return;
             Hide();
         }
     }
@@ -17279,7 +16773,10 @@ class SettingsWindow {
                 L"DIWSettingsPopup", L"", WS_POPUP,
                 0, 0, g_setPopW, g_setPopH, nullptr, nullptr,
                 GetModuleHandleW(nullptr), nullptr);
-            if (!hwnd_) return;
+            if (!hwnd_) {
+                Wh_Log(L"Settings popup: CreateWindowEx failed err=%lu", GetLastError());
+                return;
+            }
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA,
                               reinterpret_cast<LONG_PTR>(this));
         }
@@ -17289,6 +16786,7 @@ class SettingsWindow {
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         ForceForeground(hwnd_);
         visible_ = true;
+        shownAtMs_ = GetTickCount64();
         g_setPopupVisible.store(true, std::memory_order_relaxed);
         needsPresent_ = true;
         lastRenderAt_ = 0.0;
@@ -17352,6 +16850,9 @@ class SettingsWindow {
         const HRESULT endHr = target_->EndDraw();
         if (FAILED(endHr)) {
             Wh_Log(L"Settings popup: EndDraw failed hr=0x%08X", (unsigned)endHr);
+            // A lost target never recovers by itself: drop it so the next
+            // frame rebuilds it from the factory instead of failing forever.
+            target_.Reset();
             return;
         }
         Present();
@@ -17372,8 +16873,14 @@ class SettingsWindow {
         // Opens centred on the anchor monitor's workarea, like a real
         // settings app (user request).
         const RECT wr = GetAnchorWorkRect();
-        const int px = wr.left + ((wr.right - wr.left) - g_setPopW) / 2;
-        const int py = wr.top + ((wr.bottom - wr.top) - g_setPopH) / 2;
+        // Clamp into the work area: centring alone can start the popup
+        // above/left of a small screen. With room to spare it stays centred.
+        const int wrL = static_cast<int>(wr.left), wrT = static_cast<int>(wr.top);
+        const int wrR = static_cast<int>(wr.right), wrB = static_cast<int>(wr.bottom);
+        const int px = std::min(
+            std::max(wrL + ((wrR - wrL) - g_setPopW) / 2, wrL), std::max(wrL, wrR - g_setPopW));
+        const int py = std::min(
+            std::max(wrT + ((wrB - wrT) - g_setPopH) / 2, wrT), std::max(wrT, wrB - g_setPopH));
         SetWindowPos(hwnd_, nullptr, px, py, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -17766,9 +17273,7 @@ class SettingsWindow {
         const SetChoice* items = nullptr;
         int count = 0;
         std::vector<ChatModelEntry> modelCatalog;
-        if (dd == SET_DD_THEME) {
-            count = static_cast<int>(ARRAYSIZE(kThemePalettes));
-        } else if (dd == SET_DD_MODEL) {
+        if (dd == SET_DD_MODEL) {
             // Live catalog: whatever the endpoint serves, with the configured
             // model guaranteed first so the chip can never offer an empty list.
             modelCatalog = ChatModelsSnapshot(g_settings);
@@ -17788,11 +17293,9 @@ class SettingsWindow {
         float panelW = 190.0f;
         if (idleTextFormat_.Get()) {
             for (int i = 0; i < count; ++i) {
-                const wchar_t* label = dd == SET_DD_THEME
-                    ? kThemePalettes[i].label
-                    : dd == SET_DD_MODEL
-                        ? modelCatalog[static_cast<size_t>(i)].label.c_str()
-                        : items[i].label;
+                const wchar_t* label = dd == SET_DD_MODEL
+                    ? modelCatalog[static_cast<size_t>(i)].label.c_str()
+                    : items[i].label;
                 panelW = std::max(panelW, MeasureAdvance(label, idleTextFormat_.Get()) + 32.0f);
             }
             panelW = std::min(panelW, card.right - card.left - 16.0f);
@@ -17822,9 +17325,7 @@ class SettingsWindow {
             const D2D1_RECT_F ir =
                 D2D1::RectF(panel.left + 4.0f, it, panel.right - 4.0f, it + itemH);
             const wchar_t* text = nullptr;
-            if (dd == SET_DD_THEME) {
-                text = kThemePalettes[i].label;
-            } else if (dd == SET_DD_MODEL) {
+            if (dd == SET_DD_MODEL) {
                 text = modelCatalog[static_cast<size_t>(i)].label.c_str();
             } else {
                 text = items[i].label;
@@ -18404,12 +17905,9 @@ class SettingsWindow {
                 }
                 const int cur = SetDdCurrent(def.dd);
                 const wchar_t* val =
-                    def.dd == SET_DD_THEME
-                        ? kThemePalettes[ClampInt(cur, 0,
-                                                  static_cast<int>(ARRAYSIZE(kThemePalettes)) - 1)].label
-                        : def.dd == SET_DD_MODEL
-                            ? settings.lookupModel.c_str()
-                            : kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
+                    def.dd == SET_DD_MODEL
+                        ? settings.lookupModel.c_str()
+                        : kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
                 float chipW = 146.0f;
                 if (labelTf) {
                     chipW = Clamp(MeasureAdvance(val, labelTf) + 26.0f, 96.0f, 300.0f);
@@ -18838,6 +18336,7 @@ class SettingsWindow {
     bool visible_ = false;
     bool wndClass_ = false;
     ULONGLONG hiddenAtMs_ = 0;
+    ULONGLONG shownAtMs_ = 0;   // close-side double-click guard
     ID2D1Factory* d2dFactory_ = nullptr;      // non-owning: the island owns both
     IDWriteFactory* dwriteFactory_ = nullptr;
     ComPtr<ID2D1DCRenderTarget> target_;
@@ -18926,6 +18425,14 @@ void SeekMediaToTicks(int64_t targetTicks) {
     });
 }
 
+// A seek we issued ourselves: until the player reports the seeked position, the
+// media poller keeps this target instead of the stale pre-seek position (a
+// backward seek was otherwise undone on the very next poll).
+void MarkLocalSeek(int64_t targetTicks) {
+    g_localSeekTargetTicks.store(targetTicks, std::memory_order_relaxed);
+    g_localSeekAtMs.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
 // Resolves the SMTC session matching the island's current media source, falling
 // back to whatever Windows reports as the current session. Must be called on a
 // thread with an initialised apartment.
@@ -18943,6 +18450,7 @@ void CommitScrub() {
     if (endTicks > 0) {
         const int64_t targetTicks = static_cast<int64_t>(finalFraction * endTicks);
         SeekMediaToTicks(targetTicks);
+        MarkLocalSeek(targetTicks);
         std::lock_guard lock(g_stateMutex);
         g_state.media.positionTicks = targetTicks;
         g_state.media.lastUpdatedTicks = GetTickCount64();
@@ -19231,36 +18739,6 @@ void DismissTransientState() {
 // ── Media source menu (right-click submenu and the dock's "+N" list) ─────────
 static constexpr UINT kMediaSourceMenuIdBase = 100;  // 100 = Auto, 101.. = sources
 
-// Shape style submenu: +0 = iPhone pill, +1 = Windows 11 flyout, +2 = macOS notch.
-static constexpr UINT kShapeMenuIdBase = 50;
-
-// Lyrics sync submenu: +0 header (disabled), +1..+3 earlier 10/50/250, +4..+6 later 10/50/250, +7 reset.
-static constexpr UINT kLyricsSyncMenuIdBase = 60;
-
-// Right-click nudge for the profile that is active right now (Bluetooth or speakers).
-// Stored separately from the Mod Settings value; effective offset = setting + nudge.
-// Deliberately does not call LoadSettings(), which also resets the pinned state.
-void AdjustLyricsNudge(int deltaMs) {
-    const bool bt = g_defaultOutputIsBluetooth.load(std::memory_order_relaxed);
-    const wchar_t* key = bt ? L"LyricsNudgeBtMs" : L"LyricsNudgeMs";
-    const Settings s = GetSettingsCopy();
-    const int setting = bt ? s.lyricsOffsetBtMs : s.lyricsOffsetMs;
-    // Clamp the nudge so setting + nudge stays in range; repeated presses never pile up invisibly.
-    const int nudge = ClampInt(Wh_GetIntValue(key, 0) + deltaMs,
-                               -kLyricsOffsetLimitMs - setting, kLyricsOffsetLimitMs - setting);
-    Wh_SetIntValue(key, nudge);
-    PublishLyricsOffsets(s.lyricsOffsetMs, s.lyricsOffsetBtMs);
-    g_layoutDirty = true;
-}
-
-void ResetLyricsNudge() {
-    const bool bt = g_defaultOutputIsBluetooth.load(std::memory_order_relaxed);
-    Wh_SetIntValue(bt ? L"LyricsNudgeBtMs" : L"LyricsNudgeMs", 0);
-    const Settings s = GetSettingsCopy();
-    PublishLyricsOffsets(s.lyricsOffsetMs, s.lyricsOffsetBtMs);
-    g_layoutDirty = true;
-}
-
 struct MediaSourceMenuItem {
     std::wstring aumid;
     std::wstring name;
@@ -19330,7 +18808,6 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     HMENU timerMenu = CreatePopupMenu();
     AppendMenuW(timerMenu, MF_STRING, 30, L"Start 25 min Focus");
     AppendMenuW(timerMenu, MF_STRING, 31, L"Start 50 min Focus");
-    AppendMenuW(timerMenu, MF_STRING, 32, L"Start 5 min Break");
     if (timerActive) {
         AppendMenuW(timerMenu, MF_STRING, 33, timerRunning ? L"Pause Timer" : L"Resume Timer");
         AppendMenuW(timerMenu, MF_STRING, 34, L"Stop Timer");
@@ -19344,36 +18821,12 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sourceMenu), Loc(L"Media source"));
     }
     AppendMenuW(menu, MF_STRING, 2, L"Pin expanded");
-    {
-        // g_settings already reflects any right-click override, so it is the
-        // source of truth for which style is active.
-        const int currentShape = g_settings.notchStyle ? 2 : (g_settings.w11Style ? 1 : 0);
-        HMENU shapeMenu = CreatePopupMenu();
-        AppendMenuW(shapeMenu, MF_STRING, kShapeMenuIdBase, L"iPhone Pill");
-        AppendMenuW(shapeMenu, MF_STRING, kShapeMenuIdBase + 1, L"Windows 11 Flyout");
-        if (IsBottomPosition(g_settings.position)) {
-            AppendMenuW(shapeMenu, MF_STRING | MF_GRAYED | MF_DISABLED, kShapeMenuIdBase + 2,
-                        L"macOS Notch (unavailable at bottom)");
-        } else {
-            AppendMenuW(shapeMenu, MF_STRING, kShapeMenuIdBase + 2, L"macOS Notch");
-        }
-        CheckMenuRadioItem(shapeMenu, kShapeMenuIdBase, kShapeMenuIdBase + 2,
-                           kShapeMenuIdBase + static_cast<UINT>(currentShape), MF_BYCOMMAND);
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(shapeMenu), L"Shape style");
-    }
     const int activeExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
                           ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
                           : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
     AppendMenuW(menu, MF_STRING, 11, activeExpandOnHover ? L"Expand on Click" : L"Expand on Hover");
     AppendMenuW(menu, MF_STRING | (Wh_GetIntValue(L"CollapsedLyrics", 0) ? MF_CHECKED : 0), 13,
                 L"Show lyrics on collapsed island");
-    AppendMenuW(menu,
-                MF_STRING | (Wh_GetIntValue(L"LyricsPinnedFirst", 0) ? MF_CHECKED : 0) |
-                    (g_settings.lyrics ? 0 : (MF_GRAYED | MF_DISABLED)),
-                14, L"Pin lyrics as first tab");
-    AppendMenuW(menu,
-                MF_STRING | (g_settings.mediaTabLyrics ? MF_CHECKED : 0),
-                15, L"Show lyrics in media tab");
     {
         bool cacheOn = false;
         {
@@ -19395,52 +18848,7 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             cacheLabel += detail;
         }
         AppendMenuW(menu, MF_STRING | (cacheOn ? 0 : (MF_GRAYED | MF_DISABLED)), 43, cacheLabel.c_str());
-
-        {
-            // Shows and adjusts whichever profile is active right now.
-            const bool bt = g_defaultOutputIsBluetooth.load(std::memory_order_relaxed);
-            const int effective = bt ? g_lyricsEffectiveOffsetBtMs.load(std::memory_order_relaxed)
-                                     : g_lyricsEffectiveOffsetMs.load(std::memory_order_relaxed);
-            wchar_t header[96] = {};
-            swprintf_s(header, L"%s: %+d ms", bt ? L"Bluetooth" : L"Speakers", effective);
-
-            HMENU lyricsSyncMenu = CreatePopupMenu();
-            AppendMenuW(lyricsSyncMenu, MF_STRING | MF_GRAYED | MF_DISABLED, kLyricsSyncMenuIdBase, header);
-            AppendMenuW(lyricsSyncMenu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 1, L"Earlier +10 ms");
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 2, L"Earlier +50 ms");
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 3, L"Earlier +250 ms");
-            AppendMenuW(lyricsSyncMenu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 4, L"Later -10 ms");
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 5, L"Later -50 ms");
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 6, L"Later -250 ms");
-            AppendMenuW(lyricsSyncMenu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(lyricsSyncMenu, MF_STRING, kLyricsSyncMenuIdBase + 7, L"Reset this profile");
-            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(lyricsSyncMenu), L"Lyrics sync");
-        }
     }
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    const int activeOpacity = g_pillOpacityOverride.load();
-    HMENU opacityMenu = CreatePopupMenu();
-    AppendMenuW(opacityMenu, MF_STRING | (activeOpacity == 100 ? MF_CHECKED : 0), 4, L"100% (Opaque)");
-    AppendMenuW(opacityMenu, MF_STRING | (activeOpacity == 85 ? MF_CHECKED : 0), 5, L"85%");
-    AppendMenuW(opacityMenu, MF_STRING | (activeOpacity == 70 ? MF_CHECKED : 0), 6, L"70%");
-    AppendMenuW(opacityMenu, MF_STRING | (activeOpacity == 55 ? MF_CHECKED : 0), 7, L"55%");
-    AppendMenuW(opacityMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(opacityMenu, MF_STRING | (activeOpacity < 0 ? MF_CHECKED : 0), 8, L"Theme default");
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(opacityMenu), L"Transparency");
-    // Color theme presets. Built from kThemePalettes and nested in a submenu:
-    // nine palettes listed flat would dominate the root menu.
-    const int activeTheme = Wh_GetIntValue(kThemeValueName, static_cast<int>(g_settings.themePreset));
-    HMENU themeMenu = CreatePopupMenu();
-    for (int i = 0; i < kCustomThemeIndex; ++i) {
-        AppendMenuW(themeMenu, MF_STRING | (activeTheme == i ? MF_CHECKED : 0),
-                    kThemeMenuIdBase + static_cast<UINT>(i), kThemePalettes[i].label);
-    }
-    AppendMenuW(themeMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(themeMenu, MF_STRING | (activeTheme >= kCustomThemeIndex ? MF_CHECKED : 0),
-                kThemeMenuIdBase + static_cast<UINT>(kCustomThemeIndex), L"Custom Colors");
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themeMenu), L"Theme");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 9, L"Open Windhawk settings");
 
@@ -19450,15 +18858,6 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
     g_layoutDirty = true;
-
-    // Theme ids are a contiguous range rather than individual cases, so adding a
-    // palette to kThemePalettes needs no change here.
-    if (cmd >= kThemeMenuIdBase &&
-        cmd <= kThemeMenuIdBase + static_cast<UINT>(kCustomThemeIndex)) {
-        Wh_SetIntValue(kThemeValueName, static_cast<int>(cmd - kThemeMenuIdBase));
-        LoadSettings();
-        return;
-    }
 
     if (cmd >= kMediaSourceMenuIdBase) {
         ApplyMediaSourceMenuCommand(cmd, mediaSourceItems);
@@ -19478,31 +18877,6 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             Wh_SetIntValue(L"PinnedExpanded", nextVal ? 1 : 0);
             break;
         }
-        case 4:
-            g_pillOpacityOverride.store(100);
-            Wh_SetIntValue(L"PillOpacityOverride", 100);
-            LoadSettings();
-            break;
-        case 5:
-            g_pillOpacityOverride.store(85);
-            Wh_SetIntValue(L"PillOpacityOverride", 85);
-            LoadSettings();
-            break;
-        case 6:
-            g_pillOpacityOverride.store(70);
-            Wh_SetIntValue(L"PillOpacityOverride", 70);
-            LoadSettings();
-            break;
-        case 7:
-            g_pillOpacityOverride.store(55);
-            Wh_SetIntValue(L"PillOpacityOverride", 55);
-            LoadSettings();
-            break;
-        case 8:
-            g_pillOpacityOverride.store(-1);
-            Wh_SetIntValue(L"PillOpacityOverride", -1);
-            LoadSettings();
-            break;
         case 9: {
             // Launch the Windhawk UI, resolved relative to our own module rather
             // than by launching our own executable.
@@ -19543,22 +18917,6 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             }
             break;
         }
-        case kShapeMenuIdBase:
-        case kShapeMenuIdBase + 1:
-        case kShapeMenuIdBase + 2: {
-            const bool wantW11 = (cmd == kShapeMenuIdBase + 1);
-            const bool wantNotch = (cmd == kShapeMenuIdBase + 2);
-            if (wantNotch && IsBottomPosition(g_settings.position)) {
-                break;  // a bottom-anchored island can't be a top-edge notch
-            }
-            // Both overrides are written every time, so exactly one style is active.
-            Wh_SetIntValue(L"W11StyleOverride", wantW11 ? 1 : 0);
-            Wh_SetIntValue(L"NotchStyleOverride", wantNotch ? 1 : 0);
-            LoadSettings();
-            g_layoutDirty = true;
-            TriggerNudge();
-            break;
-        }
         case 11: {
             const int activeExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
                                   ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
@@ -19575,31 +18933,11 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             TriggerNudge();
             break;
         }
-        case 14: {
-            Wh_SetIntValue(L"LyricsPinnedFirst", Wh_GetIntValue(L"LyricsPinnedFirst", 0) ? 0 : 1);
-            LoadSettings();
-            g_idleTab = 0;  // back to the (new) first tab
-            g_layoutDirty = true;
-            TriggerNudge();
-            break;
-        }
-        case 15: {
-            const int mediaTabLyricsSetting = Wh_GetIntSetting(L"Modules.MediaTabLyrics") != 0 ? 1 : 0;
-            Wh_SetIntValue(L"MediaTabLyricsOverride", GetSettingsCopy().mediaTabLyrics ? 0 : 1);
-            Wh_SetIntValue(L"MediaTabLyricsOverrideBase", mediaTabLyricsSetting);
-            LoadSettings();
-            g_layoutDirty = true;
-            TriggerNudge();
-            break;
-        }
         case 30:
-            StartFocusTimer(25, false);
+            StartFocusTimer(25);
             break;
         case 31:
-            StartFocusTimer(50, false);
-            break;
-        case 32:
-            StartFocusTimer(5, true);
+            StartFocusTimer(50);
             break;
         case 33:
             ToggleTimerPause();
@@ -19620,19 +18958,6 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             g_layoutDirty = true;
             break;
         }
-        case kLyricsSyncMenuIdBase + 1:
-        case kLyricsSyncMenuIdBase + 2:
-        case kLyricsSyncMenuIdBase + 3:
-        case kLyricsSyncMenuIdBase + 4:
-        case kLyricsSyncMenuIdBase + 5:
-        case kLyricsSyncMenuIdBase + 6: {
-            static const int kLyricsSteps[] = {10, 50, 250, -10, -50, -250};
-            AdjustLyricsNudge(kLyricsSteps[cmd - kLyricsSyncMenuIdBase - 1]);
-            break;
-        }
-        case kLyricsSyncMenuIdBase + 7:
-            ResetLyricsNudge();
-            break;
         case 43:
             // Only sets a flag: the lyrics thread does the deletion (never the render thread)
             // and resets the counters. Lyrics currently on screen are left alone.
@@ -19795,6 +19120,10 @@ class Renderer {
     // Paint-time animations ask the render loop for frames through this horizon.
     double PaintAnimUntil() const { return paintAnimUntil_; }
     const MaterialTokens& CurrentMaterial() const { return material_; }
+    void SetGhostMode(bool ghost) { ghostMode_ = ghost; }
+    bool GhostAnimating() const {
+        return std::fabs(ghostMix_ - (ghostMode_ ? 1.0f : 0.0f)) > 0.002f;
+    }
     ID2D1Factory* D2DFactory() const { return d2dFactory_.Get(); }
     IDWriteFactory* DWriteFactory() const { return dwriteFactory_.Get(); }
 
@@ -19818,7 +19147,22 @@ class Renderer {
         const float top = stage.pillTop + (flushTop ? std::max(0.0f, nudge) : nudge);
         const float left = stage.pillLeft;
 
-        const BYTE alpha = static_cast<BYTE>(Clamp(settings.pillOpacity, 0.35f, 1.0f) * 255.0f);
+        // Ghost fade: the mix eases toward its target every rendered frame,
+        // driving both the window alpha (100% -> 40%) and the blur radius
+        // (0 -> 20, a 41px box window) so Ctrl in/out never snaps.
+        {
+            const float gdt = ghostMixAt_ > 0.0
+                ? Clamp(static_cast<float>(now - ghostMixAt_), 0.0f, 0.05f) : 0.016f;
+            ghostMixAt_ = now;
+            const float gTarget = ghostMode_ ? 1.0f : 0.0f;
+            ghostMix_ += (gTarget - ghostMix_) * (1.0f - std::exp(-gdt / 0.07f));
+            if (std::fabs(gTarget - ghostMix_) < 0.002f) ghostMix_ = gTarget;
+        }
+        const float ghostEase = SmoothStep01(ghostMix_);
+        const int ghostRadius = static_cast<int>(std::lround(ghostEase * 20.0f));
+        const BYTE alpha = static_cast<BYTE>(std::lround(
+            Clamp(settings.pillOpacity, 0.35f, 1.0f) * 255.0f * (1.0f - ghostEase) +
+            102.0f * ghostEase));  // 40% while fully ghosted
         const bool sizeChanged = pixelWidth != bitmapWidth_ || pixelHeight != bitmapHeight_;
         const bool moved = stage.origin.x != lastOrigin_.x || stage.origin.y != lastOrigin_.y;
 
@@ -19827,7 +19171,7 @@ class Renderer {
         // presents re-composited the blur behind the island and read as a pulse,
         // so real invalidation (size/move/alpha/settings) has to be enough.
         const bool fullPaint = !kUseDirtyRect || !stageValid_ || sizeChanged || moved ||
-                               alpha != lastAlpha_;
+                               alpha != lastAlpha_ || ghostMix_ > 0.001f;
 
         if (sizeChanged) {
             if (!CreateBackingBitmap(pixelWidth, pixelHeight)) {
@@ -19945,6 +19289,8 @@ class Renderer {
             return false;
         }
 
+        if (ghostRadius > 0) BlurGhostStage(ghostRadius);
+
         POINT src = {0, 0};
         SIZE size = {bitmapWidth_, bitmapHeight_};
         POINT dst = stage.origin;  // constant while the pill animates
@@ -19992,6 +19338,8 @@ class Renderer {
 
         artBitmap_.Reset();
         artBackdropBitmap_.Reset();
+        coverBlurBitmap_.Reset();
+        artOverride_ = nullptr;
         notificationIconBitmap_.Reset();
         mediaSourceIconBitmap_.Reset();
         clipboardIconBitmap_.Reset();
@@ -20018,6 +19366,7 @@ class Renderer {
         chatMetaFormat_.Reset();
         boldTextFormat_.Reset();
         hugeTextFormat_.Reset();
+        timerHeroFormat_.Reset();
         mediaTitleFormat_.Reset();
         mediaTimeFormat_.Reset();
         clockFormat_.Reset();
@@ -20136,6 +19485,32 @@ class Renderer {
         return std::max(kMinWidth, 12.0f + 26.0f + 10.0f + std::ceil(textW) + 14.0f);
     }
 
+    // Combined media + timer pill: the media half keeps the cover and the
+    // spectrum, the timer half sits on the right edge (divider, ring, digits).
+    // The digits are measured from the session TOTAL in widest-digit form
+    // through the timer pill's own cache, so the width is stable for the whole
+    // session instead of twitching every second.
+    float MeasureCombinedPill(const SharedState& state, const Settings& settings) {
+        EnsureTextFormats(settings.sizeScale, settings.fontFamily, settings.textScale);
+        float clockSection = 0.0f;
+        if (settings.mediaPillClock && idleTextFormat_) {
+            clockSection = MeasureMediaPill(state, settings).sectionWidth;
+        }
+        float digitsW = 0.0f;
+        if (timerPillFormat_ && dwriteFactory_) {
+            const int total = std::max(1, state.timer.totalSeconds);
+            wchar_t raw[32] = {};
+            swprintf_s(raw, L"%d:%02d", total / 60, total % 60);
+            digitsW = MeasureTextWidthCached(WidestDigitForm(raw), timerPillFormat_.Get(),
+                                             timerPillWidthCache_);
+        }
+        return clockSection + MediaPillLayout::kArtPad + MediaPillLayout::kArtSize +
+               MediaPillLayout::kTimerGap + MediaPillLayout::kDividerWidth +
+               MediaPillLayout::kTimerRingGap + MediaPillLayout::kTimerRingD +
+               MediaPillLayout::kTimerTextGap + digitsW +
+               MediaPillLayout::kTimerRightPad;
+    }
+
    private:
     // Keyed on the string alone. EnsureTextFormats invalidates both caches
     // whenever it rebuilds the formats, so a cached width can never outlive the
@@ -20229,6 +19604,7 @@ class Renderer {
         bitmapCapH_ = height;
         bitmapWidth_ = logicalW;
         bitmapHeight_ = logicalH;
+        dibBits_ = bits;
         return true;
     }
 
@@ -20260,6 +19636,7 @@ class Renderer {
         emptyCapFormat_ = nullptr;
         emptyFieldFormat_ = nullptr;
         hugeTextFormat_ = nullptr;
+        timerHeroFormat_ = nullptr;
         mediaTitleFormat_ = nullptr;
         mediaTimeFormat_ = nullptr;
         mediaArtistFormat_ = nullptr;
@@ -20328,6 +19705,11 @@ class Renderer {
         createFormat(displayFamily, fallbackDisplay,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 40.0f * ts, hugeTextFormat_);
+        // The timer countdown only: one step heavier than the shared huge
+        // format, which is also the home clock and must not get bolder.
+        createFormat(displayFamily, fallbackDisplay,
+                     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 40.0f * ts, timerHeroFormat_);
         createFormat(bodyFamily, fallbackBody,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 13.0f * ts, idleTextFormat_);
@@ -20460,6 +19842,11 @@ class Renderer {
             hugeTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             hugeTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             hugeTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        if (timerHeroFormat_) {
+            timerHeroFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            timerHeroFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            timerHeroFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         if (clockFormat_) {
             clockFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -20827,11 +20214,13 @@ class Renderer {
     // Rounded-rect or notch geometry, cached by rect + radius. Returns a ref-counted
     // pointer, so a caller holding it is safe even if the entry is evicted meanwhile.
     // `flare` is passed explicitly by the surface stack (DrawPillSurface,
-    // DrawSoftShadow). Everything else passes 0 and keeps the square-corner notch
-    // shape: the shoulder curve needs a rect that was widened for it, so applying
-    // it to a plain rect (the accent wash, the battery ring, the tab masks) inset
-    // the shape by the flare width and left the card's own colour showing as dark
-    // bands down both sides.
+    // DrawSoftShadow) and by the full-bleed wash + tab masks in DrawMedia /
+    // DrawIdleDashboard, whose rects are widened by the flare first (content
+    // space, notchFlare_ / sizeScale). The shoulder curve needs a rect that was
+    // widened for it: applying flare to a plain rect insets the shape by the
+    // flare width and leaves dark bands down both sides, while passing 0 on a
+    // full-bleed layer leaves its straight side edge cutting across the
+    // surface's curved shoulder.
     ComPtr<ID2D1Geometry> GetShapeGeometry(D2D1_RECT_F rect, float radius, bool notch,
                                            float flare) {
         if (!notch) flare = 0.0f;
@@ -20912,6 +20301,8 @@ class Renderer {
         immKaraokeGrad_ = LinearGradientSlot{};
         artBitmap_.Reset();
         artBackdropBitmap_.Reset();
+        coverBlurBitmap_.Reset();
+        artOverride_ = nullptr;
         notificationIconBitmap_.Reset();
         mediaSourceIconBitmap_.Reset();
         clipboardIconBitmap_.Reset();
@@ -21376,8 +20767,12 @@ class Renderer {
         return geom;
     }
 
-    ComPtr<ID2D1Geometry> CreateIslandMaskGeometry(D2D1_RECT_F rect, float radius, bool notchStyle) {
-        return GetShapeGeometry(rect, radius, notchStyle, 0.0f);
+    // `rect` must already be `flare` wider on each side when flare > 0 (same
+    // contract as GetShapeGeometry); callers widen their layer bounds to
+    // match, or the layer clips the shoulders off.
+    ComPtr<ID2D1Geometry> CreateIslandMaskGeometry(D2D1_RECT_F rect, float radius, bool notchStyle,
+                                                   float flare = 0.0f) {
+        return GetShapeGeometry(rect, radius, notchStyle, flare);
     }
 
     void FillIslandShape(D2D1_RECT_F rect, float radius, bool w11Style, bool notchStyle, ID2D1Brush* brush,
@@ -21463,9 +20858,9 @@ class Renderer {
 
     // Cover-fit downsample with a true area average, so a 2048px cover does not
     // alias when the blur is set to 0.
-    static bool BuildArtBgPixels(const BitmapPixels& art, std::vector<uint8_t>& out) {
+    static bool BuildArtBgPixels(const BitmapPixels& art, std::vector<uint8_t>& out,
+                                 UINT W = kArtBgW, UINT H = kArtBgH) {
         if (art.bgra.empty() || art.width == 0 || art.height == 0) return false;
-        const UINT W = kArtBgW, H = kArtBgH;
         out.assign(static_cast<size_t>(W) * H * 4, 0);
         const float sc = std::max(static_cast<float>(W) / art.width,
                                   static_cast<float>(H) / art.height);
@@ -21509,6 +20904,35 @@ class Renderer {
         artBackdropHashGen_ = art.generation;
         artBackdropHash_ = h;
         return h;
+    }
+
+    // Ghost mode: blur the finished stage once, in place, before it is
+    // presented. Radius (0..20, animated) over 3 passes reads as up to ~40px.
+    // Render() forces a full repaint while ghosted, so the DIB always holds
+    // this frame's sharp pixels here -- never an already-blurred frame.
+    void BlurGhostStage(int radius) {
+        if (!dib_ || !dibBits_ || bitmapWidth_ <= 0 || bitmapHeight_ <= 0) return;
+        const UINT w = static_cast<UINT>(bitmapWidth_);
+        const UINT h = static_cast<UINT>(bitmapHeight_);
+        const UINT stride = static_cast<UINT>(bitmapCapW_) * 4;
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4);
+        const uint8_t* bits = static_cast<const uint8_t*>(dibBits_);
+        for (UINT y = 0; y < h; ++y) {
+            std::memcpy(px.data() + static_cast<size_t>(y) * w * 4,
+                        bits + static_cast<size_t>(y) * stride,
+                        static_cast<size_t>(w) * 4);
+        }
+        std::vector<uint8_t> tmp(px.size());
+        for (int pass = 0; pass < 3; ++pass) {
+            ArtBgBoxBlur(px, w, h, radius, true, tmp);
+            ArtBgBoxBlur(px, w, h, radius, false, tmp);
+        }
+        uint8_t* dst = static_cast<uint8_t*>(dibBits_);
+        for (UINT y = 0; y < h; ++y) {
+            std::memcpy(dst + static_cast<size_t>(y) * stride,
+                        px.data() + static_cast<size_t>(y) * w * 4,
+                        static_cast<size_t>(w) * 4);
+        }
     }
 
     ID2D1Bitmap* EnsureArtBackdrop(const BitmapPixels& art, float blurPx) {
@@ -22560,7 +21984,6 @@ class Renderer {
             g_lastLyricsViewTime.store(now, std::memory_order_relaxed);
             if (!lyricsFresh) {
                 lyricsScrollAnimStartTime_ = -1.0;  // triggers the snap branch below
-                lyricsWaveformFadeTime_ = -1.0;     // snaps the visualizer alpha
             }
         }
 
@@ -22592,34 +22015,6 @@ class Renderer {
                                            rect.right - 96.0f * scale, rect.top + 36.0f * scale),
                                textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        }
-
-        {
-            const float waveformTarget = (state.media.playing && settings.lyricsVisualizer) ? 1.0f : 0.0f;
-            if (lyricsWaveformFadeTime_ < 0.0) {
-                lyricsWaveformAlpha_ = waveformTarget;
-            } else {
-                const float dt = Clamp(static_cast<float>(now - lyricsWaveformFadeTime_), 0.0f, 0.25f);
-                const float t = 1.0f - std::exp(-8.0f * dt);
-                lyricsWaveformAlpha_ += (waveformTarget - lyricsWaveformAlpha_) * t;
-            }
-            lyricsWaveformFadeTime_ = now;
-
-            if (lyricsWaveformAlpha_ > 0.01f) {
-                const D2D1_RECT_F waveRect = D2D1::RectF(rect.right - 24.0f * scale - 56.0f * scale,
-                                                         rect.top + 17.0f * scale,
-                                                         rect.right - 24.0f * scale,
-                                                         rect.top + 35.0f * scale);
-                ID2D1Layer* waveFadeLayer = AcquireLayer();
-                if (waveFadeLayer) {
-                    target_->PushLayer(D2D1::LayerParameters(waveRect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                              D2D1::IdentityMatrix(), lyricsWaveformAlpha_, nullptr,
-                                                              D2D1_LAYER_OPTIONS_NONE),
-                                       waveFadeLayer);
-                    DrawSpectrum(state, waveRect, settings, now);
-                    target_->PopLayer();
-                }
-            }
         }
 
         const D2D1_RECT_F bodyRect = D2D1::RectF(rect.left + 24.0f * scale, rect.top + 44.0f * scale,
@@ -23060,8 +22455,22 @@ class Renderer {
             std::to_wstring(std::max(0, state.bluetoothDevice.batteryPercent)) + L"%";
         // Title ONLY. The artist made the line long enough to always marquee and
         // pushed the title itself off the end, so the pill read as empty.
+        // Media sessions (browsers, Spotify) blip out between polls; without a
+        // hold the line swapped title <-> "Play" (and resized) on every poll,
+        // which read as the song name flickering. Keep the last title for a
+        // few seconds while the session is briefly gone -- text only, nothing
+        // else on the pill changes.
+        static std::wstring heldTrack;
+        static double heldTrackAt = -1e9;
         std::wstring track = Loc(L"Play");
-        if (nowPlaying) track = state.media.title;
+        if (nowPlaying) {
+            track = state.media.title;
+            heldTrack = track;
+            heldTrackAt = now;
+        } else if (!state.media.available && !heldTrack.empty() &&
+                   now - heldTrackAt < 3.0) {
+            track = heldTrack;
+        }
         float batteryTextW = 0.0f, batteryTextH = 0.0f;
         float btTextW = 0.0f, btTextH = 0.0f;
         float todosTextW = 0.0f, todosTextH = 0.0f;
@@ -23086,8 +22495,9 @@ class Renderer {
         nowTextW = measure(track, &nowTextH, chromeFmt);
         const float glyphS = HomeChromeLayout::kRowH - HomeChromeLayout::kGlyphInset * 2.0f;
         const float todoTickS = glyphS * 0.9f;
-        const float mediaPauseS = glyphS * 0.8f;
+        const float mediaPauseS = glyphS * 0.7f;
         const float iconGap = 5.0f;
+        const float nowIconGap = 7.0f;   // media pill: smaller glyph, more air
         const float iconS = glyphS * 0.85f;
         const float boltW = state.battery.charging ? glyphS * 0.55f : 0.0f;
         const float boltGap = state.battery.charging ? 4.0f : 0.0f;
@@ -23099,7 +22509,7 @@ class Renderer {
         const float batteryContentW = boltW + boltGap + batteryTextW;
         const float todosContentW = todoTickS + iconGap + todosTextW;
         const float btContentW = iconS + iconGap + btTextW;
-        const float nowContentW = mediaPauseS + iconGap + nowTextW;
+        const float nowContentW = mediaPauseS + nowIconGap + nowTextW;
         g_homeChipBatteryW.store(static_cast<int>(batteryContentW * 1000.0f),
                                  std::memory_order_relaxed);
         g_homeChipBtW.store(static_cast<int>(btContentW * 1000.0f),
@@ -23108,6 +22518,11 @@ class Renderer {
                                std::memory_order_relaxed);
         g_homeChipNowW.store(static_cast<int>(nowContentW * 1000.0f),
                              std::memory_order_relaxed);
+        // Up to the text's left edge: the glyph plus its padding and gap.
+        g_homePlayIconW.store(
+            static_cast<int>((HomeChromeLayout::kChipPadH + mediaPauseS + nowIconGap) *
+                             1000.0f),
+            std::memory_order_relaxed);
 
         // batteryContentW, NOT the raw text width: it is what the hit test reads
         // (g_homeChipBatteryW), and the extra padding lives in it. Passing the
@@ -23121,16 +22536,20 @@ class Renderer {
 
         if (chrome.nowVisible) {
             const float midY = (chrome.now.top + chrome.now.bottom) * 0.5f;
-            // Pause glyph, then the track name — no fill behind it. The marquee
-            // runs with fade=true, so long titles dissolve at both edges
-            // instead of clipping hard.
-            DrawLevelIcon(D2D1::Point2F(chrome.now.left + HomeChromeLayout::kChipPadH +
-                                            mediaPauseS * 0.5f, midY),
-                          mediaPauseS, 12,
-                          AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
-                                                 0.65f * settingsOpacity_)));
+            // The media tab's own play/pause morph, so the pill shows pause
+            // while playing and play while paused. The marquee runs with
+            // fade=true, so long titles dissolve at both edges instead of
+            // clipping hard.
+            if (StepPlayPauseMorph(state.media.playing, settings.expandedMediaAnim, now)) {
+                paintAnimUntil_ = now + 0.05;   // keep frames coming until it settles
+            }
+            DrawPlayPauseIcon(
+                D2D1::Point2F(chrome.now.left + HomeChromeLayout::kChipPadH +
+                                  mediaPauseS * 0.5f, midY),
+                0.65f * settingsOpacity_, 0.0f, mediaPauseS / 20.0f,
+                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f)), 0.45f);
             D2D1_RECT_F marqueeRect = chrome.now;
-            marqueeRect.left += HomeChromeLayout::kChipPadH + mediaPauseS + iconGap;
+            marqueeRect.left += HomeChromeLayout::kChipPadH + mediaPauseS + nowIconGap;
             marqueeRect.right -= HomeChromeLayout::kChipPadH;
             if (nowTextH > 0.0f) {
                 const float padY = std::max(
@@ -23241,28 +22660,6 @@ class Renderer {
                      AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
                                             gearAlpha * settingsOpacity_)));
         PublishPanelGeometry(rect, 0);
-
-        if (settings.clockAccentGlow) {
-            D2D1_COLOR_F accentColor = accentBrush_ ? accentBrush_->GetColor() : Ios::Color(Ios::kBlue);
-            D2D1_GRADIENT_STOP stops[2] = {
-                {0.0f, D2D1::ColorF(accentColor.r, accentColor.g, accentColor.b, 0.24f)},
-                {1.0f, D2D1::ColorF(accentColor.r, accentColor.g, accentColor.b, 0.0f)},
-            };
-            ComPtr<ID2D1GradientStopCollection> glowStops;
-            target_->CreateGradientStopCollection(stops, 2, &glowStops);
-
-            if (glowStops) {
-                const D2D1_POINT_2F glowCenter = D2D1::Point2F(cx, cy - 8.0f * scale);
-                ComPtr<ID2D1RadialGradientBrush> glowBrush;
-                target_->CreateRadialGradientBrush(
-                    D2D1::RadialGradientBrushProperties(glowCenter, D2D1::Point2F(0, 0),
-                                                         150.0f * scale, 70.0f * scale),
-                    glowStops.Get(), &glowBrush);
-                if (glowBrush) {
-                    target_->FillEllipse(D2D1::Ellipse(glowCenter, 150.0f * scale, 70.0f * scale), glowBrush.Get());
-                }
-            }
-        }
 
         // Time and date as a single typographic block. `dateFirst` promotes the
         // date to the headline for people who care about it more than the clock
@@ -23402,11 +22799,20 @@ class Renderer {
 
         const float dashHeight = rect.bottom - rect.top;
         const float dashRadius = ContentIslandRadius(dashHeight);
-        ComPtr<ID2D1Geometry> dashMask = CreateIslandMaskGeometry(rect, dashRadius, g_settings.notchStyle);
+        // Content-space flare (notchFlare_ is device px; this surface draws
+        // under the sizeScale transform). Widened rect + flare make the mask
+        // follow the surface's curved shoulders instead of clipping square --
+        // a square mask is what left the straight wash edge showing on both
+        // sides whenever album art was live.
+        const float dashFlare = (g_settings.notchStyle && settings.notchFlare)
+            ? notchFlare_ / std::max(0.05f, settings.sizeScale) : 0.0f;
+        const D2D1_RECT_F dashMaskRect = D2D1::RectF(rect.left - dashFlare, rect.top,
+                                                     rect.right + dashFlare, rect.bottom);
+        ComPtr<ID2D1Geometry> dashMask = CreateIslandMaskGeometry(dashMaskRect, dashRadius, g_settings.notchStyle, dashFlare);
         ID2D1Layer* dashLayer = AcquireLayer();
         const bool haveDashMask = dashMask && dashLayer;
         if (haveDashMask) {
-            target_->PushLayer(D2D1::LayerParameters(rect, dashMask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), dashLayer);
+            target_->PushLayer(D2D1::LayerParameters(dashMaskRect, dashMask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), dashLayer);
         } else {
             target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
@@ -23534,12 +22940,13 @@ class Renderer {
                 // tab while nothing was playing.
                 if (frameArt_) {
                     const D2D1_RECT_F washRect =
-                        D2D1::RectF(rect.left, rect.top, rect.right, contentRect.bottom);
+                        D2D1::RectF(rect.left - dashFlare, rect.top,
+                                    rect.right + dashFlare, contentRect.bottom);
                     D2D1_COLOR_F wash = frameArt_->sampledAccent;
                     wash.a = 0.12f * settings.pillOpacity;
                     if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
                         FillIslandShape(washRect, dashRadius, settings.w11Style,
-                                        settings.notchStyle, b);
+                                        settings.notchStyle, b, dashFlare);
                     }
                 }
             }
@@ -23566,7 +22973,6 @@ class Renderer {
                 else if (activeTabId == 2) DrawCalendarDashboard(state, fullRect, settings, now, scale, local);
                 else if (activeTabId == 3) DrawClipboardDashboard(state, fullRect, settings, now);
                 else if (activeTabId == 4) DrawHardwareMonitorDashboard(state, fullRect, settings, scale);
-                else if (activeTabId == 5) DrawLyricsDashboard(state, fullRect, settings, scale);
                 else if (activeTabId == 6) DrawAiDashboard(state, chatRect, settings, now);
                 else if (activeTabId == 7) DrawTimerDashboard(state, timerRect, settings, now);
             });
@@ -24594,33 +24000,6 @@ class Renderer {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         }
 
-        const std::wstring stateLabel =
-            finished
-                ? Loc(L"Done")
-                : (running ? (timer.isBreak ? Loc(L"Break") : Loc(L"Focus"))
-                           : (active ? Loc(L"Paused")
-                                     : (g_timerTabBreak ? Loc(L"Break")
-                                                        : Loc(L"Focus"))));
-        // Before a session there is no pill at all: a "Focus" tag that only mirrored
-        // what the ruler was about to do was decoration in the header.
-        const bool stateAccent = finished || running;
-        const D2D1_RECT_F statePill =
-            D2D1::RectF(R - kPadX - kStateW, T + kTitleY, R - kPadX,
-                        T + kTitleY + kTitleH);
-        if (locked) target_->FillRoundedRectangle(
-            D2D1::RoundedRect(statePill, kTitleH * 0.5f, kTitleH * 0.5f),
-            AcquireBrush(WithAlpha(stateAccent ? timerInk_ : material_.textTertiary,
-                                   (stateAccent ? 0.16f : 0.10f) * settingsOpacity_)));
-        if (locked) if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-            target_->DrawTextW(stateLabel.c_str(), static_cast<UINT32>(stateLabel.size()), tf,
-                               statePill,
-                               AcquireBrush(WithAlpha(stateAccent ? timerInk_
-                                                                  : material_.textSecondary,
-                                                      (stateAccent ? 0.95f : 0.80f) *
-                                                          settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-
         // Five seconds without a keystroke commits the typed number and leaves
         // edit mode. Editing keeps frames coming, so this is checked here rather
         // than from a timer.
@@ -24647,8 +24026,34 @@ class Renderer {
             }
         }
 
-        const D2D1_RECT_F heroBox = D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH);
-        if (IDWriteTextFormat* tf = hugeTextFormat_.Get()) {
+        // Session transition: one eased mix drives the picker fade and the
+        // hero's growth, so starting / stopping never snaps. Paint-time only --
+        // frames are asked for through paintAnimUntil_, not g_layoutDirty.
+        timerSessionMix_.ease = MorphEase::OutQuint;
+        timerSessionMix_.Begin(locked ? 1.0f : 0.0f, nowSec, 0.28);
+        if (timerSessionMix_.Step(nowSec)) {
+            paintAnimUntil_ = nowSec + 0.05;
+        }
+        const float sessionMix = timerSessionMix_.value;
+        // The picker leaves a beat after the number starts growing and comes
+        // back a beat before it has shrunk: a staggered, not uniform, fade.
+        const float pickerMix = Clamp((sessionMix - 0.10f) / 0.90f, 0.0f, 1.0f);
+
+        // While a session exists the picker below is gone, so the hero takes
+        // that whole band; at rest it keeps its design slot above the ruler.
+        // The box interpolates with the mix so the growth is animated.
+        const D2D1_RECT_F restHeroBox = D2D1::RectF(L, T + kTimeY, R, T + kTimeY + kTimeH);
+        // Slightly above the geometric middle: the button row pulls the eye
+        // down, so a perfectly centred number reads low.
+        const D2D1_RECT_F sessionHeroBox =
+            D2D1::RectF(L, T + kTitleY + kTitleH + 2.0f, R, T + kBtnY - 30.0f);
+        const D2D1_RECT_F heroBox = D2D1::RectF(
+            L,
+            restHeroBox.top + (sessionHeroBox.top - restHeroBox.top) * sessionMix,
+            R,
+            restHeroBox.bottom + (sessionHeroBox.bottom - restHeroBox.bottom) * sessionMix);
+        if (IDWriteTextFormat* tf = timerHeroFormat_ ? timerHeroFormat_.Get()
+                                                     : hugeTextFormat_.Get()) {
             // The shared DWrite formats keep the alignment of whichever tab
             // painted last, so the hero pins its own.
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -24667,11 +24072,99 @@ class Renderer {
                 }
                 const float heroAlpha =
                     finished ? 1.0f : (running ? 0.98f : (active ? 0.62f : 0.92f));
-                target_->DrawTextW(hero.c_str(), static_cast<UINT32>(hero.size()), tf, heroBox,
-                                   AcquireBrush(WithAlpha(finished ? timerInk_
-                                                                   : material_.textPrimary,
-                                                          heroAlpha * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                // At rest the number sits 30% above the design size (little
+                // dead space above it); the fit cap is computed against the
+                // session box so growth into a running timer is monotonic.
+                constexpr float kRestHeroScale = 1.3f;
+                // Measured from the WIDEST form of the whole duration, not the
+                // live string: proportional digits made the fit scale -- and the
+                // progress rule below -- twitch every second.
+                const int widthSeconds = active
+                    ? timer.totalSeconds
+                    : (g_timerTabMinutes * 60 + g_timerTabSeconds);
+                wchar_t widthBuf[32] = {};
+                swprintf_s(widthBuf, L"%d:%02d", widthSeconds / 60, widthSeconds % 60);
+                const float textW =
+                    std::max(1.0f, MeasureAdvance(WidestDigitForm(widthBuf), tf));
+                float fitScale = std::min(2.0f, (W - kPadX * 2.0f - 8.0f) / textW);
+                fitScale = std::min(fitScale,
+                                    (sessionHeroBox.bottom - sessionHeroBox.top) / kTimeH);
+                const float heroScale =
+                    kRestHeroScale + (fitScale - kRestHeroScale) * sessionMix;
+                D2D1_MATRIX_3X2_F heroOld = {};
+                target_->GetTransform(&heroOld);
+                const D2D1_POINT_2F heroC =
+                    D2D1::Point2F((heroBox.left + heroBox.right) * 0.5f,
+                                  (heroBox.top + heroBox.bottom) * 0.5f);
+                target_->SetTransform(
+                    D2D1::Matrix3x2F::Scale(heroScale, heroScale, heroC) * heroOld);
+                // Tabular figures: Inter's default digits are proportional, so
+                // m:ss wobbled as it counted. A layout with the OpenType 'tnum'
+                // feature gives every digit the same advance -- still Inter.
+                ComPtr<IDWriteTextLayout> heroLayout;
+                if (dwriteFactory_ &&
+                    SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                        hero.c_str(), static_cast<UINT32>(hero.size()), tf,
+                        heroBox.right - heroBox.left, heroBox.bottom - heroBox.top,
+                        &heroLayout)) && heroLayout) {
+                    ComPtr<IDWriteTypography> heroTypo;
+                    if (SUCCEEDED(dwriteFactory_->CreateTypography(&heroTypo)) && heroTypo) {
+                        heroTypo->AddFontFeature(
+                            DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
+                        heroLayout->SetTypography(
+                            heroTypo.Get(),
+                            DWRITE_TEXT_RANGE{0, static_cast<UINT32>(hero.size())});
+                    }
+                    heroLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    heroLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextLayout(
+                        D2D1::Point2F(heroBox.left, heroBox.top), heroLayout.Get(),
+                        AcquireBrush(WithAlpha(finished ? timerInk_ : material_.textPrimary,
+                                               heroAlpha * settingsOpacity_)));
+                } else {
+                    target_->DrawTextW(hero.c_str(), static_cast<UINT32>(hero.size()), tf, heroBox,
+                                       AcquireBrush(WithAlpha(finished ? timerInk_
+                                                                       : material_.textPrimary,
+                                                              heroAlpha * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                target_->SetTransform(heroOld);
+
+                // Countdown rule under the number during a session: 8 px,
+                // rounded, half the number's width. The bright part is the time
+                // LEFT (white 90%) over a white 20% track, so it shrinks from
+                // the right instead of filling up. Fades with the session mix.
+                if (locked && sessionMix > 0.001f) {
+                    const float totalS =
+                        static_cast<float>(std::max(1, timer.totalSeconds));
+                    const float leftFrac = finished
+                        ? 0.0f
+                        : Clamp(static_cast<float>(remaining) / totalS, 0.0f, 1.0f);
+                    const float barW = textW * heroScale * 0.5f;
+                    const float barH = 8.0f;
+                    const float barX = heroC.x - barW * 0.5f;
+                    const float barY = heroC.y + 24.0f * heroScale + 10.0f;
+                    const float barA = sessionMix * settingsOpacity_;
+                    if (ID2D1SolidColorBrush* trackB = AcquireBrush(
+                            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f * barA))) {
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(
+                                D2D1::RectF(barX, barY, barX + barW, barY + barH),
+                                barH * 0.5f, barH * 0.5f),
+                            trackB);
+                    }
+                    if (leftFrac > 0.001f) {
+                        if (ID2D1SolidColorBrush* fillB = AcquireBrush(
+                                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f * barA))) {
+                            target_->FillRoundedRectangle(
+                                D2D1::RoundedRect(
+                                    D2D1::RectF(barX, barY, barX + barW * leftFrac,
+                                                barY + barH),
+                                    barH * 0.5f, barH * 0.5f),
+                                fillB);
+                        }
+                    }
+                }
             } else {
                 // Draw MM / : / SS as three measured pieces so the half being
                 // typed can stand out while the other stays readable. The accent
@@ -24739,94 +24232,133 @@ class Renderer {
             }
         }
 
-        const float midY = T + kRulerY + kRulerBtn * 0.5f;
-        const float trackL = L + TrackLeft();
-        const float trackR = L + TrackRight(W);
-        // The strip is the PICKER, never a progress bar: it keeps showing the
-        // chosen duration while a session runs. Progress lives in the hero number
-        // counting down and in the collapsed pill's ring -- reusing the ruler for
-        // elapsed time made one control mean two different things.
-        const float pickMinutes = static_cast<float>(g_timerTabMinutes) +
-                                  static_cast<float>(g_timerTabSeconds) / 60.0f;
-        const float passedFrac = Clamp(
-            (pickMinutes - static_cast<float>(kMinMinutes)) /
-                static_cast<float>(kMaxMinutes - kMinMinutes),
-            0.0f, 1.0f);
+        // The picker only picks a duration: while a session exists it fades
+        // away (and back in on Stop) with the same eased mix as the hero, so
+        // the whole tab transitions as one.
+        if (pickerMix < 0.999f) {
+            const bool pickerDimmed = pickerMix > 0.001f;
+            ID2D1Layer* pickerLayer = pickerDimmed ? AcquireLayer() : nullptr;
+            if (pickerLayer) {
+                target_->PushLayer(
+                    D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                                          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                          D2D1::IdentityMatrix(),
+                                          Clamp(1.0f - pickerMix, 0.0f, 1.0f), nullptr,
+                                          D2D1_LAYER_OPTIONS_NONE),
+                    pickerLayer);
+            }
+            D2D1_MATRIX_3X2_F pickerOld = {};
+            if (pickerDimmed) {
+                target_->GetTransform(&pickerOld);
+                target_->SetTransform(
+                    D2D1::Matrix3x2F::Translation(0.0f, 6.0f * pickerMix) * pickerOld);
+            }
+            const float midY = T + kRulerY + kRulerBtn * 0.5f;
+            const float trackL = L + TrackLeft();
+            const float trackR = L + TrackRight(W);
+            // The strip is the PICKER, never a progress bar: it keeps showing the
+            // chosen duration while a session runs. Progress lives in the hero number
+            // counting down and in the collapsed pill's ring -- reusing the ruler for
+            // elapsed time made one control mean two different things.
+            const float pickMinutes = static_cast<float>(g_timerTabMinutes) +
+                                      static_cast<float>(g_timerTabSeconds) / 60.0f;
+            const float passedFrac = Clamp(
+                (pickMinutes - static_cast<float>(kMinMinutes)) /
+                    static_cast<float>(kMaxMinutes - kMinMinutes),
+                0.0f, 1.0f);
 
-        // Round - / + buttons flanking the ruler.
-        for (int side = 0; side < 2; ++side) {
-            const bool plus = side == 1;
-            const float bx = plus ? R - kPadX - kRulerBtn : L + kPadX;
-            // No circle behind them any more, and the glyph is 50% bigger: they
-            // used to be a text "+" and "-" crammed into a 32 px disc.
-            const float cx = bx + kRulerBtn * 0.5f;
-            ID2D1SolidColorBrush* ink = AcquireBrush(
-                WithAlpha(material_.textSecondary,
-                          (locked ? 0.30f : 0.92f) * settingsOpacity_));
-            if (!ink) continue;
-            const float g = kRulerBtn * 0.75f;
-            if (plus) {
-                DrawSymbol(D2D1::Point2F(cx, midY), g, SymPlus, ink);
-            } else {
+            // Round - / + buttons flanking the ruler.
+            for (int side = 0; side < 2; ++side) {
+                const bool plus = side == 1;
+                const float bx = plus ? R - kPadX - kRulerBtn : L + kPadX;
+                // No circle behind them any more, and the glyph is 50% bigger: they
+                // used to be a text "+" and "-" crammed into a 32 px disc.
+                const float cx = bx + kRulerBtn * 0.5f;
+                // Hover: a 10% white pill behind the glyph, the dock's button
+                // language, so the targets read as buttons.
+                const bool hovered = !locked &&
+                    g_timerHoverAction.load(std::memory_order_relaxed) == (plus ? 8 : 7);
+                if (hovered) {
+                    if (ID2D1SolidColorBrush* hb = AcquireBrush(
+                            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f * settingsOpacity_))) {
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(
+                                D2D1::RectF(bx, T + kRulerY, bx + kRulerBtn,
+                                            T + kRulerY + kRulerBtn),
+                                kRulerBtn * 0.5f, kRulerBtn * 0.5f),
+                            hb);
+                    }
+                }
+                ID2D1SolidColorBrush* ink = AcquireBrush(
+                    WithAlpha(material_.textSecondary,
+                              (locked ? 0.30f : (hovered ? 1.0f : 0.92f)) * settingsOpacity_));
+                if (!ink) continue;
+                const float g = kRulerBtn * 0.75f;
+                if (plus) {
+                    DrawSymbol(D2D1::Point2F(cx, midY), g, SymPlus, ink);
+                } else {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(
+                            D2D1::RectF(cx - g * 0.5f, midY - 1.3f, cx + g * 0.5f, midY + 1.3f),
+                            1.3f, 1.3f),
+                        ink);
+                }
+            }
+
+            // The ruler IS the strip of ticks (|||||||||): one mark per minute, taller
+            // every five, tallest every fifteen, and the marks behind the pick are
+            // accent. That replaces the hairline track plus round knob -- the whole strip
+            // is the scale now, so there is no thumb to aim at.
+            const float tickSpan = trackR - trackL;
+            const float tickStep = tickSpan / static_cast<float>(kMaxMinutes);
+            const float tickW = Clamp(tickStep * 0.36f, 1.0f, 2.5f);
+            const float passedMark = passedFrac * static_cast<float>(kMaxMinutes) + 0.001f;
+            for (int m = 0; m <= kMaxMinutes; ++m) {
+                const float x = trackL + tickStep * static_cast<float>(m) - tickW * 0.5f;
+                float half = 4.5f;
+                if (m % 15 == 0) half = 10.0f;
+                else if (m % 5 == 0) half = 7.0f;
+                const bool passed = static_cast<float>(m) <= passedMark;
+                const float a = passed ? (finished ? 1.0f : (running ? 0.95f : 0.90f))
+                                       : (locked ? 0.10f : 0.28f);
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(
-                        D2D1::RectF(cx - g * 0.5f, midY - 1.3f, cx + g * 0.5f, midY + 1.3f),
-                        1.3f, 1.3f),
-                    ink);
+                        D2D1::RectF(x, midY - half, x + tickW, midY + half),
+                        tickW * 0.5f, tickW * 0.5f),
+                    AcquireBrush(WithAlpha(passed ? timerInk_ : material_.textTertiary,
+                                           a * settingsOpacity_)));
             }
-        }
 
-        // The ruler IS the strip of ticks (|||||||||): one mark per minute, taller
-        // every five, tallest every fifteen, and the marks behind the pick are
-        // accent. That replaces the hairline track plus round knob -- the whole strip
-        // is the scale now, so there is no thumb to aim at.
-        const float tickSpan = trackR - trackL;
-        const float tickStep = tickSpan / static_cast<float>(kMaxMinutes);
-        const float tickW = Clamp(tickStep * 0.36f, 1.0f, 2.5f);
-        const float passedMark = passedFrac * static_cast<float>(kMaxMinutes) + 0.001f;
-        for (int m = 0; m <= kMaxMinutes; ++m) {
-            const float x = trackL + tickStep * static_cast<float>(m) - tickW * 0.5f;
-            float half = 4.5f;
-            if (m % 15 == 0) half = 10.0f;
-            else if (m % 5 == 0) half = 7.0f;
-            const bool passed = static_cast<float>(m) <= passedMark;
-            const float a = passed ? (finished ? 1.0f : (running ? 0.95f : 0.90f))
-                                   : (locked ? 0.10f : 0.28f);
-            target_->FillRoundedRectangle(
-                D2D1::RoundedRect(
-                    D2D1::RectF(x, midY - half, x + tickW, midY + half),
-                    tickW * 0.5f, tickW * 0.5f),
-                AcquireBrush(WithAlpha(passed ? timerInk_ : material_.textTertiary,
-                                       a * settingsOpacity_)));
-        }
-
-        // Quick presets as text buttons; only the active pick gets a tint, so
-        // the row stays quiet next to the ruler.
-        static const int kPresets[kPresetCount] = {5, 10, 25};
-        const float presetTotal =
-            kPresetCount * kPresetW + (kPresetCount - 1) * kPresetGap;
-        const float presetX = L + RowX(W, presetTotal);
-        for (int i = 0; i < kPresetCount; ++i) {
-            const float x = presetX + i * (kPresetW + kPresetGap);
-            const D2D1_RECT_F chip =
-                D2D1::RectF(x, T + kPresetY, x + kPresetW, T + kPresetY + kPresetH);
-            const bool sel = !locked && g_timerTabMinutes == kPresets[i] &&
-                             g_timerTabSeconds == 0;
-            if (sel) {
-                target_->FillRoundedRectangle(
-                    D2D1::RoundedRect(chip, kPresetH * 0.5f, kPresetH * 0.5f),
-                    AcquireBrush(WithAlpha(timerInk_, 0.16f * settingsOpacity_)));
+            // Quick presets as text buttons; only the active pick gets a tint, so
+            // the row stays quiet next to the ruler.
+            static const int kPresets[kPresetCount] = {5, 10, 25};
+            const float presetTotal =
+                kPresetCount * kPresetW + (kPresetCount - 1) * kPresetGap;
+            const float presetX = L + RowX(W, presetTotal);
+            for (int i = 0; i < kPresetCount; ++i) {
+                const float x = presetX + i * (kPresetW + kPresetGap);
+                const D2D1_RECT_F chip =
+                    D2D1::RectF(x, T + kPresetY, x + kPresetW, T + kPresetY + kPresetH);
+                const bool sel = !locked && g_timerTabMinutes == kPresets[i] &&
+                                 g_timerTabSeconds == 0;
+                if (sel) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(chip, kPresetH * 0.5f, kPresetH * 0.5f),
+                        AcquireBrush(WithAlpha(timerInk_, 0.16f * settingsOpacity_)));
+                }
+                wchar_t label[16] = {};
+                swprintf_s(label, L"%dm", kPresets[i]);
+                if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                    target_->DrawTextW(
+                        label, static_cast<UINT32>(wcslen(label)), tf, chip,
+                        AcquireBrush(WithAlpha(sel ? timerInk_ : material_.textSecondary,
+                                               (locked ? 0.32f : (sel ? 1.0f : 0.72f)) *
+                                                   settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
             }
-            wchar_t label[16] = {};
-            swprintf_s(label, L"%dm", kPresets[i]);
-            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-                target_->DrawTextW(
-                    label, static_cast<UINT32>(wcslen(label)), tf, chip,
-                    AcquireBrush(WithAlpha(sel ? timerInk_ : material_.textSecondary,
-                                           (locked ? 0.32f : (sel ? 1.0f : 0.72f)) *
-                                               settingsOpacity_)),
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
+            if (pickerDimmed) target_->SetTransform(pickerOld);
+            if (pickerLayer) target_->PopLayer();
         }
 
         // Action row: Start at rest; Pause/Resume + Stop during a session; one
@@ -26964,7 +26496,14 @@ class Renderer {
         PublishContentGeometry(rect, sideLyricsExtra);
 
         const float radius = ContentIslandRadius(height);
-        ComPtr<ID2D1Geometry> mask = CreateIslandMaskGeometry(rect, radius, settings.notchStyle);
+        // Same content-space flare as the idle surface (see DrawIdleDashboard):
+        // mask + wash widen by it so the album wash follows the surface's
+        // curved shoulders instead of ending in a straight edge on both sides.
+        const float contentFlare = (settings.notchStyle && settings.notchFlare)
+            ? notchFlare_ / std::max(0.05f, settings.sizeScale) : 0.0f;
+        const D2D1_RECT_F maskRect = D2D1::RectF(rect.left - contentFlare, rect.top,
+                                                 rect.right + contentFlare, rect.bottom);
+        ComPtr<ID2D1Geometry> mask = CreateIslandMaskGeometry(maskRect, radius, settings.notchStyle, contentFlare);
         ID2D1Layer* layer = AcquireLayer();
 
         // The compact chat card shares this surface while music is playing. Its
@@ -27051,7 +26590,7 @@ class Renderer {
 
         // Expanded UI
         if (expandedAlpha > 0.01f && mask && layer) {
-            target_->PushLayer(D2D1::LayerParameters(rect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), expandedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);
+            target_->PushLayer(D2D1::LayerParameters(maskRect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), expandedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);
 
             // A faint wash of the album's own colour gives the card the tinted
             // glass look of the reference without adding a new material system.
@@ -27059,12 +26598,12 @@ class Renderer {
             // Only while real art is live -- no art, no tint (see the idle path).
             if (frameArt_) {
                 const D2D1_RECT_F washRect = D2D1::RectF(
-                    rect.left, rect.top, rect.right,
+                    rect.left - contentFlare, rect.top, rect.right + contentFlare,
                     rect.bottom - (ChatMiniMode() ? 0.0f : DockLayout::kDockReserve));
                 D2D1_COLOR_F wash = frameArt_->sampledAccent;
                 wash.a = 0.12f * settings.pillOpacity;
                 if (ID2D1SolidColorBrush* b = AcquireBrush(wash)) {
-                    FillIslandShape(washRect, radius, settings.w11Style, settings.notchStyle, b);
+                    FillIslandShape(washRect, radius, settings.w11Style, settings.notchStyle, b, contentFlare);
                 }
             }
 
@@ -27144,7 +26683,7 @@ class Renderer {
                 }
                 mutedBrush_->SetOpacity(0.75f);
 
-                DrawMiniWaveform(state, waveRect, now, false);
+                DrawMiniWaveform(state, waveRect, now);
                 }  // end of `if (swapAlpha > 0.003f)` opened in 13b
                 EndSwapGroup(contentGrouped);
 
@@ -27256,7 +26795,7 @@ class Renderer {
                 DrawSourceDock(state, rect, now);  // stays still during a switch
                 // Bottom-right lyrics button (Droppy-style). Shown whenever the
                 // Lyrics module is on; in immersive mode it also shows its state.
-                if (settings.lyrics || settings.mediaTabLyrics) {
+                if (settings.mediaTabLyrics) {
                     DrawImmersiveLyricsButton(rect, immersiveMix);
                 }
                 target_->SetTransform(playerZoneOldTransform);
@@ -27281,18 +26820,6 @@ class Renderer {
                 DrawAiDashboard(state, rect, settings, now);
             } else if (activeTabId == 7) {
                 DrawTimerDashboard(state, rect, settings, now);
-            } else if (activeTabId == 5) {
-                // Laid out at the final expanded size and pinned to the top, so growing
-                // the island only reveals the lyrics instead of sliding them around.
-                // Resting expanded size (380x184 times the hover scale), so the layout never
-                // follows the spring's overshoot. At rest this equals the old max() result.
-                const float lyricsW = MediaLayout::kExpandedWidth * hoverScale_;
-                const float lyricsH = MediaLayout::kExpandedHeight * hoverScale_;
-                const float lyricsCx = (rect.left + rect.right) * 0.5f;
-                DrawLyricsDashboard(state,
-                                    D2D1::RectF(lyricsCx - lyricsW * 0.5f, rect.top,
-                                                lyricsCx + lyricsW * 0.5f, rect.top + lyricsH),
-                                    settings, 1.0f);
             }
             };  // end drawTabContent
 
@@ -27310,7 +26837,7 @@ class Renderer {
             // selection (and the id that gets persisted) the moment the island
             // shrank, so the stored value was always the media tab.
             ResetTabTransition();
-            target_->PushLayer(D2D1::LayerParameters(rect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), collapsedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);;
+            target_->PushLayer(D2D1::LayerParameters(maskRect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), collapsedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);;
 
             const float cy = (rect.top + rect.bottom) * 0.5f;
 
@@ -27333,13 +26860,25 @@ class Renderer {
                                      ? IdleStripLayout::PrivacyWidth(privacyCount)
                                      : 0.0f;
 
-            D2D1_RECT_F waveRect = D2D1::RectF(rect.right - 42.0f - shiftX, cy - 10.0f,
-                                               rect.right - 14.0f - shiftX, cy + 10.0f);
-            DrawMiniWaveform(state, waveRect, now);
+            // Combined media + timer pill (see the render loop): the timer
+            // section is anchored to the right edge, so the spectrum hugs the
+            // cover instead of the pill's right edge and the two halves read as
+            // one compact live activity.
+            const bool combinedTimer = g_timerMediaCombined.load(std::memory_order_relaxed);
+            const D2D1_RECT_F waveRect = D2D1::RectF(rect.right - 42.0f - shiftX, cy - 10.0f,
+                                                     rect.right - 14.0f - shiftX, cy + 10.0f);
+            // Combined pill: the spectrum is painted OVER the cover in the art
+            // pass below (the cover drops to 85% for it), so it is not drawn
+            // beside the art here.
+            if (!combinedTimer) {
+                DrawMiniWaveform(state, waveRect, now);
+            }
 
             // Lyrics between the album art and the visualiser. Fades in as the
             // pill widens, so there is no pop while the spring is still moving.
-            if (CollapsedLyricsActive(state, settings)) {
+            // The combined pill has no room for them: the timer takes the right
+            // half, so they are skipped rather than squeezed under the ring.
+            if (!combinedTimer && CollapsedLyricsActive(state, settings)) {
                 const float lyricsAlpha =
                     SmoothStep01(((rect.right - rect.left) - 175.0f) / 60.0f);
                 if (lyricsAlpha > 0.01f) {
@@ -27379,6 +26918,74 @@ class Renderer {
                                                       divX + divW, rect.bottom - MediaPillLayout::kDividerInsetY),
                                           divW * 0.5f, divW * 0.5f),
                         divider.Get());
+                }
+            }
+
+            // Timer half of the combined pill: divider, elapsed ring and the
+            // remaining m:ss, with the same face, ink and paused / finished
+            // dimming as the standalone timer pill (DrawTimer).
+            if (combinedTimer) {
+                const TimerSnapshot& timer = state.timer;
+                const double remaining = timer.justFinished
+                    ? 0.0
+                    : (timer.running ? std::max(0.0, timer.endsAt - now)
+                                     : std::max(0.0, timer.remainingAtPause));
+                const double total = static_cast<double>(std::max(1, timer.totalSeconds));
+                const float progress = timer.justFinished
+                    ? 1.0f
+                    : Clamp(static_cast<float>(1.0 - remaining / total), 0.0f, 1.0f);
+                const bool paused = !timer.running && !timer.justFinished;
+
+                wchar_t value[32] = {};
+                if (timer.justFinished) {
+                    wcscpy_s(value, Loc(L"Done"));
+                } else {
+                    const int rem = static_cast<int>(std::ceil(remaining));
+                    swprintf_s(value, L"%d:%02d", rem / 60, rem % 60);
+                }
+
+                // Widest-digit width from the session total: the ring never
+                // slides as the countdown changes.
+                float digitsW = 0.0f;
+                if (timerPillFormat_ && dwriteFactory_) {
+                    const int totalS = std::max(1, timer.totalSeconds);
+                    wchar_t raw[32] = {};
+                    swprintf_s(raw, L"%d:%02d", totalS / 60, totalS % 60);
+                    digitsW = MeasureTextWidthCached(WidestDigitForm(raw),
+                                                     timerPillFormat_.Get(),
+                                                     timerPillWidthCache_);
+                }
+                const float digitsRight = rect.right - MediaPillLayout::kTimerRightPad;
+                const float digitsLeft = digitsRight - digitsW;
+                const float ringRight = digitsLeft - MediaPillLayout::kTimerTextGap;
+                const float ringD = MediaPillLayout::kTimerRingD;
+                const float ringLeft = ringRight - ringD;
+                const float divX = ringLeft - MediaPillLayout::kTimerRingGap;
+
+                ComPtr<ID2D1SolidColorBrush> timerDivider;
+                target_->CreateSolidColorBrush(
+                    WithAlpha(material_.hairline, material_.hairline.a * settingsOpacity_),
+                    &timerDivider);
+                if (timerDivider) {
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(divX, rect.top + MediaPillLayout::kDividerInsetY,
+                                                      divX + MediaPillLayout::kDividerWidth,
+                                                      rect.bottom - MediaPillLayout::kDividerInsetY),
+                                          MediaPillLayout::kDividerWidth * 0.5f,
+                                          MediaPillLayout::kDividerWidth * 0.5f),
+                        timerDivider.Get());
+                }
+
+                DrawTimerRing(D2D1::Point2F(ringLeft + ringD * 0.5f, cy), ringD * 0.5f,
+                              progress, paused ? 0.45f : 1.0f);
+
+                if (timerPillFormat_) {
+                    accentBrush_->SetOpacity(timer.justFinished ? 0.95f : (paused ? 0.45f : 1.0f));
+                    target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)),
+                                       timerPillFormat_.Get(),
+                                       D2D1::RectF(digitsLeft, cy - 16.0f, digitsRight, cy + 16.0f),
+                                       accentBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    accentBrush_->SetOpacity(1.0f);
                 }
             }
 
@@ -27435,20 +27042,67 @@ class Renderer {
                 artDrawRadius = artBaseRadius * hideS;
             }
             const float artAlphaEff = artOuterAlpha_ * hideS;
+            // Combined pill while collapsed: the spectrum sits on the cover, so
+            // the cover is painted at 85% and the spectrum after it.
+            const bool combinedArt =
+                collapsedAlpha > 0.5f &&
+                g_timerMediaCombined.load(std::memory_order_relaxed);
 
             if (artMorph < 1.0f && artAlphaEff > 0.01f) {
-                ID2D1Layer* artLayer = (artAlphaEff < 0.99f) ? AcquireLayer() : nullptr;
+                const float artFinalAlpha =
+                    Clamp(artAlphaEff * (combinedArt ? 0.85f : 1.0f), 0.0f, 1.0f);
+                ID2D1Layer* artLayer = (artFinalAlpha < 0.99f) ? AcquireLayer() : nullptr;
                 if (artLayer) {
                     target_->PushLayer(
                         D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
                                               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
-                                              Clamp(artAlphaEff, 0.0f, 1.0f), nullptr,
+                                              artFinalAlpha, nullptr,
                                               D2D1_LAYER_OPTIONS_NONE),
                         artLayer);
                 }
-                DrawAlbumArtDrop(state.media, artDrawRect, now, artDrawRadius);
+                // The cover itself is inset 1 px on every side; the rim below
+                // then hugs it from outside.
+                const D2D1_RECT_F artInner = D2D1::RectF(
+                    artDrawRect.left + 1.0f, artDrawRect.top + 1.0f,
+                    artDrawRect.right - 1.0f, artDrawRect.bottom - 1.0f);
+                const float artInnerR = std::max(0.0f, artDrawRadius - 1.0f);
+                artOverride_ = combinedArt ? EnsureBlurredCover(state.media, 3.0f) : nullptr;
+                DrawAlbumArtDrop(state.media, artInner, now, artInnerR);
+                artOverride_ = nullptr;
                 if (artLayer) {
                     target_->PopLayer();
+                }
+
+                // Cover rim: a 1 px 10% white hairline hugging the cover from
+                // outside. It goes through the cover's own shape builder -- the
+                // art mask is a squircle at this size, so a plain rounded-rect
+                // rim showed a different corner radius and a hairline gap.
+                // Fades out with the collapsed pill.
+                if (collapsedAlpha > 0.01f) {
+                    if (ID2D1SolidColorBrush* rimBrush = AcquireBrush(
+                            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f * collapsedAlpha))) {
+                        const D2D1_RECT_F rim = D2D1::RectF(
+                            artDrawRect.left + 0.5f, artDrawRect.top + 0.5f,
+                            artDrawRect.right - 0.5f, artDrawRect.bottom - 0.5f);
+                        const float rimR = std::max(0.0f, artDrawRadius - 0.5f);
+                        if (ComPtr<ID2D1Geometry> rimGeom =
+                                GetShapeGeometry(rim, rimR, false, 0.0f)) {
+                            target_->DrawGeometry(rimGeom.Get(), rimBrush, 1.0f);
+                        }
+                    }
+                }
+                if (combinedArt && hideS > 0.99f) {
+                    // 20% smaller than the pill's own spectrum, centred on the
+                    // cover so the bars read through the 85% artwork.
+                    const float w =
+                        MediaPillLayout::kWaveWidth * MediaPillLayout::kWaveOverlayScale;
+                    const float h = 20.0f * MediaPillLayout::kWaveOverlayScale;
+                    const float acx = (artDrawRect.left + artDrawRect.right) * 0.5f;
+                    const float acy = (artDrawRect.top + artDrawRect.bottom) * 0.5f;
+                    DrawMiniWaveform(
+                        state,
+                        D2D1::RectF(acx - w * 0.5f, acy - h * 0.5f, acx + w * 0.5f, acy + h * 0.5f),
+                        now);
                 }
             }
         }
@@ -27463,7 +27117,7 @@ class Renderer {
     // is off, and the view resets whenever the island collapses.
     float UpdateImmersiveMix(const Settings& settings, float height, double now) {
         // Option off: the feature is fully inert, and the saved choice is cleared.
-        if (!settings.mediaTabLyrics && !settings.lyrics) {
+        if (!settings.mediaTabLyrics) {
             if (g_immersiveLyrics.load(std::memory_order_relaxed)) {
                 g_immersiveLyrics.store(false, std::memory_order_relaxed);
             }
@@ -27914,7 +27568,7 @@ class Renderer {
                 D2D1::RectF(textLeft, area.top + 46.0f, textLeft + textW, area.bottom - 8.0f),
                 state, 19.0f, smallTextFormat_.Get(), material_.textPrimary);
         } else {
-            // Same position math as the Lyrics tab, including the lookahead nudge.
+            // Same position math as the other lyrics views, including the lookahead nudge.
             double posSec = state.media.positionTicks / 10000000.0;
             if (state.media.playing && state.media.lastUpdatedTicks > 0) {
                 posSec += (GetTickCount64() - state.media.lastUpdatedTicks) / 1000.0;
@@ -28071,7 +27725,7 @@ class Renderer {
         int idx = -1;  // -1 = before the first line, or no usable lyrics
         int64_t posMs = 0;
         if (lyricsUsable) {
-            // Same position math as the Lyrics tab, including the lookahead nudge.
+            // Same position math as the other lyrics views, including the lookahead nudge.
             double posSec = state.media.positionTicks / 10000000.0;
             if (state.media.playing && state.media.lastUpdatedTicks > 0) {
                 posSec += (GetTickCount64() - state.media.lastUpdatedTicks) / 1000.0;
@@ -28470,6 +28124,37 @@ class Renderer {
         }
     }
 
+    // Advances the shared play/pause morph and returns true while it moves.
+    // animate = false when the player animation is switched off; a surface not
+    // drawn a moment ago snaps instead of morphing. Called by the media tab and
+    // by the home tab's media pill, so both morph identically.
+    bool StepPlayPauseMorph(bool playing, bool animate, double now) {
+        constexpr double kMorphDuration = 0.34;
+        const bool recentlyDrawn = playMorphLastDrawn_ >= 0.0 && (now - playMorphLastDrawn_) < 0.25;
+        playMorphLastDrawn_ = now;
+        const float target = playing ? 0.0f : 1.0f;
+        if (!playMorphInit_ || !recentlyDrawn || !animate) {
+            playMorphInit_ = true;
+            playMorph_ = playMorphFrom_ = playMorphTarget_ = target;
+            playMorphStart_ = -1.0;
+        } else if (target != playMorphTarget_) {
+            playMorphFrom_ = playMorph_;
+            playMorphTarget_ = target;
+            playMorphStart_ = now;
+        }
+        if (playMorphStart_ >= 0.0) {
+            const float p = static_cast<float>((now - playMorphStart_) / kMorphDuration);
+            if (p >= 1.0f) {
+                playMorph_ = playMorphTarget_;
+                playMorphStart_ = -1.0;
+            } else {
+                playMorph_ = playMorphFrom_ + (playMorphTarget_ - playMorphFrom_) * SkipEaseInOut(p);
+                return true;
+            }
+        }
+        return false;
+    }
+
     void UpdateMediaButtonAnimations(double now, bool playing) {
         float dt = 0.016f;
         if (lastMediaBtnTime_ > 0.0) {
@@ -28502,32 +28187,9 @@ class Renderer {
             }
         }
 
-        // Play/pause morph. Animates only if the button was on screen a moment
-        // ago; otherwise (island was collapsed, first draw) it snaps to the state.
-        {
-            constexpr double kMorphDuration = 0.34;
-            const bool recentlyDrawn = playMorphLastDrawn_ >= 0.0 && (now - playMorphLastDrawn_) < 0.25;
-            playMorphLastDrawn_ = now;
-            const float target = playing ? 0.0f : 1.0f;
-            if (!playMorphInit_ || !recentlyDrawn || !expandedAnim_) {
-                playMorphInit_ = true;
-                playMorph_ = playMorphFrom_ = playMorphTarget_ = target;
-                playMorphStart_ = -1.0;
-            } else if (target != playMorphTarget_) {
-                playMorphFrom_ = playMorph_;
-                playMorphTarget_ = target;
-                playMorphStart_ = now;
-            }
-            if (playMorphStart_ >= 0.0) {
-                const float p = static_cast<float>((now - playMorphStart_) / kMorphDuration);
-                if (p >= 1.0f) {
-                    playMorph_ = playMorphTarget_;
-                    playMorphStart_ = -1.0;
-                } else {
-                    playMorph_ = playMorphFrom_ + (playMorphTarget_ - playMorphFrom_) * SkipEaseInOut(p);
-                    isStillAnimating = true;
-                }
-            }
+        // Play/pause morph (shared with the home tab's media pill).
+        if (StepPlayPauseMorph(playing, expandedAnim_, now)) {
+            isStillAnimating = true;
         }
 
         // Depth-swap: start on a new click, then advance with wall-clock time.
@@ -28863,7 +28525,7 @@ class Renderer {
     }
 
     void DrawPlayPauseIcon(D2D1_POINT_2F center, float opacity, float press, float scale = 1.0f,
-                           ID2D1SolidColorBrush* ink = nullptr) {
+                           ID2D1SolidColorBrush* ink = nullptr, float weight = 1.0f) {
         if (!d2dFactory_) return;
         EnsureRoundJoinStyle();
         const PlayPauseShapes& sh = GetPlayPauseShapes();
@@ -28913,7 +28575,8 @@ class Renderer {
                               D2D1::Matrix3x2F::Scale(sf, sf, center) * oldTransform);
         for (int q = 0; q < 2; ++q) {
             target_->FillGeometry(quad[q].Get(), brush);
-            target_->DrawGeometry(quad[q].Get(), brush, kPlayPauseCorner * 2.0f,
+            target_->DrawGeometry(quad[q].Get(), brush,
+                                  kPlayPauseCorner * 2.0f * weight,
                                   roundJoinStyle_.Get());
         }
         target_->SetTransform(oldTransform);
@@ -29178,12 +28841,43 @@ class Renderer {
         }
     }
 
+    // 3 px-blurred cover for the combined pill, cached per cover. Downsampled
+    // to the drawn size first (an area average), then box-blurred there, so the
+    // cost is one 32x32 pass per song instead of touching the full-resolution
+    // art on every frame. Same premultiplied BGRA and the same blur as the
+    // album-art backdrop, just at cover scale.
+    ID2D1Bitmap* EnsureBlurredCover(const MediaSnapshot& media, float blurPx) {
+        if (!media.art) return nullptr;
+        const BitmapPixels& art = *media.art;
+        if (coverBlurBitmap_ && coverBlurGeneration_ == art.generation) {
+            return coverBlurBitmap_.Get();
+        }
+        constexpr UINT kSide = 32;
+        std::vector<uint8_t> work;
+        if (!BuildArtBgPixels(art, work, kSide, kSide)) return nullptr;
+        const int r = static_cast<int>(std::lround(blurPx));
+        if (r > 0) {
+            std::vector<uint8_t> tmp(work.size());
+            for (int pass = 0; pass < 3; ++pass) {
+                ArtBgBoxBlur(work, kSide, kSide, r, true, tmp);
+                ArtBgBoxBlur(work, kSide, kSide, r, false, tmp);
+            }
+        }
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        target_->CreateBitmap(D2D1::SizeU(kSide, kSide), work.data(), kSide * 4, &props,
+                              &coverBlurBitmap_);
+        coverBlurGeneration_ = art.generation;
+        return coverBlurBitmap_.Get();
+    }
+
     // One disc: scaled about its centre, the picture spun inside a fixed round
     // mask. `lag` is how far the angle moved over the last few ms; it drives the
     // ghost copies drawn on top of the disc.
     void DrawArtDisc(ID2D1Bitmap* bitmap, D2D1_RECT_F rect, float radius,
                      float scale, float angle, float lag, float alpha) {
         if (alpha <= 0.004f || scale <= 0.02f) return;
+        if (artOverride_) bitmap = artOverride_;
         const D2D1_POINT_2F c = D2D1::Point2F((rect.left + rect.right) * 0.5f,
                                               (rect.top + rect.bottom) * 0.5f);
         D2D1_MATRIX_3X2_F base;
@@ -29394,316 +29088,9 @@ class Renderer {
         }
     }
 
-    // ── Audio spectrum styles ────────────────────────────────────────────────
-    // DrawSpectrum is the single entry point used by the collapsed pill, the
-    // expanded player and the Lyrics tab. It owns the track-change detection and
-    // hands the animation clock to the selected style via specT_/specDir_.
-    float SpecBandRange(const SharedState& state, float from, float to) const {
-        // Average of the analyzer bands covering [from, to) in 0..kSpectrumBands.
-        int a = std::clamp(static_cast<int>(std::floor(from)), 0, kSpectrumBands - 1);
-        int b = std::clamp(static_cast<int>(std::ceil(to)), a + 1, kSpectrumBands);
-        float sum = 0.0f;
-        for (int i = a; i < b; ++i) sum += state.bands[static_cast<size_t>(i)];
-        return sum / static_cast<float>(b - a);
-    }
-
+    // ── Audio spectrum ──────────────────────────────────────────────────────
     void DrawSpectrum(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, double now) {
-        constexpr double kSpecDur = 1.15;
-        const bool recentlyDrawn = specLastDrawn_ >= 0.0 && (now - specLastDrawn_) < 0.25;
-        float dt = recentlyDrawn ? static_cast<float>(now - specLastDrawn_) : 0.016f;
-        dt = Clamp(dt, 0.001f, 0.05f);
-        specLastDrawn_ = now;
-
-        const size_t key = std::hash<std::wstring>{}(state.media.title) * 31u +
-                           std::hash<std::wstring>{}(state.media.artist);
-        if (!specInit_ || !recentlyDrawn) {
-            specInit_ = true;
-            specKey_ = key;
-            specStart_ = -1.0;
-            if (!recentlyDrawn) {
-                std::fill(std::begin(specPeak_), std::end(specPeak_), 0.0f);
-                std::fill(std::begin(specPeakVel_), std::end(specPeakVel_), 0.0f);
-                specBassSlow_ = 0.0f;
-                specKick_ = 0.0f;
-            }
-        } else if (key != specKey_ && !state.media.title.empty()) {
-            const bool running = specStart_ >= 0.0 && (now - specStart_) < 0.35;
-            specKey_ = key;
-            // Title and artist often land a few frames apart: absorb the second one.
-            if (!running) {
-                specStart_ = now;
-                specDir_ = 1.0f;
-                if (lastSkipClickAt_ >= 0.0 && (now - lastSkipClickAt_) < 6.0) specDir_ = lastSkipDir_;
-                // Led: the old peaks rain down as the scanline reboots the matrix.
-                for (float& v : specPeakVel_) v = 0.0f;
-                for (int i = 0; i < kSpectrumBands; ++i) specPeak_[i] *= 0.6f;
-            }
-        }
-
-        specT_ = -1.0f;
-        if (specStart_ >= 0.0) {
-            const float t = static_cast<float>((now - specStart_) / kSpecDur);
-            if (t >= 1.0f) {
-                specStart_ = -1.0;
-            } else {
-                specT_ = t;
-                g_layoutDirty = true;
-            }
-        }
-
-        // Low-end energy drives the orb's pulse and a beat "kick" envelope.
-        const float bass = SpecBandRange(state, 0.0f, 4.0f);
-        specBassSlow_ += (bass - specBassSlow_) * (1.0f - std::exp(-dt / 0.45f));
-        const float beat = std::max(0.0f, bass - specBassSlow_ - 0.04f);
-        specKick_ = std::max(specKick_ * std::exp(-dt / 0.18f), Clamp(beat * 3.2f, 0.0f, 1.0f));
-        specBass_ += (bass - specBass_) * (1.0f - std::exp(-dt / 0.07f));
-        specPhase_ += dt * (1.6f + 5.0f * specBass_ + 8.0f * specKick_);
-
-        switch (settings.spectrumStyle) {
-            case SpectrumStyle::Orb:    DrawSpectrumOrb(state, rect); break;
-            case SpectrumStyle::Plasma: DrawSpectrumPlasma(state, rect); break;
-            case SpectrumStyle::Led:    DrawSpectrumLed(state, rect, dt); break;
-            default:                    DrawWaveform(state, rect); break;
-        }
-    }
-
-    // ── Pulse Orb ────────────────────────────────────────────────────────────
-    void DrawSpectrumOrb(const SharedState& state, D2D1_RECT_F rect) {
-        const float w = rect.right - rect.left, h = rect.bottom - rect.top;
-        const D2D1_POINT_2F c = D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
-        const float R = std::min(w, h) * 0.5f + 1.0f;  // outer reach
-        const float r0 = R * 0.40f;  // core radius at rest
-        // Fewer, thinner spokes on a small orb so they never merge into a solid disc.
-        const int kSpokes = R < 14.0f ? 16 : 24;
-        const int half = kSpokes / 2;
-        constexpr float kTwoPi = 6.28318531f;
-
-        const float t = specT_;
-        // Spokes are fixed (bass at the bottom, mirrored left/right) so the shape always
-        // reads as a spectrum; only the track-change detonation spins the orb.
-        float lenScale = 1.0f, coreScale = 1.0f, ringShrink = 0.0f, spin = 0.0f;
-        float burstAlpha = 0.0f, burstR = 0.0f;
-        if (t >= 0.0f) {
-            if (t < 0.28f) {
-                const float u = SkipSmooth(t / 0.28f);
-                lenScale = 1.0f - u;
-                coreScale = 1.0f - 0.35f * u;
-                ringShrink = 0.30f * u;
-            } else {
-                const float u = Clamp((t - 0.28f) / 0.72f, 0.0f, 1.0f);
-                const float spring = 1.0f - std::exp(-6.0f * u) * std::cos(10.0f * u);
-                lenScale = spring;
-                coreScale = 1.0f + 0.55f * std::exp(-7.0f * u) * std::cos(6.0f * u);
-                ringShrink = 0.30f * std::exp(-9.0f * u);
-                spin += specDir_ * 4.2f * std::pow(1.0f - u, 3.0f);
-                burstR = r0 + (R + 3.0f - r0) * SkipEaseInOut(u / 0.8f);
-                burstAlpha = 0.75f * (1.0f - Clamp(u / 0.85f, 0.0f, 1.0f)) * (1.0f - Clamp(u / 0.85f, 0.0f, 1.0f));
-            }
-        }
-
-        const float baseR = r0 * (1.0f - ringShrink);
-        const float bassPulse = 0.18f * specBass_ + 0.22f * specKick_;
-
-        EnsureRoundJoinStyle();
-        const float strokeW = Clamp(kTwoPi * (baseR + 1.0f) / static_cast<float>(kSpokes) * 0.62f, 1.0f, R * 0.16f);
-
-        // Thin shell ring just inside the spokes: breathes with the bass (no filled background).
-        accentBrush_->SetOpacity(0.25f + 0.35f * specBass_ + 0.25f * specKick_);
-        const float shellR = baseR * (0.90f + 0.18f * bassPulse);
-        target_->DrawEllipse(D2D1::Ellipse(c, shellR, shellR), accentBrush_.Get(), 0.8f);
-
-        for (int k = 0; k < kSpokes; ++k) {
-            const int m = k < half ? k : kSpokes - 1 - k;  // mirrored 0..half-1
-            const float lo = static_cast<float>(m) * kSpectrumBands / half;
-            float v = SpecBandRange(state, lo, lo + static_cast<float>(kSpectrumBands) / half);
-            v = Clamp(v * 1.1f, 0.04f, 1.0f);
-            // Each spoke trails the detonation slightly so the burst reads as a wave.
-            float ls = lenScale;
-            if (t >= 0.28f) {
-                const float u = Clamp((t - 0.28f - 0.012f * m) / 0.72f, 0.0f, 1.0f);
-                ls = 1.0f - std::exp(-6.0f * u) * std::cos(10.0f * u);
-            }
-            const float len = (R - baseR - 1.5f) * (0.10f + 0.90f * v) * Clamp(ls, 0.0f, 1.45f);
-            // k = 0 and k = kSpokes-1 sit either side of the bottom (bass), highs meet at the top.
-            const float a = spin + 1.5707963f + kTwoPi * (static_cast<float>(k) + 0.5f) / kSpokes;
-            const float ca = std::cos(a), sa = std::sin(a);
-            const float l = std::max(len, 0.6f);
-            const D2D1_POINT_2F p0 = D2D1::Point2F(c.x + ca * (baseR + 1.0f), c.y + sa * (baseR + 1.0f));
-            const D2D1_POINT_2F p1 = D2D1::Point2F(c.x + ca * (baseR + 1.0f + l), c.y + sa * (baseR + 1.0f + l));
-            // Soft glow underlay, then the spoke itself.
-            accentBrush_->SetOpacity(0.10f + 0.14f * v);
-            target_->DrawLine(p0, p1, accentBrush_.Get(), strokeW * 2.0f, roundJoinStyle_.Get());
-            accentBrush_->SetOpacity(0.45f + 0.55f * v);
-            target_->DrawLine(p0, p1, accentBrush_.Get(), strokeW, roundJoinStyle_.Get());
-        }
-
-        // Core.
-        accentBrush_->SetOpacity(0.95f);
-        const float coreR = std::max(0.8f, baseR * 0.58f * coreScale * (1.0f + bassPulse));
-        target_->FillEllipse(D2D1::Ellipse(c, coreR, coreR), accentBrush_.Get());
-        ComPtr<ID2D1SolidColorBrush> hot;
-        if (SUCCEEDED(target_->CreateSolidColorBrush(MixColor(material_.accent, D2D1::ColorF(1, 1, 1, 1), 0.65f), &hot)) && hot) {
-            hot->SetOpacity(0.55f + 0.35f * specKick_);
-            target_->FillEllipse(D2D1::Ellipse(c, coreR * 0.45f, coreR * 0.45f), hot.Get());
-        }
-
-        if (burstAlpha > 0.01f) {
-            accentBrush_->SetOpacity(burstAlpha);
-            target_->DrawEllipse(D2D1::Ellipse(c, burstR, burstR), accentBrush_.Get(), 0.8f + 1.4f * burstAlpha);
-        }
-        accentBrush_->SetOpacity(1.0f);
-    }
-
-    // ── Plasma Thread ────────────────────────────────────────────────────────
-    void DrawSpectrumPlasma(const SharedState& state, D2D1_RECT_F rect) {
-        constexpr int kPts = 34;
-        const float w = rect.right - rect.left, h = rect.bottom - rect.top;
-        const float cy = (rect.top + rect.bottom) * 0.5f;
-        const float maxA = h * 0.46f;
-        const float t = specT_;
-        const float dir = specDir_;
-
-        EnsureRoundJoinStyle();
-        ComPtr<ID2D1SolidColorBrush> hot;
-        target_->CreateSolidColorBrush(MixColor(material_.accent, D2D1::ColorF(1, 1, 1, 1), 0.6f), &hot);
-
-        // Front position (normalised, already mirrored for "previous").
-        const float front = t < 0.15f ? -0.4f : -0.4f + 1.9f * SkipEaseInOut((t - 0.15f) / 0.78f);
-
-        for (int strand = 0; strand < 2; ++strand) {
-            D2D1_POINT_2F pts[kPts];
-            for (int i = 0; i < kPts; ++i) {
-                const float xn = static_cast<float>(i) / (kPts - 1);
-                const float xd = dir >= 0.0f ? xn : 1.0f - xn;  // distance along the sweep
-                // max(): sin(pi) is slightly negative in float and pow(neg, 0.7) is NaN.
-                float env = std::pow(std::max(0.0f, std::sin(3.14159265f * xn)), 0.7f);  // pinned at both ends
-                float band = SpecBandRange(state, xn * (kSpectrumBands - 1), xn * (kSpectrumBands - 1) + 1.5f);
-                band = Clamp(0.10f + 0.95f * band + 0.25f * specKick_, 0.0f, 1.25f);
-
-                float ignite = 1.0f, boost = 0.0f;
-                if (t >= 0.0f) {
-                    if (t < 0.15f) {
-                        ignite = 1.0f - SkipSmooth(t / 0.15f);
-                    } else {
-                        ignite = SkipSmooth((front - xd) / 0.22f + 0.15f);
-                        const float g = (xd - front) / 0.16f;
-                        boost = 0.95f * std::exp(-g * g);
-                    }
-                }
-                const float ph = specPhase_ + (strand ? 3.14159265f : 0.0f);
-                const float wave = std::sin(xn * (7.0f + 4.0f * band) - ph) * 0.65f +
-                                   std::sin(xn * 13.0f + ph * 0.6f) * 0.35f;
-                const float A = maxA * env * (band * ignite + boost * env);
-                pts[i] = D2D1::Point2F(rect.left + xn * w, cy + wave * A * (strand ? -1.0f : 1.0f));
-            }
-            ComPtr<ID2D1PathGeometry> path;
-            if (FAILED(d2dFactory_->CreatePathGeometry(&path)) || !path) continue;
-            ComPtr<ID2D1GeometrySink> sink;
-            if (FAILED(path->Open(&sink)) || !sink) continue;
-            sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddLines(pts + 1, kPts - 1);
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            if (FAILED(sink->Close())) continue;
-
-            // Glow underlay, body, hot core.
-            accentBrush_->SetOpacity(strand ? 0.16f : 0.22f);
-            target_->DrawGeometry(path.Get(), accentBrush_.Get(), 4.2f, roundJoinStyle_.Get());
-            accentBrush_->SetOpacity(strand ? 0.62f : 0.95f);
-            target_->DrawGeometry(path.Get(), accentBrush_.Get(), strand ? 1.1f : 1.6f, roundJoinStyle_.Get());
-            if (hot && !strand) {
-                hot->SetOpacity(0.35f + 0.4f * specKick_);
-                target_->DrawGeometry(path.Get(), hot.Get(), 0.6f, roundJoinStyle_.Get());
-            }
-        }
-
-        // Spark riding the wave front during the re-ignite.
-        if (t >= 0.15f && hot) {
-            const float xd = Clamp(front, 0.0f, 1.0f);
-            const float xn = dir >= 0.0f ? xd : 1.0f - xd;
-            const float a = 1.0f - Clamp((t - 0.80f) / 0.2f, 0.0f, 1.0f);
-            if (front > -0.1f && front < 1.15f) {
-                hot->SetOpacity(0.85f * a);
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rect.left + xn * w, cy), 2.2f, 2.2f), hot.Get());
-                accentBrush_->SetOpacity(0.28f * a);
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rect.left + xn * w, cy), 5.5f, 5.5f), accentBrush_.Get());
-            }
-        }
-        accentBrush_->SetOpacity(1.0f);
-    }
-
-    // ── Peak Matrix ──────────────────────────────────────────────────────────
-    // Stacked LED cells per column with gravity-driven falling peak caps.
-    void DrawSpectrumLed(const SharedState& state, D2D1_RECT_F rect, float dt) {
-        const float w = rect.right - rect.left, h = rect.bottom - rect.top;
-        const float colGap = 1.8f, colW = 2.6f;
-        const int cols = std::clamp(static_cast<int>((w + colGap) / (colW + colGap)), 3, 14);
-        const float cw = (w - colGap * (cols - 1)) / cols;
-        const int rows = std::clamp(static_cast<int>(h / 3.6f), 4, 8);
-        const float cellGap = 1.0f;
-        const float ch = (h - cellGap * (rows - 1)) / rows;
-        const float t = specT_;
-        const float dir = specDir_;
-
-        ComPtr<ID2D1SolidColorBrush> hot;
-        target_->CreateSolidColorBrush(MixColor(material_.accent, D2D1::ColorF(1, 1, 1, 1), 0.7f), &hot);
-
-        // Scan position in column units, mirrored for "previous".
-        const float travel = static_cast<float>(cols) + 4.0f;
-        const float scan = t < 0.0f ? -10.0f : -1.5f + travel * SkipEaseInOut(t / 0.82f);
-
-        for (int c = 0; c < cols; ++c) {
-            const int slot = dir >= 0.0f ? c : cols - 1 - c;  // order the scan reaches this column
-            // Same source as Classic Bars: each column reads the level history, newest on the
-            // right, so every column rises and falls with the music (no frequency tilt).
-            const size_t wfSize = state.waveform.size();
-            const size_t wfOffset = static_cast<size_t>(cols - c) * 3;
-            const size_t wfSrc = (state.waveformWrite + wfSize * 2 - wfOffset) % wfSize;
-            float v = Clamp(state.waveform[wfSrc], 0.03f, 1.0f);
-
-            // Falling peak cap with gravity; a hit snaps it up.
-            float& pk = specPeak_[c];
-            float& pv = specPeakVel_[c];
-            if (v >= pk) { pk = v; pv = 0.0f; }
-            else { pv += 2.4f * dt; pk = std::max(v, pk - pv * dt); }
-
-            float colAlpha = 1.0f, flash = 0.0f;
-            if (t >= 0.0f) {
-                const float d = scan - static_cast<float>(slot);  // >0: scanline already passed
-                if (d < 0.0f) {
-                    colAlpha = 0.35f;  // old song, about to be wiped
-                } else {
-                    flash = Clamp(1.0f - d / 3.2f, 0.0f, 1.0f);  // glowing tail behind the scanline
-                    colAlpha = 0.35f + 0.65f * SkipSmooth(d / 1.2f);
-                    if (d < 1.6f) { pk = std::min(pk, 0.0f + v); }      // peaks reset as the line passes
-                }
-            }
-
-            const float x = rect.left + c * (cw + colGap);
-            const int lit = static_cast<int>(std::round(v * rows));
-            const int cap = std::clamp(static_cast<int>(std::round(pk * rows)) - 1, 0, rows - 1);
-            for (int r = 0; r < rows; ++r) {
-                const float yb = rect.bottom - r * (ch + cellGap);
-                D2D1_RECT_F cell = D2D1::RectF(x, yb - ch, x + cw, yb);
-                const float rr = std::min(cw, ch) * 0.35f;
-                const float topness = rows > 1 ? static_cast<float>(r) / (rows - 1) : 0.0f;
-                if (flash > 0.0f) {
-                    // Whole column ignites, fading from the bottom up as the tail dies.
-                    ID2D1SolidColorBrush* b = (hot && flash > 0.7f && r >= rows / 2) ? hot.Get() : accentBrush_.Get();
-                    b->SetOpacity(Clamp(0.25f + 0.75f * flash, 0.0f, 1.0f) * (0.6f + 0.4f * (1.0f - topness)));
-                    target_->FillRoundedRectangle(D2D1::RoundedRect(cell, rr, rr), b);
-                } else if (r < lit) {
-                    accentBrush_->SetOpacity((0.50f + 0.45f * topness) * colAlpha);
-                    target_->FillRoundedRectangle(D2D1::RoundedRect(cell, rr, rr), accentBrush_.Get());
-                } else if (r == cap && cap >= lit && pk > 0.05f && hot) {
-                    hot->SetOpacity(0.9f * colAlpha);
-                    target_->FillRoundedRectangle(D2D1::RoundedRect(cell, rr, rr), hot.Get());
-                } else {
-                    accentBrush_->SetOpacity(0.09f * colAlpha);
-                    target_->FillRoundedRectangle(D2D1::RoundedRect(cell, rr, rr), accentBrush_.Get());
-                }
-            }
-        }
-        accentBrush_->SetOpacity(1.0f);
+        DrawWaveform(state, rect);
     }
 
     // ── Shared status-banner icon system ────────────────────────────────────
@@ -29849,7 +29236,8 @@ class Renderer {
             EnsureArtBitmap(media);
 
             D2D1_RECT_F dst = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
-            target_->DrawBitmap(artBitmap_.Get(), dst, 1.0f,
+            ID2D1Bitmap* artBmp = artOverride_ ? artOverride_ : artBitmap_.Get();
+            target_->DrawBitmap(artBmp, dst, 1.0f,
                                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else {
             accentBrush_->SetOpacity(0.24f);
@@ -30136,16 +29524,8 @@ class Renderer {
     // Five short coloured bars, like the iOS / Droppy pill visualiser. One bar
     // per colour (orange, coral, pink, teal, blue) with a fast attack and a slow
     // release so it dances on beats without flickering on every audio packet.
-    void DrawMiniWaveform(const SharedState& state, D2D1_RECT_F rect, double now,
-                          bool colored = true) {
+    void DrawMiniWaveform(const SharedState& state, D2D1_RECT_F rect, double now) {
         constexpr int kMiniBars = 5;
-        static const D2D1_COLOR_F kColors[kMiniBars] = {
-            D2D1::ColorF(0.95f, 0.58f, 0.48f, 1.0f),  // soft orange
-            D2D1::ColorF(0.94f, 0.52f, 0.56f, 1.0f),  // coral
-            D2D1::ColorF(0.86f, 0.62f, 0.74f, 1.0f),  // pink
-            D2D1::ColorF(0.53f, 0.80f, 0.78f, 1.0f),  // teal
-            D2D1::ColorF(0.55f, 0.70f, 0.90f, 1.0f),  // blue
-        };
 
         const float w = rect.right - rect.left;
         const float h = rect.bottom - rect.top;
@@ -30182,11 +29562,9 @@ class Renderer {
             const float barH = std::max(2.0f, miniBarLevel_[i] * h);
             const float x = rect.left + static_cast<float>(i) * (barW + gap);
             const D2D1_RECT_F bar = D2D1::RectF(x, cy - barH * 0.5f, x + barW, cy + barH * 0.5f);
-            // Collapsed pill: colours drift across the bars. Expanded header uses
-            // one pale tone, matching the reference.
-            const D2D1_COLOR_F color = colored
-                ? kColors[(i + static_cast<int>(now * 2.0f)) % kMiniBars]
-                : D2D1::ColorF(0.92f, 0.93f, 0.88f, 0.90f);
+            // One white tone everywhere (user request): the bars are the
+            // spectrum, the colour drift was noise.
+            const D2D1_COLOR_F color = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
             if (ID2D1SolidColorBrush* brush = AcquireBrush(color)) {
                 target_->FillRoundedRectangle(D2D1::RoundedRect(bar, barW * 0.5f, barW * 0.5f), brush);
             }
@@ -31358,6 +30736,7 @@ class Renderer {
     int bitmapHeight_ = 0;
     int bitmapCapW_ = 0;      // allocated size of the DIB (>= logical size)
     int bitmapCapH_ = 0;
+    void* dibBits_ = nullptr;  // DIB section pixels (ghost blur reads/writes them)
 
     // Fixed-stage bookkeeping (see Render)
     POINT lastOrigin_ = {0, 0};
@@ -31378,6 +30757,7 @@ class Renderer {
     ComPtr<IDWriteTextFormat> emptyCapFormat_;    // "Play from" on the empty card (+30 %)
     ComPtr<IDWriteTextFormat> emptyFieldFormat_;  // empty card's app field (+40 %)
     ComPtr<IDWriteTextFormat> hugeTextFormat_;
+    ComPtr<IDWriteTextFormat> timerHeroFormat_;   // timer countdown: bold Inter
     ComPtr<IDWriteTextFormat> mediaTitleFormat_;
     ComPtr<IDWriteTextFormat> mediaArtistFormat_;
     MarqueeLayoutCache marqueeExpTitleCache_;
@@ -31486,6 +30866,9 @@ class Renderer {
     std::set<int> thumbTriedIds_;
     double clipScrollLastNow_ = 0.0;
     uint64_t artGeneration_ = 0;
+    ComPtr<ID2D1Bitmap> coverBlurBitmap_;    // 3 px-blurred cover for the combined pill
+    uint64_t coverBlurGeneration_ = 0;
+    ID2D1Bitmap* artOverride_ = nullptr;     // temporary draw override (blurred cover)
     SYSTEMTIME calendarCachedDate_{};
     std::wstring calendarCachedMonthName_;
     std::wstring calendarCachedWeekdayName_;
@@ -31495,7 +30878,7 @@ class Renderer {
     uint64_t mediaSourceIconGeneration_ = 0;
     uint64_t clipboardImageGeneration_ = 0;
 
-    // ── Lyrics tab state ─────────────────────────────────────────────────────
+    // ── Lyrics view state ────────────────────────────────────────────────────
     KaraokeLayoutCache karaokeCache_;
 
     // ── Collapsed lyrics state ───────────────────────────────────────────────
@@ -31549,9 +30932,7 @@ class Renderer {
     float lyricsActiveTextFormatSize_ = -1.0f;
     ComPtr<IDWriteTextFormat> lyricsActiveFitTextFormat_;
     float lyricsActiveFitTextFormatSize_ = -1.0f;
-    float lyricsWaveformAlpha_ = 0.0f;
-    double lyricsWaveformFadeTime_ = -1.0;
-    double lyricsLastDrawn_ = -1.0;  // last frame the lyrics tab was painted
+    double lyricsLastDrawn_ = -1.0;  // last frame the lyrics view was painted
     float  hoverScale_ = 1.0f;       // pill scale set by Render(); gives the resting expanded size
     float  islandSizeLastW_ = 0.0f;  // island resize tracking (see DrawMedia)
     float  islandSizeLastH_ = 0.0f;
@@ -31560,6 +30941,9 @@ class Renderer {
     float  lyricsFxMix_ = 1.0f;      // 0 while resizing, eases to 1 after; scales lyric effects
     double lyricsFxLast_ = -1.0;
     float settingsOpacity_ = 0.96f;
+    bool ghostMode_ = false;   // Ctrl ghost target (true = ghosted)
+    float ghostMix_ = 0.0f;    // eased 0..1 toward the target
+    double ghostMixAt_ = 0.0;  // last Render() time, for the mix step
     // Timer ink. The countdown is a clock, not an alert: it reads white instead of
     // taking the accent (user request), in the collapsed pill, the dock chip and
     // the timer tab alike.
@@ -31622,18 +31006,10 @@ class Renderer {
     bool         pillArtInit_ = false;
     bool         expandedAnim_ = false;   // Settings::expandedMediaAnim, latched per frame
     bool         pillCoverAnim_ = false;  // Settings::pillCoverAnim, latched per frame
-    bool         specInit_ = false;     // audio spectrum state
     double       specLastDrawn_ = -1.0;
     double       specStart_ = -1.0;     // -1 = no track-change animation running
-    size_t       specKey_ = 0;
     float        specT_ = -1.0f;        // 0..1 animation progress, <0 when idle
     float        specDir_ = 1.0f;
-    float        specPhase_ = 0.0f;
-    float        specBass_ = 0.0f;
-    float        specBassSlow_ = 0.0f;
-    float        specKick_ = 0.0f;
-    float        specPeak_[kSpectrumBands] = {};
-    float        specPeakVel_[kSpectrumBands] = {};
     float        progressAmp_ = 1.0f;   // wavy/squiggle bar: wave strength, eases to 0 while paused
     double       progressLastTime_ = -1.0;
     float        miniBarLevel_[5] = {};  // collapsed / header waveform: 5 smoothed coloured bars
@@ -31685,6 +31061,9 @@ class Renderer {
     // and the Pause/Resume + Stop pair. Paint-time only; the labels are
     // anchored to their final boxes so only the pills move.
     TimedMorph   timerActionMorph_;
+    // 0 = picker view, 1 = session view. Drives the picker fade and the hero
+    // growth together so entering / leaving a session never snaps.
+    TimedMorph   timerSessionMix_;
     std::wstring timerLiveLabel_;       // last live label, fades out on Stop
 
     // Material Design dock icons, parsed once from SVG path data into cached
@@ -32750,7 +32129,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             }
                         }
                     } else if (panelTabId == 7) {
-                        if (TimerHoverHit(pt.x, pt.y)) {
+                        const int hoverAction = TimerTabHitTest(pt.x, pt.y).action;
+                        if (hoverAction != g_timerHoverAction.load(std::memory_order_relaxed)) {
+                            g_timerHoverAction.store(hoverAction, std::memory_order_relaxed);
+                            g_layoutDirty = true;
+                        }
+                        if (hoverAction != 0) {
                             SetCursor(LoadCursorW(nullptr, IDC_HAND));
                             return TRUE;
                         }
@@ -32762,7 +32146,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                                MediaTransportHitTest(cp) != -1 ||
                                                MediaScrubFractionFromContent(cp) >= 0.0f ||
                                                g_hoveredSourceSlot.load(std::memory_order_relaxed) >= 0 ||
-                                               ((g_settings.lyrics || g_settings.mediaTabLyrics) && MediaLyricsButtonHitTest(cp));
+                                               (g_settings.mediaTabLyrics && MediaLyricsButtonHitTest(cp));
                     if (hoverClickable) {
                         SetCursor(LoadCursorW(nullptr, IDC_HAND));
                         return TRUE;
@@ -32827,6 +32211,23 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return 0;
                     }
                 }
+
+                // Timer tab: the tick strip is a slider, so a press on it starts
+                // dragging at once. The tab's click path runs on button-up,
+                // which is why the first press used to feel like a dead tap.
+                if (currentTab == TimerTabIndex(g_settings)) {
+                    const TimerHit hit = TimerTabHitTest(xPos, yPos);
+                    if (hit.action == 13) {
+                        g_timerTabMinutes =
+                            std::max(TimerTabLayout::kMinMinutes,
+                                     std::min(TimerTabLayout::kMaxMinutes, hit.minutes));
+                        g_timerTabSeconds = 0;
+                        g_timerRulerDragging.store(true, std::memory_order_relaxed);
+                        SetCapture(hwnd);
+                        g_layoutDirty = true;
+                        return 0;
+                    }
+                }
             }
             break;
 
@@ -32842,6 +32243,27 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             if (g_lookupUi.open) {
                 HandleLookupMouseMove(xPos, yPos);
+                return 0;
+            }
+
+            // Dragging the timer ruler: minutes follow the pointer x, clamped
+            // to the strip, wherever the pointer is vertically.
+            if (g_timerRulerDragging.load(std::memory_order_relaxed)) {
+                const MediaContentPoint pt = PanelContentFromClient(xPos, yPos, 7);
+                if (pt.valid) {
+                    const float trackL = TimerTabLayout::TrackLeft();
+                    const float trackR = TimerTabLayout::TrackRight(pt.width);
+                    const float frac = Clamp(
+                        (pt.x - trackL) / std::max(1.0f, trackR - trackL), 0.0f, 1.0f);
+                    const int minutes = static_cast<int>(std::lround(
+                        TimerTabLayout::kMinMinutes +
+                        frac * (TimerTabLayout::kMaxMinutes - TimerTabLayout::kMinMinutes)));
+                    if (minutes != g_timerTabMinutes || g_timerTabSeconds != 0) {
+                        g_timerTabMinutes = minutes;
+                        g_timerTabSeconds = 0;
+                        g_layoutDirty = true;
+                    }
+                }
                 return 0;
             }
 
@@ -32868,6 +32290,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (endTicks > 0) {
                         const int64_t targetTicks = static_cast<int64_t>(fraction * endTicks);
                         SeekMediaToTicks(targetTicks);
+                        MarkLocalSeek(targetTicks);
                         std::lock_guard lock(g_stateMutex);
                         g_state.media.positionTicks = targetTicks;
                         g_state.media.lastUpdatedTicks = GetTickCount64();
@@ -32983,7 +32406,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             {
                 bool onLyricsBtn = false;
-                if ((g_settings.lyrics || g_settings.mediaTabLyrics) && mediaActive &&
+                if (g_settings.mediaTabLyrics && mediaActive &&
                     currentTab == MediaTabIndex(g_settings)) {
                     onLyricsBtn = MediaLyricsButtonHitTest(MediaContentFromClient(xPos, yPos));
                 }
@@ -33016,6 +32439,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (g_hoveredLyricsBtn.exchange(false)) {
                 g_layoutDirty = true;
             }
+            if (g_timerHoverAction.exchange(0) != 0) {
+                g_layoutDirty = true;
+            }
             if (g_hoveredCalNav.exchange(-1) != -1) {
                 g_layoutDirty = true;
             }
@@ -33046,6 +32472,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
                 CommitScrub();
+                if (g_timerRulerDragging.exchange(false)) {
+                    g_layoutDirty = true;
+                }
                 if (g_setDragging) {
                     g_setDragging = false;
                     g_setDragRow = -1;
@@ -33062,6 +32491,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_LBUTTONUP:
             {
+                if (g_timerRulerDragging.exchange(false)) {
+                    ReleaseCapture();
+                    g_layoutDirty = true;
+                    return 0;
+                }
                 if (g_setDragging) {
                     if (g_setDragRow >= 0 && g_setDragRow < g_setVRowCount) {
                         const SetRowDef& def = kSetRows[g_setVRows[g_setDragRow].def];
@@ -33294,8 +32728,29 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             return 0;
                         }
                         if (home.action == kHomePlayHit) {
-                            LaunchMusicApp(
-                                g_homeSelectedApp.load(std::memory_order_relaxed));
+                            bool mediaAvailable = false;
+                            {
+                                std::lock_guard lock(g_stateMutex);
+                                mediaAvailable = g_state.media.available;
+                            }
+                            if (mediaAvailable) {
+                                // Same toggle as the media tab's play button:
+                                // the pill is a transport control, not just a
+                                // launcher, while a session exists. The stamp
+                                // keeps the resulting resume from being read as
+                                // a new track (which stole the tab).
+                                g_userTransportAt.store(NowSeconds());
+                                SendMediaTransportCommand(1);
+                            } else {
+                                LaunchMusicApp(
+                                    g_homeSelectedApp.load(std::memory_order_relaxed));
+                            }
+                            g_layoutDirty = true;
+                            return 0;
+                        }
+                        if (home.action == kHomeNowHit) {
+                            // The song name is the way into the player.
+                            SwitchToTabId(1);
                             return 0;
                         }
                     } else if (currentTabId == 1) {
@@ -33359,7 +32814,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         }
                     }
 
-                    if ((g_settings.lyrics || g_settings.mediaTabLyrics) && MediaLyricsButtonHitTest(cp)) {
+                    if (g_settings.mediaTabLyrics && MediaLyricsButtonHitTest(cp)) {
                         g_immersiveLyrics.store(!g_immersiveLyrics.load(std::memory_order_relaxed));
                         g_layoutDirty = true;
                         return 0;
@@ -33467,23 +32922,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             std::max(1, g_plainLyricsVisible));
                         if (maxScroll > 0) {
                             g_plainLyricsScroll = Clamp(g_plainLyricsScroll - notches, 0, maxScroll);
-                            g_layoutDirty = true;
-                            return 0;
-                        }
-                    }
-                } else if (tabId == 5) {
-                    SharedState ls;
-                    {
-                        std::lock_guard<std::mutex> lock(g_stateMutex);
-                        ls.lyrics = g_state.lyrics;
-                    }
-                    if (ls.lyrics.hasData && !ls.lyrics.synced && !ls.lyrics.lines.empty()) {
-                        const int visible = std::max(1, g_plainLyricsVisible);
-                        const int maxScroll = std::max(0,
-                            static_cast<int>(ls.lyrics.lines.size()) - visible);
-                        if (maxScroll > 0) {
-                            g_plainLyricsScroll = Clamp(g_plainLyricsScroll - notches,
-                                                        0, maxScroll);
                             g_layoutDirty = true;
                             return 0;
                         }
@@ -34019,31 +33457,26 @@ DWORD WINAPI RenderThreadProc(void*) {
             CloseLookupPanel(hwnd);
         }
 
-        const std::vector<IslandKind> kinds = ChooseActivities(snapshot, g_settings, now);
-        // Lyrics availability must not flap. Media sessions (browser, Spotify)
-        // drop in and out between polls, and every tab index depends on this
-        // flag: a single-frame flip shifted the Ask tab's index and made
-        // ChatSyncKeyboard grab/release the foreground every frame, which read
-        // as the whole card flashing. Hysteresis: available turns on at once
-        // and turns off only after the session has been gone for 5 seconds.
+        std::vector<IslandKind> kinds = ChooseActivities(snapshot, g_settings, now);
+        // Media and a live timer together: one combined collapsed pill
+        // (cover, spectrum, divider, ring, countdown) instead of the timer
+        // swallowing the media pill. Media stays the primary activity so
+        // expanding lands on the media dashboard -- the Music tab draws the
+        // real player, never the empty "Play from" card -- while the timer
+        // keeps its dock chip and its own Timer tab.
+        bool timerMediaCombined = false;
         {
-            const bool lyricsNow = g_settings.lyrics && g_settings.media &&
-                                   snapshot.media.available;
-            static double lyricsDownSince = 0.0;
-            const bool lyricsPrev = g_lyricsTabAvailable.load(std::memory_order_relaxed);
-            if (lyricsNow) {
-                lyricsDownSince = 0.0;
-                if (!lyricsPrev) {
-                    g_lyricsTabAvailable.store(true, std::memory_order_relaxed);
-                }
-            } else if (lyricsPrev) {
-                if (lyricsDownSince <= 0.0) lyricsDownSince = now;
-                if (now - lyricsDownSince > 5.0) {
-                    g_lyricsTabAvailable.store(false, std::memory_order_relaxed);
-                    lyricsDownSince = 0.0;
-                }
+            const bool hasTimer =
+                std::find(kinds.begin(), kinds.end(), IslandKind::Timer) != kinds.end();
+            const bool hasMedia =
+                std::find(kinds.begin(), kinds.end(), IslandKind::Media) != kinds.end();
+            if (hasTimer && hasMedia) {
+                kinds.erase(std::remove(kinds.begin(), kinds.end(), IslandKind::Timer),
+                            kinds.end());
+                timerMediaCombined = !kinds.empty() && kinds[0] == IslandKind::Media;
             }
         }
+        g_timerMediaCombined.store(timerMediaCombined, std::memory_order_relaxed);
         Activity primary = ActivityForKind(kinds[0], g_settings, snapshot);
         std::optional<Activity> secondary;
         if (kinds.size() >= 2) {
@@ -34132,6 +33565,87 @@ DWORD WINAPI RenderThreadProc(void*) {
         const bool hoverHeld = hover || hoverLatched;
 
         bool needsRender = false;
+
+        // Ctrl ghost mode. Two entries:
+        //   1. Ctrl held BEFORE entering (cursor was outside with Ctrl down)
+        //      the collapsed pill never expands; it ghosts at once.
+        //   2. Island already expanded, then Ctrl held inside continuously
+        //      for 500ms -> ghosts at the expanded size.
+        // Polled every frame, not on mouse messages: once click-through is
+        // on, the island stops receiving them. Releasing Ctrl, leaving the
+        // rect, an open chat or a scrub in progress all end the ghost.
+        static bool ghostActive = false;
+        static bool ghostPrevActive = false;
+        static bool ghostCtrlBeforeEntry = false;
+        static bool ghostWasExpanded = false;
+        static bool prevGhostExpanded = false;
+        static double ghostHoldSince = 0.0;
+        const bool ghostCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        // Hit-test the spring TARGET, not the animated rect: mid-animation the
+        // rect is smaller than where the cursor already stopped, which killed
+        // the ghost intermittently. Padding covers edge jitter.
+        const StageLayout ghostStage =
+            ComputeStageLayout(g_settings, widthSpring.target, heightSpring.target);
+        const float ghostTop = ghostStage.pillTop +
+            (flushTopNow ? std::max(0.0f, nudgeSpring.value) : nudgeSpring.value);
+        RECT ghostRect = {
+            hoverStage.origin.x + static_cast<int>(std::lround(ghostStage.pillLeft)),
+            hoverStage.origin.y + static_cast<int>(std::lround(ghostTop)),
+            hoverStage.origin.x + static_cast<int>(std::lround(ghostStage.pillLeft + widthSpring.target)),
+            hoverStage.origin.y + static_cast<int>(std::lround(ghostTop + heightSpring.target))
+        };
+        InflateRect(&ghostRect, 4, 4);
+        const bool ghostInside = widthSpring.target > 1.0f && heightSpring.target > 1.0f &&
+                                 PtInRect(&ghostRect, cursor) != FALSE;
+        // A chat VISIBLY on screen (or a scrub) blocks the ghost. ChatTabIsOpen
+        // also reports true when tab 6 merely sits selected-and-collapsed
+        // (pinned/click flags), which blocked the ghost for no reason.
+        const bool ghostBlocked = ChatTabOnScreen() ||
+                                  g_scrubbing.load(std::memory_order_relaxed) ||
+                                  (g_chatMini.load() &&
+                                   ChatTabOnScreen());
+        // Cursor-out grace: while ghosted, a few ms outside the rect (hand
+        // jitter over the pill edge) must not kill it; 150ms outside does.
+        static double ghostOutSince = 0.0;
+        if (!ghostCtrl || ghostBlocked) {
+            ghostActive = false;
+            ghostHoldSince = 0.0;
+            ghostOutSince = 0.0;
+            ghostCtrlBeforeEntry = false;
+        } else if (!ghostInside) {
+            ghostCtrlBeforeEntry = true;
+            if (ghostActive) {
+                if (ghostOutSince <= 0.0) ghostOutSince = now;
+                if (now - ghostOutSince >= 0.15) {
+                    ghostActive = false;
+                    ghostOutSince = 0.0;
+                }
+            } else {
+                ghostHoldSince = 0.0;
+                ghostOutSince = 0.0;
+            }
+        } else {
+            ghostOutSince = 0.0;
+            if (!ghostActive) {
+                if (ghostCtrlBeforeEntry && !prevGhostExpanded && !pinned) {
+                    ghostActive = true;
+                    ghostWasExpanded = false;
+                } else {
+                    if (ghostHoldSince <= 0.0) {
+                        ghostHoldSince = now;
+                    } else if (now - ghostHoldSince >= 0.5) {
+                        ghostActive = true;
+                        ghostWasExpanded = true;
+                    }
+                }
+            }
+        }
+        if (ghostActive != ghostPrevActive) {
+            ghostPrevActive = ghostActive;
+            needsRender = true;
+            renderer.SetGhostMode(ghostActive);
+        }
+        const bool ghostSuppressExpand = ghostActive && !ghostWasExpanded;
 
         // Flush the remembered tab once the selection has settled, so a fast wheel
         // run costs one settings write instead of one per notch.
@@ -34234,12 +33748,14 @@ DWORD WINAPI RenderThreadProc(void*) {
                                (g_settings.expandOnHover ? hoverHeld
                                                          : (hoverHeld && g_clickExpanded.load()));
 
+        if (ghostSuppressExpand) isHoverExpanded = false;
         if (currentlyHidden && !g_settings.unhideOnHover) {
             isHoverExpanded = false;
         } else if (isHoverExpanded || hoverUnhides || pinned || isTransientAlert || unhideGraceActive ||
                    chatOpen) {
             lastInteractionTime = now;
         }
+        prevGhostExpanded = isHoverExpanded;
 
         // The owns-surface latch only lives while the island is EXPANDED. Once the
         // card collapses (pointer away, auto-hide), a running timer falls back to
@@ -34434,7 +33950,7 @@ DWORD WINAPI RenderThreadProc(void*) {
                 const int tabId = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
                 // Grow by the lyric strip while the panel is open on the Music tab.
                 const bool lyricsPanelOn =
-                    (g_settings.mediaTabLyrics || g_settings.lyrics) &&
+                    g_settings.mediaTabLyrics &&
                     g_immersiveLyrics.load(std::memory_order_relaxed) &&
                     tabId == 1;
                 float cw, ch;
@@ -34448,7 +33964,12 @@ DWORD WINAPI RenderThreadProc(void*) {
                 const float clockSection = g_settings.mediaPillClock
                     ? renderer.MeasureMediaPill(snapshot, g_settings).sectionWidth
                     : 0.0f;
-                if (CollapsedLyricsActive(snapshot, g_settings)) {
+                if (g_timerMediaCombined.load(std::memory_order_relaxed)) {
+                    // Media + timer in one pill: measured from the widest digits
+                    // so it never resizes between seconds.
+                    primary.width =
+                        renderer.MeasureCombinedPill(snapshot, g_settings) * g_settings.sizeScale;
+                } else if (CollapsedLyricsActive(snapshot, g_settings)) {
                     // Collapsed but carrying lyrics: wider pill, same height.
                     primary.width = (kCollapsedLyricsWidth + clockSection) * g_settings.sizeScale;
                 } else if (g_settings.mediaPillClock) {
@@ -34574,7 +34095,15 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         const bool draggingOrHover = hover || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 && PtInRect(&pillRect, cursor));
 
-        SetClickThrough(hwnd, primary.kind == IslandKind::Idle && !draggingOrHover && !pinned);
+        // Ctrl ghost, or the idle pill's own click-through. The ghost also
+        // covers collapsed non-Idle pills (media/timer), which used to block
+        // the island while the pill sat over other app icons.
+        const bool collapsedPill =
+            widthSpring.value < 40.0f || heightSpring.value < 40.0f;
+        SetClickThrough(hwnd,
+                        ghostActive ||
+                        (primary.kind == IslandKind::Idle && !draggingOrHover && !pinned) ||
+                        (collapsedPill && !draggingOrHover && !pinned));
 
         // Check if animating structurally
         if (std::abs(widthSpring.velocity) > 0.01f || std::abs(widthSpring.target - widthSpring.value) > 0.01f) {
@@ -34762,7 +34291,11 @@ DWORD WINAPI RenderThreadProc(void*) {
         const bool timerChipShown = primary.kind == IslandKind::Idle &&
                                     (pinned || isHoverExpanded) &&
                                     (snapshot.timer.active || snapshot.timer.justFinished);
-        if ((timerShown || timerChipShown) && snapshot.timer.running) {
+        // The combined media + timer pill carries the same ticking m:ss in its
+        // right half while collapsed.
+        const bool timerInlineShown = primary.kind == IslandKind::Media &&
+                                      g_timerMediaCombined.load(std::memory_order_relaxed);
+        if ((timerShown || timerChipShown || timerInlineShown) && snapshot.timer.running) {
             shownSecond = static_cast<int>(std::ceil(snapshot.timer.endsAt - now));
         } else if (clockOnScreen && g_settings.showSeconds && !isHidden) {
             SYSTEMTIME st = {};
@@ -34837,6 +34370,8 @@ DWORD WINAPI RenderThreadProc(void*) {
             prevProg = snapshot.progress.percent;
         }
 
+        if (renderer.GhostAnimating()) needsRender = true;
+
         if (needsRender) {
             Settings renderSettings = GetSettingsCopy();
             // The fill is opaque unless the user lowers Pill transparency or a quick
@@ -34846,14 +34381,14 @@ DWORD WINAPI RenderThreadProc(void*) {
             renderer.Render(snapshot, renderSettings, primary, secondary,
                             widthSpring.value, heightSpring.value, nudgeSpring.value,
                             hover, pinned, now);
-            if (g_setPopupVisible.load(std::memory_order_relaxed)) {
-                g_settingsWindow.SetMaterial(renderer.CurrentMaterial());
-            }
         }
         // The settings popup presents every frame while open (hover, caret
         // blink, slider drag); the island renderer's tokens ride along so the
-        // popup matches the palette.
+        // popup matches the palette. Synced here, not inside needsRender: a
+        // popup opened while the island is settled would otherwise paint its
+        // first frames with default (black) tokens.
         if (g_setPopupVisible.load(std::memory_order_relaxed)) {
+            g_settingsWindow.SetMaterial(renderer.CurrentMaterial());
             g_settingsWindow.EnsureFactories(renderer.D2DFactory(),
                                              renderer.DWriteFactory());
             g_settingsWindow.Render(snapshot, GetSettingsCopy(), now);
