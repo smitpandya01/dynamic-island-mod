@@ -1033,6 +1033,15 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### v1.5.4: screenshot table order (compile 0/0)
+- Screenshot gallery rebuilt as one markdown table (View |
+  Screenshot | Description) ordered Home -> dock tabs (media,
+  lyrics, calendar, clipboard, timer, chat/lookup) -> flyouts
+  (volume/brightness/notification pills), context menu, settings.
+  Applied to README.md, README_full.md and the in-mod readme
+  (raw URLs, all 18 shots). @version 1.5.3 -> 1.5.4.
+  Patch script `fix_readme_table.py`.
+
 ### v1.5.3: professional header/readme + screenshots, timer/chat polish (compile 0/0)
 - Header restructured to Windhawk conventions after research:
   one-sentence @description, @author Smit Pandya, @github =

@@ -2,7 +2,7 @@
 // @id              dynamic-island-for-windows  
 // @name            Dynamic Island for Windows
 // @description     A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
-// @version         1.5.3
+// @version         1.5.4
 // @author          Smit Pandya
 // @github          https://github.com/smitpandya01
 // @include         windhawk.exe
@@ -16,17 +16,28 @@
 
 A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
 
-### Expanded player
+## Screenshots
 
-![Expanded media player](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/media-active.jpg)
-
-Animated artwork and live spectrum bars in the expanded player.
-
-### Focus timer
-
-![Running focus timer](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/timer-active.jpg)
-
-Started-at line, live countdown and progress bar.
+| View | Screenshot | Description |
+| --- | --- | --- |
+| Home dashboard | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/dashboard.jpg) | Clock and status chips at rest. |
+| Media player | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/media-active.jpg) | Animated artwork and live spectrum bars in the expanded player. |
+| Collapsed pill | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/media-collapsed.jpg) | Track name and mini spectrum bars while collapsed. |
+| Media + timer pill | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/media-timer-collapsed.jpg) | Music and countdown in one pill. |
+| Lyrics | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/lyrics.jpg) | Synced lyrics in the Lyrics tab. |
+| Lyrics pill | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/lyrics-collapsed.jpg) | The current lyric line on the collapsed pill. |
+| Calendar & to-dos | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/calendar-todos.jpg) | Month view with persistent to-do lists. |
+| Clipboard history | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/clipboard.jpg) | Text and image entries, click to copy back. |
+| Focus timer — running | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/timer-active.jpg) | Started-at line, live countdown and progress bar. |
+| Focus timer — picker | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/timer-inactive.jpg) | Ruler, presets and Start before a session begins. |
+| Chat | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/chat.jpg) | Chat with model and thinking controls. |
+| Quick Lookup | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/quick-lookup.jpg) | Fast answers from the hotkey, without opening another app. |
+| Lookup panel | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/lookup-active.jpg) | Lookup on the compact card while a question is active. |
+| Volume pill | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/volume-pill.jpg) | Transient volume pill with level bar. |
+| Brightness pill | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/brightness-pill.jpg) | Transient brightness pill. |
+| Notification pill | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/dnd-notification.jpg) | Do Not Disturb and notification indicator. |
+| Right-click menu | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/context-menu.jpg) | Pin, media source, toggles and settings from one menu. |
+| Settings panel | ![](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/settings.jpg) | Categories on the left, search at the top — changes apply immediately. |
 
 ## Features
 

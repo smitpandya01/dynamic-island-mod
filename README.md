@@ -4,113 +4,26 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar and system s
 
 ## Screenshots
 
-### Expanded player
-
-![Expanded media player](screenshots/media-active.jpg)
-
-Animated artwork and live spectrum bars in the expanded player.
-
-### Collapsed pill
-
-![Collapsed media pill](screenshots/media-collapsed.jpg)
-
-Track name and mini spectrum bars while collapsed.
-
-### Media + timer pill
-
-![Combined media and timer pill](screenshots/media-timer-collapsed.jpg)
-
-Music and countdown in one pill.
-
-### Lyrics
-
-![Lyrics tab](screenshots/lyrics.jpg)
-
-Synced lyrics in the Lyrics tab.
-
-### Lyrics pill
-
-![Lyric line on the collapsed pill](screenshots/lyrics-collapsed.jpg)
-
-The current lyric line on the collapsed pill.
-
-### Focus timer — running
-
-![Running focus timer](screenshots/timer-active.jpg)
-
-Started-at line, live countdown and progress bar.
-
-### Focus timer — picker
-
-![Timer picker at rest](screenshots/timer-inactive.jpg)
-
-Ruler, presets and Start before a session begins.
-
-### Dashboard
-
-![Idle dashboard](screenshots/dashboard.jpg)
-
-Clock and status chips at rest.
-
-### Calendar & to-dos
-
-![Calendar and to-do list](screenshots/calendar-todos.jpg)
-
-Month view with persistent to-do lists.
-
-### Clipboard history
-
-![Clipboard history](screenshots/clipboard.jpg)
-
-Text and image entries, click to copy back.
-
-### Chat
-
-![Ask chat tab](screenshots/chat.jpg)
-
-Chat with model and thinking controls.
-
-### Quick Lookup
-
-![Quick Lookup panel](screenshots/quick-lookup.jpg)
-
-Fast answers from the hotkey, without opening another app.
-
-### Lookup panel
-
-![Lookup while active](screenshots/lookup-active.jpg)
-
-Lookup on the compact card while a question is active.
-
-### Volume pill
-
-![Volume pill](screenshots/volume-pill.jpg)
-
-Transient volume pill with level bar.
-
-### Brightness pill
-
-![Brightness pill](screenshots/brightness-pill.jpg)
-
-Transient brightness pill.
-
-### Notification pill
-
-![Notification pill](screenshots/dnd-notification.jpg)
-
-Do Not Disturb and notification indicator.
-
-### Right-click menu
-
-![Right-click context menu](screenshots/context-menu.jpg)
-
-Pin, media source, toggles and settings from one menu.
-
-### Settings panel
-
-![Island settings panel](screenshots/settings.jpg)
-
-Categories on the left, search at the top — changes apply immediately.
+| View | Screenshot | Description |
+| --- | --- | --- |
+| Home dashboard | ![](screenshots/dashboard.jpg) | Clock and status chips at rest. |
+| Media player | ![](screenshots/media-active.jpg) | Animated artwork and live spectrum bars in the expanded player. |
+| Collapsed pill | ![](screenshots/media-collapsed.jpg) | Track name and mini spectrum bars while collapsed. |
+| Media + timer pill | ![](screenshots/media-timer-collapsed.jpg) | Music and countdown in one pill. |
+| Lyrics | ![](screenshots/lyrics.jpg) | Synced lyrics in the Lyrics tab. |
+| Lyrics pill | ![](screenshots/lyrics-collapsed.jpg) | The current lyric line on the collapsed pill. |
+| Calendar & to-dos | ![](screenshots/calendar-todos.jpg) | Month view with persistent to-do lists. |
+| Clipboard history | ![](screenshots/clipboard.jpg) | Text and image entries, click to copy back. |
+| Focus timer — running | ![](screenshots/timer-active.jpg) | Started-at line, live countdown and progress bar. |
+| Focus timer — picker | ![](screenshots/timer-inactive.jpg) | Ruler, presets and Start before a session begins. |
+| Chat | ![](screenshots/chat.jpg) | Chat with model and thinking controls. |
+| Quick Lookup | ![](screenshots/quick-lookup.jpg) | Fast answers from the hotkey, without opening another app. |
+| Lookup panel | ![](screenshots/lookup-active.jpg) | Lookup on the compact card while a question is active. |
+| Volume pill | ![](screenshots/volume-pill.jpg) | Transient volume pill with level bar. |
+| Brightness pill | ![](screenshots/brightness-pill.jpg) | Transient brightness pill. |
+| Notification pill | ![](screenshots/dnd-notification.jpg) | Do Not Disturb and notification indicator. |
+| Right-click menu | ![](screenshots/context-menu.jpg) | Pin, media source, toggles and settings from one menu. |
+| Settings panel | ![](screenshots/settings.jpg) | Categories on the left, search at the top — changes apply immediately. |
 
 ## Features
 
