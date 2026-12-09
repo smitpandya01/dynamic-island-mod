@@ -1033,6 +1033,110 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### Round 8: oracle-first + edition expansion (compile 0/0, PASS)
+- Resolve order is now oracle-first on every song: iTunes song
+  oracle (artist+clean title, all results, guards) -> resolver
+  exact pair -> edition variants -> SMTC chain fallback. The
+  resolver keys some assets to specific editions: live-proven
+  (Pink Floyd, "Animals") 404s while "Animals (2018 Remix)" hits.
+  Edition discovery uses artistId discography lookup (album
+  *search* ranking buries editions -- verified: top-25 searches
+  contain no Animals-prefixed collection for Pink Floyd), prefix
+  filtered, max 3 tries. One fix-forward swapped search->lookup.
+  Patch scripts `fix_anim_oracle_first.py`,
+  `fix_anim_edition_lookup.py`.
+
+### Round 7: instant fetch kick + oracle iterate/skeleton (compile 0/0, PASS)
+- Trigger extracted from UpdateAnimatedArt into `KickAnimatedArt`,
+  called from EnsureBrushes every rendered frame: resolve/download
+  now starts on track change even while collapsed (renders happen
+  on title changes), so the clip is already playing on expand.
+  Debounce/retry logic moved unchanged; one `return nullptr` ->
+  `return` fix-forward in the extraction.
+- Oracle robustness: iterate ALL iTunes results (limit=8, split on
+  wrapperType boundaries) instead of result #0 only -- ranking is
+  unstable; title guard adds consonant-skeleton compare of
+  feat-stripped names (Apple censors names: "Rich N*gga Sh*t" broke
+  substring match and silently skipped the 21 Savage oracle).
+  Term uses feat-stripped title. Patch script
+  `fix_anim_instant_oracle2.py`.
+
+### Round 6: album candidates + iTunes oracle fallback (compile 0/0, PASS)
+- Log-proven remaining failures: SMTC albumTitle stuck on previous
+  track 20s+ (fictional pairs forever) and editioned names
+  ("SOS Deluxe: LANA" 404s; catalog entity is "SOS"). Fixes in
+  AnimResolveMasterUrl: candidate expansion (colon-base +
+  Deluxe-stripped album under full/primary artist, validation
+  unchanged) and, on chain failure, an Apple iTunes Search oracle
+  (artist+title -> collectionName, guarded by artist+track match)
+  whose album is resolved with validation against the oracle
+  album. Title plumbed snapshot -> worker. Pre-flight verified
+  live: Metro->Spider-Verse soundtrack, SZA->SOS Deluxe: LANA
+  (base SOS hits), wrong-artist first hits safely rejected.
+  Patch script `fix_anim_album_oracle.py`.
+
+### Round 5: stale-album settle + resolve retries (compile 0/0, PASS)
+- Bug: SMTC updates artist instantly but albumTitle lags seconds
+  behind on track change, so the first resolver query paired the new
+  artist with the PREVIOUS album (fictional pair, matches no Apple
+  catalog entity; both artist+album params are mandatory server-side)
+  and the failure then stuck for that key. Fix in UpdateAnimatedArt:
+  cancel instantly but hold the resolve until the artist|album pair
+  is stable 2.5s; a failed resolve retries the pair up to 3x at 15s
+  intervals before giving up on the track. Apple naming verified
+  live: catalog entities keyed by collectionId, ALL-CAPS album
+  names, joint-artist `&` entities, HLSMusic shard/UUID/P-id assets.
+  Patch script `fix_anim_stale_album_retry.py`.
+
+### Round 4: animated clip cache sweep (compile 0/0, PASS)
+- `AnimSweepCache` runs in the art worker before playback (after a
+  TouchFile LRU stamp on the about-to-play clip): enumerates
+  `lyrics\animated\animv2_*`, evicts oldest-first down to 90% of a
+  512MB cap, never the keepPath, never anything touched <120s ago;
+  failed deletes (open in decoder) skipped. Stale .tmp >1h removed.
+  Mirrors the proven lyrics CleanupPass pattern. No-op under cap
+  (current cache ~84MB). Patch script `fix_anim_cache_sweep.py`.
+
+### Round 3b: meta line closer + 2px bigger (compile 0/0, PASS)
+- Dedicated `metaTextFormat_` in the tab-painter class (NOT Renderer:
+  two format sets exist; painter bold is 12px semibold): 14px
+  semibold, created/reset alongside the other painter formats.
+  Band offset 12 -> 22 (10px closer to digits; hero box follows).
+  One fix-forward moved the format from the wrong class. Patch
+  scripts `fix_timer_meta_closer.py`, `fix_timer_meta_closer_fix1.py`.
+
+### Round 3: timer tab per-second tick + meta line upsize (compile 0/0, PASS)
+- Bug (pre-existing, not B2): expanded Timer tab digits froze during
+  a session. The per-second tick keyed on pill/chip/inline surfaces,
+  but while the tab owns the surface the Timer pill activity is
+  suppressed, so only unrelated events (mouse motion) repainted.
+  Tick now also fires for `timerTabShown` (owns-surface latch + tab 7
+  + active). Collapsed pill / chip / inline paths unchanged.
+- Started-at meta line: smallTextFormat_ (12px normal) ->
+  boldTextFormat_ (14px semibold), kMetaH 18 -> 22, band + hero top
+  moved 10px closer to the digits (kMetaH has no other uses; hit
+  areas untouched). Patch script `fix_timer_tick_meta.py`.
+
+### Cleanup R2: dead waveform writes removed (compile 0/0, PASS)
+- Removed the write-only RMS waveform ring: SharedState waveform[]/
+  waveformWrite/waveformPeak, PushWaveformSample, its sole helper
+  SampleAudioAmplitude, and all call sites. Goertzel specBands
+  accumulation untouched (mini bars read only specBands). Audio
+  thread also drops the now-dead amplitude/packets tracking.
+- DrawCountdownProgress track brush now via cached AcquireBrush
+  (was CreateSolidColorBrush per call). Patch script
+  `fix_cleanup_dead_waveform.py`.
+
+### Perf B2: adaptive idle polling (compile 0/0, PASS)
+- Render loop idle wait backs off 16ms -> 50ms cap while successive
+  iterations render nothing; resets to 16ms the moment a frame
+  renders. Idle wakeups (each = full SharedState copy + hover/ghost
+  polls) drop ~3x. Worst-case hover/ghost detection latency 50ms.
+  Final-production Phase 1 audit also confirmed: animated clips have
+  no eviction (sweep is a later round), PushWaveformSample ring/peak
+  are write-only dead code (cleanup round). Patch script
+  `fix_perf_b2_idle_backoff.py`.
+
 ### Perf B1: continuous-redraw gate + 30fps settled cap (compile 0/0, PASS)
 - While music played, continuousAnimation forced full redraws at 60fps
   even when nothing changed. Settled continuous rate capped at 30fps

@@ -1806,10 +1806,7 @@ struct SharedState {
     LyricsSnapshot lyrics;
     LookupSnapshot lookup;
     std::vector<LookupRecent> lookupRecent;  // newest first, guarded by g_stateMutex
-    std::array<float, 48> waveform{};
-    size_t waveformWrite = 0;
     bool muted = false;
-    float waveformPeak = 0.0f;  // adaptive peak of the smoothed level (mini bars)
     std::array<float, 5> specBands{};      // frequency bands 0..1 (mini bars)
     float specPeak = 0.0f;   // shared slow AGC reference (capture-side)
     double specUpdatedAt = -1.0;           // NowSeconds of the last spectrum publish
@@ -2420,7 +2417,7 @@ namespace TimerTabLayout {
     constexpr float kTitleH = 22.0f;
     constexpr float kTimeY = 40.0f;
     constexpr float kTimeH = 58.0f;
-    constexpr float kMetaH = 18.0f;      // started-at line band above the session hero
+    constexpr float kMetaH = 22.0f;      // started-at line band above the session hero
     constexpr float kRulerY = 118.0f;
     constexpr float kRulerBtn = 32.0f;      // round - / + buttons
     constexpr float kRulerInset = 14.0f;    // gap between a button and the ticks
@@ -7556,65 +7553,8 @@ DWORD WINAPI BluetoothThreadProc(void*) {
 
 #endif  // DYNAMIC_ISLAND_HAS_BLUETOOTH_WATCHER
 
-float SampleAudioAmplitude(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
-    if (!data || !frames || !format || !format->nChannels) {
-        return 0.0f;
-    }
-
-    double sum = 0.0;
-    size_t samples = static_cast<size_t>(frames) * format->nChannels;
-
-    if (format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-        (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-         format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX) &&
-         IsEqualGUID(reinterpret_cast<WAVEFORMATEXTENSIBLE*>(format)->SubFormat,
-                     kSubTypeIeeeFloat))) {
-        auto* f = reinterpret_cast<float*>(data);
-        for (size_t i = 0; i < samples; ++i) {
-            sum += f[i] * f[i];
-        }
-    } else if (format->wBitsPerSample == 16) {
-        auto* s = reinterpret_cast<int16_t*>(data);
-        for (size_t i = 0; i < samples; ++i) {
-            const double v = s[i] / 32768.0;
-            sum += v * v;
-        }
-    }
-
-    const double rms = samples ? std::sqrt(sum / samples) : 0.0;
-    return Clamp(static_cast<float>(rms * 4.0), 0.0f, 1.0f);
-}
-
-void PushWaveformSample(float amplitude) {
-    std::lock_guard lock(g_stateMutex);
-
-    float lastVal = 0.0f;
-    if (g_state.waveformWrite > 0) {
-        lastVal = g_state.waveform[(g_state.waveformWrite - 1) % g_state.waveform.size()];
-    }
-
-    // Apply an attack/release envelope (Exponential Moving Average)
-    // Quick snappy attack (0.7) for beats, buttery smooth release (0.85) for decay.
-    float smoothed;
-    if (amplitude > lastVal) {
-        smoothed = lastVal * 0.3f + amplitude * 0.7f;
-    } else {
-        smoothed = lastVal * 0.85f + amplitude * 0.15f;
-    }
-
-    // Adaptive peak: instant attack follows the loudest recent smoothed
-    // level, slow decay lets quiet passages re-normalize, so the mini bars
-    // dance independent of device volume (user request).
-    float& peak = g_state.waveformPeak;
-    peak = std::max(smoothed, peak * 0.999f);
-
-    g_state.waveform[g_state.waveformWrite % g_state.waveform.size()] = smoothed;
-    ++g_state.waveformWrite;
-}
-
 void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
     if (!data || !frames || !format || !format->nChannels) {
-        PushWaveformSample(0.0f);
         return;
     }
 
@@ -7629,7 +7569,6 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
     const bool is16 = format->wBitsPerSample == 16;
 
     if (!isFloat && !is16) {
-        PushWaveformSample(SampleAudioAmplitude(data, frames, format));
         return;
     }
 
@@ -7712,8 +7651,6 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
 
     for (UINT32 frame = 0; frame < frames; frame += chunkFrames) {
         const UINT32 chunk = std::min(chunkFrames, frames - frame);
-        double sum = 0.0;
-        const size_t samples = static_cast<size_t>(chunk) * channels;
         const size_t start = static_cast<size_t>(frame) * channels;
 
         if (isFloat) {
@@ -7722,7 +7659,6 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
                 float mono = 0.0f;
                 for (UINT32 ch = 0; ch < channels; ++ch) {
                     const double v = f[start + fr * channels + ch];
-                    sum += v * v;
                     mono += static_cast<float>(v);
                 }
                 pushMono(mono / static_cast<float>(channels));
@@ -7733,14 +7669,12 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
                 float mono = 0.0f;
                 for (UINT32 ch = 0; ch < channels; ++ch) {
                     const double v = s[start + fr * channels + ch] / 32768.0;
-                    sum += v * v;
                     mono += static_cast<float>(v);
                 }
                 pushMono(mono / static_cast<float>(channels));
             }
         }
 
-        PushWaveformSample(Clamp(static_cast<float>(std::sqrt(sum / samples) * 4.0), 0.0f, 1.0f));
     }
 }
 
@@ -8716,11 +8650,12 @@ std::wstring AnimStripAlbumGroups(const std::wstring& album) {
 }
 
 bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
-                          std::wstring& outUrl) {
+                          const std::wstring& title, std::wstring& outUrl) {
     // One catalog query. Validation always runs against the track's real
     // artist/album (never the query variant), so a fallback hit still has
     // to match the playing track.
-    auto tryQuery = [&](const std::wstring& qArtist, const std::wstring& qAlbum) -> bool {
+    auto tryQuery = [&](const std::wstring& qArtist, const std::wstring& qAlbum,
+                        const std::wstring& vArtist, const std::wstring& vAlbum) -> bool {
         const std::string pathNarrow =
             "/api/v1/artwork/search?artist=" + UrlEncodeComponent(qArtist) +
             "&album=" + UrlEncodeComponent(qAlbum);
@@ -8737,17 +8672,17 @@ bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
         }
         const std::string rArtist = AnimJsonStringField(r.body, "\"artist\":");
         const std::string rAlbum = AnimJsonStringField(r.body, "\"album\":");
-        if (!rArtist.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(artist)),
+        if (!rArtist.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(vArtist)),
                                                AnimNormalizeKey(rArtist))) {
             Wh_Log(L"Animated backdrop: artist mismatch local='%s' catalog='%s'",
-                   AnimUtf8ToWide(AnimNormalizeKey(AnimWideToUtf8(artist))).c_str(),
+                   AnimUtf8ToWide(AnimNormalizeKey(AnimWideToUtf8(vArtist))).c_str(),
                    AnimUtf8ToWide(AnimNormalizeKey(rArtist)).c_str());
             return false;
         }
-        if (!rAlbum.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(album)),
+        if (!rAlbum.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(vAlbum)),
                                               AnimNormalizeKey(rAlbum))) {
             Wh_Log(L"Animated backdrop: album mismatch local='%s' catalog='%s'",
-                   AnimUtf8ToWide(AnimNormalizeKey(AnimWideToUtf8(album))).c_str(),
+                   AnimUtf8ToWide(AnimNormalizeKey(AnimWideToUtf8(vAlbum))).c_str(),
                    AnimUtf8ToWide(AnimNormalizeKey(rAlbum)).c_str());
             return false;
         }
@@ -8769,13 +8704,177 @@ bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
         primaryArtist.pop_back();
     if (primaryArtist.empty()) primaryArtist = artist;
 
+    // Oracle-first resolution (Apple's naming on every song): ask
+    // Apple's catalog for the album of this exact primary-artist +
+    // title song, then resolve THAT pair. On a miss, edition
+    // variants follow: the resolver keys some assets to specific
+    // editions ("Animals" 404s where "Animals (2018 Remix)" hits),
+    // so try this artist's Apple collections sharing the base
+    // album prefix. The SMTC chain below remains as fallback.
+    // Guards: candidate artist must match the track's primary
+    // artist; title must match directly or by consonant skeleton
+    // (Apple censors names: "Rich N*gga Sh*t").
+    if (!title.empty()) {
+        auto skeleton = [](const std::wstring& s) {
+            std::string sk;
+            for (char c : AnimNormalizeKey(AnimWideToUtf8(AnimStripAlbumGroups(s)))) {
+                if (c != ' ' && c != 'a' && c != 'e' && c != 'i' && c != 'o' && c != 'u') {
+                    sk.push_back(c);
+                }
+            }
+            return sk;
+        };
+        auto albumBase = [](const std::wstring& a) {
+            std::wstring b = AnimStripAlbumGroups(a);
+            if (size_t cpos = b.find(L':'); cpos != std::wstring::npos) b = b.substr(0, cpos);
+            while (!b.empty() && (b.back() == L' ' || b.back() == L'\t')) b.pop_back();
+            if (size_t dpos = b.find(L" Deluxe"); dpos != std::wstring::npos) b = b.substr(0, dpos);
+            while (!b.empty() && (b.back() == L' ' || b.back() == L'\t')) b.pop_back();
+            return b;
+        };
+        const std::string skTitle = skeleton(title);
+        const std::string primKey = AnimNormalizeKey(AnimWideToUtf8(primaryArtist));
+        const std::string titleKey = AnimNormalizeKey(AnimWideToUtf8(title));
+        const std::wstring cleanTitle = AnimStripAlbumGroups(title);
+
+        // Collect oracle albums (deduped) from every song result that
+        // passes the artist/title guards.
+        std::vector<std::pair<std::wstring, std::wstring>> oracleHits;
+        {
+            const std::string songPath =
+                "/search?term=" + UrlEncodeComponent(primaryArtist + L" " + cleanTitle) +
+                "&entity=song&attribute=songTerm&limit=8";
+            HttpResult ir = HttpGetEx(L"itunes.apple.com", AnimUtf8ToWide(songPath).c_str(),
+                                      true, kAnimArtUserAgent);
+            if (ir.ok && ir.status == 200) {
+                size_t pos = 0;
+                while (pos < ir.body.size()) {
+                    size_t next = ir.body.find("\"wrapperType\"", pos + 1);
+                    if (next == std::string::npos) next = ir.body.size();
+                    const std::string chunk = ir.body.substr(pos, next - pos);
+                    pos = next;
+                    const std::string cName = AnimJsonStringField(chunk, "\"collectionName\":");
+                    const std::string aName = AnimJsonStringField(chunk, "\"artistName\":");
+                    const std::string tName = AnimJsonStringField(chunk, "\"trackName\":");
+                    if (cName.empty() || aName.empty()) continue;
+                    if (!AnimNormMatch(primKey, AnimNormalizeKey(aName))) continue;
+                    const bool titleOk = tName.empty() ||
+                        AnimNormMatch(titleKey, AnimNormalizeKey(tName)) ||
+                        (skTitle.size() >= 4 && skTitle == skeleton(AnimUtf8ToWide(tName)));
+                    if (!titleOk) continue;
+                    const std::wstring oAlbum = AnimUtf8ToWide(cName);
+                    const std::wstring oArtist = AnimUtf8ToWide(aName);
+                    bool dup = false;
+                    for (const auto& h : oracleHits) {
+                        if (h.second == oAlbum) { dup = true; break; }
+                    }
+                    if (!dup) oracleHits.push_back({oArtist, oAlbum});
+                }
+            }
+        }
+
+        // Edition variants of one album from Apple's album search for
+        // this artist: collection names sharing the base-album prefix.
+        auto editionVariants = [&](const std::wstring& baseAlbum) {
+            std::vector<std::wstring> out;
+            const std::string baseKey = AnimNormalizeKey(AnimWideToUtf8(albumBase(baseAlbum)));
+            if (baseKey.empty()) return out;
+            // Discography lookup by numeric artistId: album *search*
+            // ranking buries specific editions (verified live:
+            // "Animals (2018 Remix)" never surfaces in top-25 album
+            // searches); the lookup returns the full album list.
+            const std::string artistPath =
+                "/search?term=" + UrlEncodeComponent(primaryArtist) +
+                "&entity=musicArtist&limit=3";
+            HttpResult ar = HttpGetEx(L"itunes.apple.com", AnimUtf8ToWide(artistPath).c_str(),
+                                      true, kAnimArtUserAgent);
+            if (!ar.ok || ar.status != 200) return out;
+            long long artistId = 0;
+            {
+                size_t pos = 0;
+                while (pos < ar.body.size() && artistId <= 0) {
+                    size_t next = ar.body.find("\"wrapperType\"", pos + 1);
+                    if (next == std::string::npos) next = ar.body.size();
+                    const std::string achunk = ar.body.substr(pos, next - pos);
+                    pos = next;
+                    const std::string aName0 = AnimJsonStringField(achunk, "\"artistName\":");
+                    if (aName0.empty() ||
+                        !AnimNormMatch(primKey, AnimNormalizeKey(aName0))) continue;
+                    const size_t k = achunk.find("\"artistId\":");
+                    if (k != std::string::npos) {
+                        artistId = std::atoll(achunk.c_str() + k + 11);
+                    }
+                }
+            }
+            if (artistId <= 0) return out;
+            const std::string albumPath =
+                "/lookup?id=" + std::to_string(artistId) + "&entity=album&limit=200";
+            HttpResult ir = HttpGetEx(L"itunes.apple.com", AnimUtf8ToWide(albumPath).c_str(),
+                                      true, kAnimArtUserAgent);
+            if (!ir.ok || ir.status != 200) return out;
+            size_t pos = 0;
+            while (pos < ir.body.size() && out.size() < 3) {
+                size_t next = ir.body.find("\"wrapperType\"", pos + 1);
+                if (next == std::string::npos) next = ir.body.size();
+                const std::string chunk = ir.body.substr(pos, next - pos);
+                pos = next;
+                const std::string cName = AnimJsonStringField(chunk, "\"collectionName\":");
+                const std::string aName = AnimJsonStringField(chunk, "\"artistName\":");
+                if (cName.empty() || aName.empty()) continue;
+                if (!AnimNormMatch(primKey, AnimNormalizeKey(aName))) continue;
+                const std::wstring wName = AnimUtf8ToWide(cName);
+                if (wName == baseAlbum) continue;
+                const std::string nName = AnimNormalizeKey(cName);
+                if (nName.rfind(baseKey, 0) != 0) continue;
+                bool dup = false;
+                for (const auto& e : out) if (e == wName) { dup = true; break; }
+                if (!dup) out.push_back(wName);
+            }
+            return out;
+        };
+
+        for (const auto& hit : oracleHits) {
+            const std::wstring& oArtist = hit.first;
+            const std::wstring& oAlbum = hit.second;
+            Wh_Log(L"Animated backdrop: album oracle artist='%s' -> album='%s'",
+                   oArtist.c_str(), oAlbum.c_str());
+            if (tryQuery(oArtist, oAlbum, artist, oAlbum)) return true;
+            if (tryQuery(primaryArtist, oAlbum, artist, oAlbum)) return true;
+            for (const std::wstring& variant : editionVariants(oAlbum)) {
+                Wh_Log(L"Animated backdrop: album oracle edition '%s'", variant.c_str());
+                if (tryQuery(primaryArtist, variant, artist, oAlbum)) return true;
+            }
+        }
+    }
+
     const std::wstring strippedAlbum = AnimStripAlbumGroups(album);
+
+    // Edition suffixes the catalog does not know: "SOS Deluxe: LANA"
+    // lives in the catalog as "SOS". Base before ':' and without the
+    // " Deluxe" segment cover the observed spellings.
+    auto rtrimW = [](std::wstring& s) {
+        while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+    };
+    std::wstring colonBase = album;
+    if (size_t cpos = album.find(L':'); cpos != std::wstring::npos) {
+        colonBase = album.substr(0, cpos);
+    }
+    rtrimW(colonBase);
+    std::wstring deluxeBase = colonBase;
+    if (size_t dpos = deluxeBase.find(L" Deluxe"); dpos != std::wstring::npos) {
+        deluxeBase = deluxeBase.substr(0, dpos);
+    }
+    rtrimW(deluxeBase);
 
     const std::pair<std::wstring, std::wstring> candidates[] = {
         {artist, album},
         {primaryArtist, album},
         {primaryArtist, strippedAlbum},
         {artist, strippedAlbum},
+        {primaryArtist, colonBase},
+        {primaryArtist, deluxeBase},
+        {artist, colonBase},
+        {artist, deluxeBase},
     };
     std::vector<std::pair<std::wstring, std::wstring>> tried;
     for (const auto& cand : candidates) {
@@ -8788,8 +8887,9 @@ bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
         }
         if (dup) continue;
         tried.push_back(cand);
-        if (tryQuery(cand.first, cand.second)) return true;
+        if (tryQuery(cand.first, cand.second, artist, album)) return true;
     }
+
     return false;
 }
 
@@ -9380,14 +9480,77 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
     return readyEver;
 }
 
-void AnimArtWorkerMain(std::wstring artist, std::wstring album, AnimatedArtSharedPtr shared, int quality) {
+namespace LyricsCache {
+void TouchFile(const std::wstring& path);  // defined below; LRU recency for the sweep
+}  // namespace LyricsCache
+
+// Evict oldest animated clips beyond the cap so the cache cannot grow
+// without bound (each 720p clip is ~13MB). Runs on the art worker just
+// before playback; keepPath is the file about to play and is exempt,
+// as is anything touched in the last 2 minutes (e.g. a previous
+// track's decode still winding down). Delete failures are ignored.
+void AnimSweepCache(const std::wstring& dir, const std::wstring& keepPath) {
+    struct AnimFile {
+        std::wstring path;
+        uint64_t size;
+        ULONGLONG lastWrite;
+    };
+    std::vector<AnimFile> files;
+    uint64_t totalBytes = 0;
+
+    FILETIME nowFt = {};
+    GetSystemTimeAsFileTime(&nowFt);
+    ULARGE_INTEGER now64 = {};
+    now64.LowPart = nowFt.dwLowDateTime;
+    now64.HighPart = nowFt.dwHighDateTime;
+    constexpr ULONGLONG kRecentGuard = 120ull * 10000000ull;   // 120s in 100ns units
+    constexpr ULONGLONG kStaleTmpAge = 3600ull * 10000000ull;  // 1h
+
+    WIN32_FIND_DATAW fd = {};
+    HANDLE find = FindFirstFileW((dir + L"\\animv2_*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const std::wstring name = fd.cFileName;
+        const std::wstring path = dir + L"\\" + name;
+        ULARGE_INTEGER lw = {};
+        lw.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+        lw.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        if (name.size() >= 4 && name.compare(name.size() - 4, 4, L".tmp") == 0) {
+            if (now64.QuadPart - lw.QuadPart > kStaleTmpAge) {
+                DeleteFileW(path.c_str());
+            }
+            continue;
+        }
+        const uint64_t size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+        files.push_back(AnimFile{path, size, lw.QuadPart});
+        totalBytes += size;
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+
+    constexpr uint64_t kCapBytes = 512ull * 1024 * 1024;
+    if (totalBytes <= kCapBytes) return;
+    std::sort(files.begin(), files.end(),
+              [](const AnimFile& a, const AnimFile& b) { return a.lastWrite < b.lastWrite; });
+    const uint64_t target = kCapBytes - kCapBytes / 10;  // evict to 90% so it does not thrash
+    for (const AnimFile& f : files) {
+        if (totalBytes <= target) break;
+        if (f.path == keepPath) continue;
+        if (now64.QuadPart - f.lastWrite < kRecentGuard) continue;
+        if (DeleteFileW(f.path.c_str())) {
+            totalBytes -= f.size;
+        }
+    }
+}
+
+void AnimArtWorkerMain(std::wstring artist, std::wstring album, std::wstring title, AnimatedArtSharedPtr shared, int quality) {
     const auto markFailed = [&]() {
         std::lock_guard lock(shared->mutex);
         shared->failed = true;
     };
     if (shared->cancel->load()) return;
     std::wstring masterUrl;
-    if (!AnimResolveMasterUrl(artist, album, masterUrl)) { markFailed(); return; }
+    if (!AnimResolveMasterUrl(artist, album, title, masterUrl)) { markFailed(); return; }
     const std::wstring dir = LyricsCache::CacheDir(true) + L"\\animated";
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring filePath;
@@ -9396,6 +9559,8 @@ void AnimArtWorkerMain(std::wstring artist, std::wstring album, AnimatedArtShare
         markFailed();
         return;
     }
+    LyricsCache::TouchFile(filePath);  // LRU: last played = most recent
+    AnimSweepCache(dir, filePath);
     Wh_Log(L"Animated backdrop: playing %s", filePath.c_str());
     if (!AnimDecodeLoop(filePath, shared)) markFailed();
 }
@@ -11130,8 +11295,6 @@ DWORD WINAPI AudioThreadProc(void*) {
                 break;
             }
 
-            float amplitude = 0.0f;
-            int packets = 0;
             while (packetFrames > 0) {
                 BYTE* data = nullptr;
                 UINT32 frames = 0;
@@ -11143,25 +11306,13 @@ DWORD WINAPI AudioThreadProc(void*) {
                 lastPacketTime = NowSeconds();
 
                 if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
-                    amplitude = std::max(amplitude, SampleAudioAmplitude(data, frames, mixFormat));
                     PushAudioChunks(data, frames, mixFormat);
-                } else {
-                    PushWaveformSample(0.0f);
                 }
                 capture->ReleaseBuffer(frames);
-                ++packets;
 
                 if (FAILED(capture->GetNextPacketSize(&packetFrames))) {
                     packetFrames = 0;
                 }
-            }
-
-            if (packets > 0) {
-                if (amplitude <= 0.001f) {
-                    PushWaveformSample(0.0f);
-                }
-            } else {
-                PushWaveformSample(0.0f);
             }
 
             // --- Stall watchdog -------------------------------------------
@@ -21970,6 +22121,7 @@ class Renderer {
         smallTextFormat_.Reset();
         chatMetaFormat_.Reset();
         boldTextFormat_.Reset();
+        metaTextFormat_.Reset();
         hugeTextFormat_.Reset();
         timerHeroFormat_.Reset();
         mediaTitleFormat_.Reset();
@@ -22238,6 +22390,7 @@ class Renderer {
         chatMetaFormat_ = nullptr;
         clockFormat_ = nullptr;
         boldTextFormat_ = nullptr;
+        metaTextFormat_ = nullptr;
         emptyCapFormat_ = nullptr;
         emptyFieldFormat_ = nullptr;
         hugeTextFormat_ = nullptr;
@@ -22307,6 +22460,9 @@ class Renderer {
         createFormat(bodyFamily, fallbackBody,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 12.0f * ts, boldTextFormat_);
+        createFormat(bodyFamily, fallbackBody,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 14.0f * ts, metaTextFormat_);
         createFormat(displayFamily, fallbackDisplay,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 40.0f * ts, hugeTextFormat_);
@@ -22618,6 +22774,12 @@ class Renderer {
         frameArt_ = artLive ? state.media.art : PixelsRef{};
         animSrcArtist_ = artLive ? state.media.artist : std::wstring{};
         animSrcAlbum_ = artLive ? state.media.albumTitle : std::wstring{};
+        animSrcTitle_ = artLive ? state.media.title : std::wstring{};
+
+        // Start the animated-art fetch on track change even while
+        // collapsed: the backdrop draw only runs expanded, so gating
+        // the download on hover made the art appear seconds late.
+        KickAnimatedArt(settings);
 
 
         D2D1_COLOR_F tintColor = D2D1::ColorF(0.010f, 0.010f, 0.012f, 0.72f);
@@ -23561,28 +23723,81 @@ class Renderer {
     // frame through the same cover-fit + blur as the static backdrop. The
     // worker paces publishing to the clip's native frame rate, so playback
     // here is simply "draw the latest frame".
-    ID2D1Bitmap* UpdateAnimatedArt(const Settings& settings) {
+    // Starts/cancels the animated-art resolve for the current track
+    // (settle debounce + spawn + fail retries). Called from
+    // EnsureBrushes on every rendered frame so the fetch begins on
+    // track change even while collapsed and the clip is already
+    // playing when the island expands.
+    void KickAnimatedArt(const Settings& settings) {
         if (!settings.animatedBackdrop || !frameArt_) {
             StopAnimatedArt();
-            return nullptr;
+            return;
         }
         const std::string key = AnimNormalizeKey(AnimWideToUtf8(animSrcArtist_)) + "|" +
                                 AnimNormalizeKey(AnimWideToUtf8(animSrcAlbum_)) + "|" +
                                 std::to_string(settings.animatedBackdropQuality);
         if (key != animArtKey_) {
-            StopAnimatedArt();
+            // SMTC updates the artist instantly on a track change but
+            // albumTitle can lag seconds behind, so the first pair is
+            // fictional (new artist + previous track's album) and matches
+            // no catalog entry. Cancel the old worker immediately, but
+            // hold the resolve until the pair has been stable 2.5s so the
+            // query carries the corrected album.
+            if (key != animPendingKey_) {
+                animPendingKey_ = key;
+                animPendingSince_ = NowSeconds();
+                StopAnimatedArt();
+            }
+            if (NowSeconds() - animPendingSince_ < 2.5) return;
             animArtKey_ = key;
+            animPendingKey_.clear();
+            if (key != animRetryKey_) {
+                animRetryKey_ = key;
+                animRetryCount_ = 0;
+            }
+            animFailSince_ = 0.0;
             Wh_Log(L"Animated backdrop: track artist='%s' album='%s'",
                    animSrcArtist_.c_str(), animSrcAlbum_.c_str());
-            if (animSrcArtist_.empty() || animSrcAlbum_.empty()) return nullptr;
+            if (animSrcArtist_.empty() || animSrcAlbum_.empty()) return;
             auto shared = std::make_shared<AnimatedArtShared>();
             animArt_ = shared;
             const std::wstring artist = animSrcArtist_;
             const std::wstring album = animSrcAlbum_;
+            const std::wstring title = animSrcTitle_;
             const int animQuality = settings.animatedBackdropQuality;
-            RunDetached([shared, artist, album, animQuality]() {
-                AnimArtWorkerMain(artist, album, shared, animQuality);
+            RunDetached([shared, artist, album, title, animQuality]() {
+                AnimArtWorkerMain(artist, album, title, shared, animQuality);
             });
+        }
+        if (!animArt_) return;
+
+        bool failed = false, ready = false;
+        {
+            std::lock_guard lock(animArt_->mutex);
+            failed = animArt_->failed;
+            ready = animArt_->ready;
+        }
+        if (failed && !ready) {
+            // A failed resolve may have queried with a still-stale album;
+            // retry the (possibly corrected) pair a few times before
+            // giving up on this track for good.
+            const double fNow = NowSeconds();
+            if (animFailSince_ <= 0.0) {
+                animFailSince_ = fNow;
+            } else if (animRetryCount_ < 3 && fNow - animFailSince_ > 15.0) {
+                ++animRetryCount_;
+                animFailSince_ = 0.0;
+                StopAnimatedArt();  // clears animArtKey_; pending path re-fires
+            }
+            return;
+        }
+        animFailSince_ = 0.0;
+    }
+
+    ID2D1Bitmap* UpdateAnimatedArt(const Settings& settings) {
+        if (!settings.animatedBackdrop || !frameArt_) {
+            StopAnimatedArt();
+            return nullptr;
         }
         if (!animArt_) return nullptr;
 
@@ -26786,7 +27001,7 @@ class Renderer {
         // Slightly above the geometric middle: the button row pulls the eye
         // down, so a perfectly centred number reads low.
         const D2D1_RECT_F sessionHeroBox =
-            D2D1::RectF(L, T + kTitleY + kTitleH + 2.0f + kMetaH, R, T + kBtnY - 30.0f);
+            D2D1::RectF(L, T + kTitleY + kTitleH + 22.0f + kMetaH, R, T + kBtnY - 30.0f);
         const D2D1_RECT_F heroBox = D2D1::RectF(
             L,
             restHeroBox.top + (sessionHeroBox.top - restHeroBox.top) * sessionMix,
@@ -26794,7 +27009,7 @@ class Renderer {
             restHeroBox.bottom + (sessionHeroBox.bottom - restHeroBox.bottom) * sessionMix);
 
         // Started-at line (user request): start clock | total length,
-        // small, 70% white, above the hero while a session exists.
+        // semibold, 70% white, grouped just above the hero digits.
         if (active && timer.startedAtWall > 0.0 && sessionMix > 0.01f) {
             const __time64_t startEpoch = static_cast<__time64_t>(timer.startedAtWall);
             if (tm stm{};
@@ -26811,12 +27026,12 @@ class Renderer {
                 wchar_t totalBuf[32] = {};
                 swprintf_s(totalBuf, L"%d:%02d", timer.totalSeconds / 60, timer.totalSeconds % 60);
                 const std::wstring meta = startText + L" | " + totalBuf;
-                if (IDWriteTextFormat* mf = smallTextFormat_.Get()) {
+                if (IDWriteTextFormat* mf = metaTextFormat_.Get()) {
                     mf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     mf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     target_->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), mf,
-                                       D2D1::RectF(L, T + kTitleY + kTitleH + 2.0f,
-                                                   R, T + kTitleY + kTitleH + 2.0f + kMetaH),
+                                       D2D1::RectF(L, T + kTitleY + kTitleH + 22.0f,
+                                                   R, T + kTitleY + kTitleH + 22.0f + kMetaH),
                                        AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
                                                               0.70f * sessionMix * settingsOpacity_)),
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -32698,9 +32913,10 @@ class Renderer {
         if (!g_settings.statusCountdownProgress) return;
         const float h = 2.5f;
         D2D1_RECT_F track = D2D1::RectF(left, bottom - h, right, bottom);
-        ComPtr<ID2D1SolidColorBrush> trackBrush;
-        target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.08f), &trackBrush);
-        target_->FillRoundedRectangle(D2D1::RoundedRect(track, 1.25f, 1.25f), trackBrush.Get());
+        if (ID2D1SolidColorBrush* trackBrush =
+                AcquireBrush(D2D1::ColorF(1, 1, 1, 0.08f))) {
+            target_->FillRoundedRectangle(D2D1::RoundedRect(track, 1.25f, 1.25f), trackBrush);
+        }
         D2D1_RECT_F fill = D2D1::RectF(track.left, track.top,
                                        track.left + (track.right - track.left) * Clamp(progress, 0.0f, 1.0f),
                                        track.bottom);
@@ -33829,6 +34045,7 @@ class Renderer {
     ComPtr<IDWriteTextFormat> smallTextFormat_;
     ComPtr<IDWriteTextFormat> chatMetaFormat_;   // chat footer / chips, one weight step up
     ComPtr<IDWriteTextFormat> boldTextFormat_;
+    ComPtr<IDWriteTextFormat> metaTextFormat_;   // timer started-at line (14px semibold)
     ComPtr<IDWriteTextFormat> emptyCapFormat_;    // "Play from" on the empty card (+30 %)
     ComPtr<IDWriteTextFormat> emptyFieldFormat_;  // empty card's app field (+40 %)
     ComPtr<IDWriteTextFormat> hugeTextFormat_;
@@ -33913,7 +34130,12 @@ class Renderer {
     // Animated backdrop job (Apple motion artwork, streamed by a worker).
     AnimatedArtSharedPtr animArt_;
     std::string animArtKey_;
-    std::wstring animSrcArtist_, animSrcAlbum_;
+    std::string animPendingKey_;      // pair waiting out the stale-album settle window
+    double animPendingSince_ = 0.0;
+    double animFailSince_ = 0.0;      // first failed frame of the current resolve
+    int animRetryCount_ = 0;
+    std::string animRetryKey_;
+    std::wstring animSrcArtist_, animSrcAlbum_, animSrcTitle_;
     uint64_t animArtDrawnSeq_ = 0;
     ComPtr<ID2D1Bitmap> animArtBitmap_;
     uint64_t artBackdropKey_ = 0;
@@ -36353,6 +36575,13 @@ DWORD WINAPI RenderThreadProc(void*) {
     constexpr double kHighResTimerHoldSec = 0.5;
     double lastAnimatingAt = -1.0;
 
+    // Adaptive idle poll interval (ms): grows toward a 50ms cap while
+    // successive iterations render nothing, resets to 16ms as soon as a
+    // frame renders. Caps worst-case hover/ghost detection latency at
+    // 50ms -- invisible to the user -- while cutting idle wakeups
+    // (and the per-wake SharedState copy) roughly 3x.
+    int idlePollMs = 16;
+
     auto setHighResTimer = [&](bool want) {
         if (want == highResTimer) {
             return;
@@ -37488,6 +37717,13 @@ DWORD WINAPI RenderThreadProc(void*) {
         int shownSecond = -1;
         const bool timerShown = primary.kind == IslandKind::Timer ||
                                (secondary && secondary->kind == IslandKind::Timer);
+        // The expanded Timer tab is not IslandKind::Timer: while the tab owns
+        // the surface the pill activity is suppressed (ChooseActivities), so
+        // without this the tab's digits only repainted on unrelated events
+        // (mouse motion) while a session ran.
+        const bool timerTabShown =
+            g_timerTabOwnsSurface && snapshot.timer.active &&
+            ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings)) == 7;
         // The dock's timer chip ticks the same clock while the idle dashboard is
         // expanded, so its m:ss updates once a second without continuous rendering.
         const bool timerChipShown = primary.kind == IslandKind::Idle &&
@@ -37497,7 +37733,7 @@ DWORD WINAPI RenderThreadProc(void*) {
         // right half while collapsed.
         const bool timerInlineShown = primary.kind == IslandKind::Media &&
                                       g_timerMediaCombined.load(std::memory_order_relaxed);
-        if ((timerShown || timerChipShown || timerInlineShown) && snapshot.timer.running) {
+        if ((timerShown || timerChipShown || timerInlineShown || timerTabShown) && snapshot.timer.running) {
             shownSecond = static_cast<int>(std::ceil(snapshot.timer.endsAt - now));
         } else if (clockOnScreen && g_settings.showSeconds && !isHidden) {
             SYSTEMTIME st = {};
@@ -37674,11 +37910,18 @@ DWORD WINAPI RenderThreadProc(void*) {
         }
         setHighResTimer(lastAnimatingAt >= 0.0 && now - lastAnimatingAt < kHighResTimerHoldSec);
 
+        if (needsRender) {
+            idlePollMs = 16;
+        }
         if (!needsRender) {
-            // Nothing changed on screen, so poll at ~60Hz rather than the target
-            // frame rate. Accuracy does not matter here -- this is a poll interval,
-            // not frame pacing -- so it runs at whatever resolution is in effect.
-            WaitForSingleObject(g_stopEvent, 16);
+            // Nothing changed on screen, so poll rather than spin at the target
+            // frame rate. Accuracy does not matter here -- this is a poll
+            // interval, not frame pacing -- but it is adaptive: the wait backs
+            // off toward 50ms while the island stays quiet and snaps back to
+            // 16ms on the first rendered frame, so interactions never wait
+            // longer than ~50ms to be noticed.
+            WaitForSingleObject(g_stopEvent, static_cast<DWORD>(idlePollMs));
+            if (idlePollMs < 50) idlePollMs = std::min(50, idlePollMs + 16);
             nextFrameTarget = std::chrono::steady_clock::now();
         } else if (springsAnimating && g_settings.targetFps <= 0 && SUCCEEDED(DwmFlush())) {
             // Auto FPS while the island is resizing: block until DWM's next
