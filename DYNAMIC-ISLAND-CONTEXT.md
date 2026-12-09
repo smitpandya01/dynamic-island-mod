@@ -709,6 +709,104 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 
 ## 14. Changelog (newest first)
 
+### Spectrum bars: shared slow AGC, volume-independent (compile 0/0, PASS)
+- The 5 classic bars were per-band instant-peak normalized, so the system
+  volume knob (loopback capture is post-volume) drove them. Replaced with
+  one shared slow AGC reference (attack tau 0.6s, release tau 1.8s,
+  time-based from publish timestamps): bands keep their relative shape,
+  absolute level adapts out over ~1-2 s. Silence gate publishes zeros.
+  Draw side (bell gains/powers, smoothing) untouched.
+- Patch script `fix_spectrum_agc.py`.
+
+### Animated backdrop decode fix: byte-range download + MF negotiation (compile 0/0, PASS)
+- Root cause of "not working" (DbgView-proven: resolve+download succeeded --
+  "Animated backdrop: playing" logged -- then decode died silently): Apple
+  HLS variants are ONE mp4 split by EXT-X-BYTERANGE, and the downloader
+  fetched the whole file once per segment, gluing 8 whole copies into the
+  cache file (645,913-byte ftyp repeated 8x in the saved clip). The
+  downloader now fetches the single media file once for byte-range
+  playlists; segment-list playlists keep the init+segments path.
+- Cache files renamed anim_ -> animv2_ so already-glued corrupt clips are
+  abandoned rather than reused.
+- Decode hardening: output media type is built from the native stream's
+  essential attributes (frame rate, pixel aspect, bitrate, samples-
+  independent -- typed accessors only, since mingw IMFMediaType has neither
+  Clone nor SetValue) with only the subtype changed to RGB32; frame access
+  uses IMF2DBuffer stride (Lock2D) with a packed-rows fallback.
+- Stage logging added with HRESULTs: MFStartup, MFCreateSourceReaderFromURL,
+  SetCurrentMediaType(RGB32), ReadSample -- decode failures are now visible
+  in DbgView instead of silent static fallback.
+
+- Follow-up (DbgView-proven): with the download fixed, SetCurrentMediaType
+  on the selectively-copied type failed 0x80070057 (E_INVALIDARG) -- attributes
+  the reader requires (sample size, stride) were missing. Now the documented
+  pattern: GetNativeMediaType's caller-owned type is mutated in place
+  (subtype -> RGB32) and handed back; selective-copy GUIDs removed.
+
+- Follow-up 2 (DbgView): mutating the native type failed MF_E_INVALIDMEDIATYPE
+  (0xC00D36B4) -- its old-format sample-size/stride contradict RGB32. Now:
+  complete RGB32 type (sample size, fixed-size-samples, stride, compressed=0)
+  tried first; on rejection the native decoder output (NV12) is kept and
+  converted by hand (BT.601, nearest chroma) in the copy loop. Output format
+  is auto-detected via GetCurrentMediaType subtype and logged.
+
+- Follow-up 3 (DbgView): the complete hand-built RGB32 type was still
+  rejected (E_INVALIDARG) and the native output subtype was neither RGB32
+  nor NV12. Decoder outputs are now ENUMERATED (GetNativeMediaType 0..n,
+  logged as fourccs); the best offered format (RGB32 > NV12 > NV21 > YV12
+  > I420 > YUY2) is set using its exact enumerated type, with a
+  subtype-detect fallback on the current type. The copy loop converts
+  RGB32/NV12/NV21/YV12/I420/YUY2 by hand (BT.601, nearest chroma).
+
+- Follow-up 4 (DbgView): GetNativeMediaType enumeration offered only the
+  compressed H264 source type -- decoder outputs are not in that list.
+  Negotiation now starts from GetCurrentMediaType (logged as fourcc),
+  retargets that caller-owned type to RGB32 with sample-size/stride
+  corrected, and falls back to a complete hand-built NV12 type (engages
+  the decoder; converted by hand) if RGB32 is refused again.
+- Follow-up 5 (DbgView): current format was H264 (decoder never engaged);
+  hand-built types kept failing validation, with the UINT32-set stride
+  attribute as prime suspect (mingw has no INT32 setter). Negotiation now
+  tries clean types without stride, then enumerates the H264 decoder
+  MFT own output types (MFTEnumEx, dynamically loaded) and sets one it
+  offers verbatim (logged as decoder MFT outputs).
+- Follow-up 6 (MS docs): the Source Reader only converts YUV->RGB32 when
+  created with MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING=TRUE -- that
+  attribute was never set, so every RGB32 attempt was rejected. Reader
+  is now created with attributes (MFCreateAttributes, dynamically
+  loaded); hand-built types also set MF_MT_MAJOR_TYPE=Video (previously
+  missing) and RGB32 is tried first. MFT-enumeration fallback also sets
+  the input type before GetOutputAvailableType (empty list before).
+### Animated Apple motion-art backdrop + backdrop on all tabs (compile 0/0, PASS)
+- The blurred album-art backdrop now fills EVERY expanded surface: the
+  media-tab-only gate in `DrawArtBackdrop` is removed (the shared
+  `DrawPillSurface` already painted it; the height fade still keeps it off
+  the collapsed pill, and no-art frames fall back to the plain surface).
+  User PASS by screenshots (Home / Clipboard / Ask).
+- Animated artwork source: Apple's motion artwork (editorialVideo) resolved
+  per album through the public m8tec resolver API
+  (`artwork.m8tec.top/api/v1/artwork/search?artist=&album=` -> square HLS
+  master playlist), validated by normalized artist+album match against the
+  playing track; misses/failures fall back to the static blurred cover.
+- Playback is real video, not a sampled slideshow: the lowest-bandwidth
+  H.264 variant's segments are downloaded once to the cache
+  (`animated/` under mod storage, tmp+rename, reused across restarts) and
+  decoded on a detached worker with Media Foundation
+  (`AnimDecodeLoop`), paced to the clip's native frame rate (24 fps) by
+  sample PTS. Each frame is cover-fit + box-blurred on the render thread
+  through the same `BuildArtBgPixels` path as the static backdrop and
+  drawn in `DrawArtBackdrop`; the dock tint keeps using the cover average.
+- Media Foundation is loaded dynamically (`LoadLibrary` mfplat/mfreadwrite
+  + local GUID constants): Windhawk's link line (@compilerOptions) has no
+  MF libs, so direct imports fail the real build with undefined symbols
+  (MFStartup, MFCreateSourceReaderFromURL, MEDIASUBTYPE_RGB32, MF_MT_*).
+  Mingw MF headers also differ from MSVC docs (ReadSample 6 args,
+  MFVideoInterlace_Progressive). Remnant grep for all direct MF symbols = 0.
+- New Themes toggle "Animated backdrop" (`Set.Themes.AnimatedBackdrop`,
+  default on) next to the existing backdrop controls. Track changes cancel
+  the previous job via the shared cancel flag; misses are per-key session
+  cached (next track retries).
+
 ### Timer started-at epoch uses __time64_t explicitly (compile 0/0)
 - The Windhawk editor's parser evaluates mingw `time_t` as 32-bit `long`, so
   `_localtime64_s(&stm, &startEpoch)` (wanting `__time64_t*`) failed there
@@ -927,7 +1025,22 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
-### Timer tab started-at line (compile 0/0, pending PASS)
+### Exit absorb animation on collapse (compile 0/0, PASS)
+- While the pill collapses, tab content is pulled toward the pill centre
+  and squashed (0.55x wide / 0.48x tall at full absorb), applied around
+  `DrawTabTransition` in BOTH `DrawIdleDashboard` and the expanded media
+  player in `DrawMedia` (separate absorb state). Round 2 widened the
+  window (full at 152px) and steepened the curve (x1.35): the round-1
+  120px window only got dramatic where expandedAlpha was already ~0.
+- `absorbT_` tracks dashHeight only while shrinking; while growing it
+  relaxes to 0, so expand is unchanged and a hover-interrupt mid-collapse
+  un-absorbs smoothly (no pop). Transform restored before the dock draw
+  and geometry publish: compact strip, hit boxes and springs untouched.
+  ChatMini excluded. Shrinking uses 25ms fast-attack tracking of the
+  size-derived value (no pop where the window engages). Patch scripts
+  `fix_exit_absorb.py`, `fix_exit_absorb2.py`, `fix_exit_absorb2_fix1.py`.
+
+### Timer tab started-at line (compile 0/0, PASS)
 - Small centred line above the hero while a session exists, e.g.
   "12:36 PM | 25:00": start clock (existing `FormatIslandTime`, so it
   follows the user's clock settings) pipe total length in hero format.
@@ -940,7 +1053,7 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
   hero hits). Patch scripts `fix_timer_started_line.py`,
   `fix_timer_started_line_fix1.py`.
 
-### Home media pill widened 8px a side (compile 0/0, pending PASS)
+### Home media pill widened 8px a side (compile 0/0, PASS)
 - Symptom: the home-tab media pill's "Play" carried the marquee right-edge
   fade and train-scrolled like a long song name.
 - Root cause: `HomeChromeBuild` sized the pill exactly to the measured
@@ -951,7 +1064,7 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
   the left edge out 8px, clamped). The 210px cap is unchanged, so long
   titles still marquee. Patch script `fix_home_pill_widen.py`.
 
-### Mini bars frequency spectrum, dead classic spectrum deleted (compile 0/0, pending PASS)
+### Mini bars frequency spectrum, dead classic spectrum deleted (compile 0/0, PASS)
 - The 5-bar mini waveform (`DrawMiniWaveform`, the only spectrum actually
   drawn: collapsed pill, expanded header, cover overlay) is a true
   frequency spectrum (supersedes the fixed-high, sine and adaptive-level
@@ -1068,7 +1181,7 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; YAML parses; CRLF = 0. Patch
   scripts `fix_round7a_spectrum.py`, `fix_round7b_medium_rows.py`.
 
-### Notch flare wash seam fixed (compile 0/0, pending PASS)
+### Notch flare wash seam fixed (compile 0/0, PASS)
 - Symptom: with music playing, a straight vertical seam on both top edges of
   every tab -- the 12% album-accent wash cut across the surface's curved
   notch shoulders. No media = no wash layer = no seam.

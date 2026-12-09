@@ -133,6 +133,9 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - AlbumArtBackdropOpacity: 20
     $name: Album art background opacity
     $description: 0 to 100. How strongly the blurred cover shows through. 20 is the designed default; 0 hides it completely.
+  - AnimatedBackdrop: true
+    $name: Animated album art background
+    $description: Play Apple's animated (motion) artwork behind the island at full frame rate when one exists for the current album, falling back to the static blurred cover. Resolved per album over the network and cached locally.
   - MaterialDepth: false
     $name: Depth shading
     $description: Adds a soft downward shade to the surface. Off by default, because the iOS look is flat and relies on the shadow and hairline for depth.
@@ -362,6 +365,11 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
 #include <wrl/client.h>
 #include <uiautomation.h>
 #include <winhttp.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+#include <mftransform.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 
@@ -1219,6 +1227,7 @@ struct Settings {
     bool artBackdrop = true;           // blurred album art fills the expanded island
     float artBackdropBlur = 6.0f;      // blur radius, content px
     float artBackdropOpacity = 0.20f;  // 0..1
+    bool animatedBackdrop = true;     // play Apple motion artwork at source fps when available
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
     bool showSeconds = false;
@@ -1785,7 +1794,7 @@ struct SharedState {
     bool muted = false;
     float waveformPeak = 0.0f;  // adaptive peak of the smoothed level (mini bars)
     std::array<float, 5> specBands{};      // frequency bands 0..1 (mini bars)
-    std::array<float, 5> specBandPeak{};   // per-band adaptive peaks (capture-side)
+    float specPeak = 0.0f;   // shared slow AGC reference (capture-side)
     double specUpdatedAt = -1.0;           // NowSeconds of the last spectrum publish
 };
 
@@ -4471,6 +4480,8 @@ void LoadSettings() {
         L"Set.Themes.AlbumArtBlur", Wh_GetIntSetting(L"Themes.AlbumArtBlur"))), 0.0f, 60.0f);
     next.artBackdropOpacity = Clamp(SetEffectiveInt(L"Set.Themes.AlbumArtBackdropOpacity",
         Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 1.0f);
+    next.animatedBackdrop = SetEffectiveInt(L"Set.Themes.AnimatedBackdrop",
+                        Wh_GetIntSetting(L"Themes.AnimatedBackdrop")) != 0;
 
     next.materialDepth = SetEffectiveInt(L"Set.Themes.MaterialDepth",
                         Wh_GetIntSetting(L"Themes.MaterialDepth")) != 0;
@@ -7626,12 +7637,32 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
             levels[b] = static_cast<float>(std::sqrt(power) / 512.0);
         }
         std::lock_guard lock(g_stateMutex);
-        for (int b = 0; b < 5; ++b) {
-            float& peak = g_state.specBandPeak[b];
-            peak = std::max(levels[b], peak * 0.98f);
-            g_state.specBands[b] = Clamp(levels[b] / std::max(peak, 0.005f), 0.0f, 1.0f);
+        const double nowT = NowSeconds();
+        // One shared AGC reference for all bands (was: per-band instant
+        // peaks). The loopback capture is post-master-volume, so per-band
+        // peaks made the bars follow the system volume knob. A single slow
+        // reference keeps the bands' relative shape -- the music -- while
+        // the absolute level (volume) adapts out over ~1-2 s.
+        float dt = 0.021f;
+        if (g_state.specUpdatedAt >= 0.0) {
+            dt = Clamp(static_cast<float>(nowT - g_state.specUpdatedAt), 0.001f, 0.25f);
         }
-        g_state.specUpdatedAt = NowSeconds();
+        float ref2 = 0.0f;
+        for (int b = 0; b < 5; ++b) ref2 += levels[b] * levels[b];
+        const float ref = std::sqrt(ref2);
+        float& peak = g_state.specPeak;
+        if (peak <= 0.0f) peak = std::max(ref, 0.004f);
+        if (ref > peak) {
+            peak += (ref - peak) * (1.0f - std::exp(-dt / 0.6f));
+        } else {
+            peak *= std::exp(-dt / 1.8f);
+        }
+        peak = std::max(peak, 0.004f);
+        for (int b = 0; b < 5; ++b) {
+            g_state.specBands[b] = (ref < 0.004f) ? 0.0f
+                                                  : Clamp(levels[b] / peak, 0.0f, 1.0f);
+        }
+        g_state.specUpdatedAt = nowT;
     };
     auto pushMono = [&](float mono) {
         specWindow[specCount++] = mono;
@@ -8315,6 +8346,790 @@ const std::wstring& CacheDir(bool create) {
     }
     return dir;
 }
+
+}  // namespace LyricsCache (animated-art workers below are file-scope)
+
+// ---- animated album art (Apple motion artwork via the m8tec resolver) -------
+// A background worker resolves the current album's animated artwork, downloads
+// the smallest H.264 HLS variant, and decodes it with Media Foundation at the
+// clip's native frame rate, publishing each raw frame for the render thread to
+// blur + draw. Every failure path simply leaves the static blurred cover in
+// place. The decode runs only while the shared cancel flag is clear; track
+// changes and shutdown set it through the owning Renderer job.
+struct AnimatedArtShared {
+    std::mutex mutex;
+    std::vector<uint8_t> frameBgra;  // latest decoded frame (premultiplied BGRA)
+    UINT frameW = 0, frameH = 0;
+    uint64_t seq = 0;                // increments per published frame
+    bool ready = false;              // at least one frame published
+    bool failed = false;             // resolve/download/decode failed
+    std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+};
+using AnimatedArtSharedPtr = std::shared_ptr<AnimatedArtShared>;
+
+constexpr wchar_t kAnimArtUserAgent[] = L"DynamicIslandAnimatedArt/1.0";
+
+std::string AnimWideToUtf8(const std::wstring& value) {
+    std::string out;
+    const int len = WideCharToMultiByte(CP_UTF8, 0, value.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len > 1) {
+        out.resize(static_cast<size_t>(len - 1));
+        WideCharToMultiByte(CP_UTF8, 0, value.c_str(), -1, out.data(), len, nullptr, nullptr);
+    }
+    return out;
+}
+
+std::wstring AnimUtf8ToWide(const std::string& value) {
+    std::wstring out;
+    const int len = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+    if (len > 1) {
+        out.resize(static_cast<size_t>(len - 1));
+        MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, out.data(), len);
+    }
+    return out;
+}
+
+// Lowercase ASCII, alphanumerics + single spaces (diacritic bytes drop out,
+// which splits words there -- loose enough for artist/album compare).
+std::string AnimNormalizeKey(const std::string& utf8) {
+    std::string out;
+    bool lastSpace = true;
+    for (unsigned char c : utf8) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            out.push_back(static_cast<char>(c));
+            lastSpace = false;
+        } else if (!lastSpace) {
+            out.push_back(' ');
+            lastSpace = true;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+bool AnimNormMatch(const std::string& a, const std::string& b) {
+    return !a.empty() && !b.empty() &&
+           (a == b || a.find(b) != std::string::npos || b.find(a) != std::string::npos);
+}
+
+bool AnimSplitUrl(const std::wstring& url, std::wstring& host, std::wstring& path, bool& https) {
+    https = url.rfind(L"https://", 0) == 0;
+    const size_t schemeEnd = url.find(L"://");
+    if (schemeEnd == std::wstring::npos) return false;
+    const size_t hostStart = schemeEnd + 3;
+    const size_t slash = url.find(L'/', hostStart);
+    host = url.substr(hostStart, slash == std::wstring::npos ? std::wstring::npos : slash - hostStart);
+    const size_t colon = host.find(L':');
+    if (colon != std::wstring::npos) host = host.substr(0, colon);
+    path = slash == std::wstring::npos ? L"/" : url.substr(slash);
+    return !host.empty();
+}
+
+struct HttpBytesResult {
+    bool ok = false;
+    DWORD status = 0;
+    std::vector<uint8_t> body;
+};
+
+// Binary sibling of HttpGetEx (which caps at 4 MB of text): HLS segments.
+HttpBytesResult HttpGetBytesEx(const wchar_t* host, const wchar_t* path, bool https,
+                               const wchar_t* userAgent, size_t maxBytes) {
+    HttpBytesResult result;
+    HINTERNET hSession = WinHttpOpen(userAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return result;
+    WinHttpSetTimeouts(hSession, 8000, 8000, 10000, 15000);
+    HINTERNET hConnect = WinHttpConnect(hSession, host,
+                                        https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT, 0);
+    if (hConnect) {
+        HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                                                WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                https ? WINHTTP_FLAG_SECURE : 0);
+        if (hRequest) {
+            static const wchar_t kAcceptAny[] = L"Accept: */*\r\n";
+            if (WinHttpSendRequest(hRequest, kAcceptAny, static_cast<DWORD>(-1),
+                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(hRequest, nullptr)) {
+                DWORD status = 0, statusSize = sizeof(status);
+                if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
+                                        WINHTTP_NO_HEADER_INDEX)) {
+                    bool readOk = true;
+                    for (;;) {
+                        DWORD size = 0;
+                        if (!WinHttpQueryDataAvailable(hRequest, &size)) { readOk = false; break; }
+                        if (size == 0) break;
+                        std::vector<uint8_t> buffer(size);
+                        DWORD downloaded = 0;
+                        if (!WinHttpReadData(hRequest, buffer.data(), size, &downloaded)) { readOk = false; break; }
+                        result.body.insert(result.body.end(), buffer.begin(), buffer.begin() + downloaded);
+                        if (result.body.size() > maxBytes) { readOk = false; break; }
+                    }
+                    if (readOk) { result.ok = true; result.status = status; }
+                }
+            }
+            WinHttpCloseHandle(hRequest);
+        }
+        WinHttpCloseHandle(hConnect);
+    }
+    WinHttpCloseHandle(hSession);
+    return result;
+}
+
+bool AnimFetchText(const std::wstring& url, std::string& out) {
+    std::wstring host, path;
+    bool https = false;
+    if (!AnimSplitUrl(url, host, path, https)) return false;
+    HttpResult r = HttpGetEx(host.c_str(), path.c_str(), https, kAnimArtUserAgent);
+    if (!r.ok || r.status != 200) return false;
+    out = std::move(r.body);
+    return true;
+}
+
+bool AnimFetchBytes(const std::wstring& url, std::vector<uint8_t>& out, size_t maxBytes) {
+    std::wstring host, path;
+    bool https = false;
+    if (!AnimSplitUrl(url, host, path, https)) return false;
+    HttpBytesResult r = HttpGetBytesEx(host.c_str(), path.c_str(), https, kAnimArtUserAgent, maxBytes);
+    if (!r.ok || r.status != 200) return false;
+    out = std::move(r.body);
+    return true;
+}
+
+std::string AnimJsonStringField(const std::string& body, const char* keyWithColon) {
+    const size_t k = body.find(keyWithColon);
+    if (k == std::string::npos) return std::string();
+    const size_t q1 = body.find('"', k + std::string(keyWithColon).size());
+    if (q1 == std::string::npos) return std::string();
+    std::string out;
+    for (size_t i = q1 + 1; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '"') break;
+        if (c == '\\' && i + 1 < body.size()) { out.push_back(body[++i]); continue; }
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::string AnimTrimLine(const std::string& line) {
+    size_t a = 0, b = line.size();
+    while (a < b && (line[a] == ' ' || line[a] == '\t' || line[a] == '\r')) ++a;
+    while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' || line[b - 1] == '\r')) --b;
+    return line.substr(a, b - a);
+}
+
+std::vector<std::string> AnimSplitLines(const std::string& text) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start < text.size()) {
+        const size_t nl = text.find('\n', start);
+        out.push_back(AnimTrimLine(text.substr(start, nl == std::string::npos ? std::string::npos : nl - start)));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    return out;
+}
+
+std::wstring AnimResolveAgainst(const std::wstring& baseUrl, const std::string& ref) {
+    const std::wstring r = AnimUtf8ToWide(ref);
+    if (r.rfind(L"http", 0) == 0) return r;
+    std::wstring host, path;
+    bool https = false;
+    if (!AnimSplitUrl(baseUrl, host, path, https)) return r;
+    const std::wstring origin = (https ? L"https://" : L"http://") + host;
+    if (!r.empty() && r[0] == L'/') return origin + r;
+    const size_t lastSlash = path.find_last_of(L'/');
+    return origin + (lastSlash == std::wstring::npos ? L"/" : path.substr(0, lastSlash + 1)) + r;
+}
+
+// Lowest-bandwidth H.264 variant of a master playlist (the backdrop is
+// blurred and faded, so 360p is plenty and downloads stay tiny).
+bool AnimChooseVariant(const std::string& masterText, const std::wstring& masterUrl,
+                       std::wstring& outUrl) {
+    struct Variant { long long bandwidth = -1; bool avc = false; std::string uri; };
+    std::vector<Variant> variants;
+    bool pending = false;
+    Variant cur;
+    for (const std::string& line : AnimSplitLines(masterText)) {
+        if (line.rfind("#EXT-X-STREAM-INF", 0) == 0) {
+            cur = Variant{};
+            size_t at = line.find(",BANDWIDTH=");
+            if (at == std::string::npos) at = line.find("BANDWIDTH=");
+            if (at != std::string::npos) {
+                const size_t ds = line.find_first_of("0123456789", at);
+                if (ds != std::string::npos) cur.bandwidth = std::atoll(line.c_str() + ds);
+            }
+            cur.avc = line.find("avc1") != std::string::npos;
+            pending = true;
+        } else if (pending && !line.empty() && line[0] != '#') {
+            cur.uri = line;
+            variants.push_back(cur);
+            pending = false;
+        }
+    }
+    if (variants.empty()) return false;
+    const Variant* best = nullptr;
+    for (const Variant& v : variants) {
+        if (!v.avc) continue;
+        if (!best || v.bandwidth < best->bandwidth) best = &v;
+    }
+    if (!best) {
+        for (const Variant& v : variants) {
+            if (!best || v.bandwidth < best->bandwidth) best = &v;
+        }
+    }
+    if (!best) return false;
+    outUrl = AnimResolveAgainst(masterUrl, best->uri);
+    return true;
+}
+
+// m8tec resolver: artist+album -> Apple square motion-artwork master playlist.
+// The returned artist/album are re-checked against the request so a wrong
+// album's clip is never used (their server already edition-matches, this is
+// the belt-and-braces pass).
+bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
+                          std::wstring& outUrl) {
+    const std::string pathNarrow = "/api/v1/artwork/search?artist=" + UrlEncodeComponent(artist) +
+                                   "&album=" + UrlEncodeComponent(album);
+    const std::wstring path = AnimUtf8ToWide(pathNarrow);
+    HttpResult r = HttpGetEx(L"artwork.m8tec.top", path.c_str(), true, kAnimArtUserAgent);
+    if (!r.ok || r.status != 200) return false;
+    const std::string url = AnimJsonStringField(r.body, "\"url\":");
+    if (url.empty() || url == "null") return false;
+    const std::string rArtist = AnimJsonStringField(r.body, "\"artist\":");
+    const std::string rAlbum = AnimJsonStringField(r.body, "\"album\":");
+    if (!rArtist.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(artist)),
+                                           AnimNormalizeKey(rArtist))) {
+        return false;
+    }
+    if (!rAlbum.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(album)),
+                                          AnimNormalizeKey(rAlbum))) {
+        return false;
+    }
+    outUrl = AnimUtf8ToWide(url);
+    return true;
+}
+
+std::wstring AnimFnvHex(const std::string& text) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : text) { h ^= c; h *= 1099511628211ull; }
+    wchar_t buf[32] = {};
+    swprintf_s(buf, L"%016llx", static_cast<unsigned long long>(h));
+    return buf;
+}
+
+// Download the chosen variant's init + media segments into one local clip
+// file (fMP4 when an init segment exists, TS otherwise). An existing file is
+// reused as-is; writes go to a .tmp sibling and are renamed on completion so
+// a killed download never leaves a half clip behind.
+bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
+                      const std::atomic<bool>& cancel, std::wstring& outFile) {
+    std::string masterText;
+    if (!AnimFetchText(masterUrl, masterText)) return false;
+    std::wstring mediaUrl = masterUrl;
+    std::wstring variantUrl;
+    if (AnimChooseVariant(masterText, masterUrl, variantUrl)) mediaUrl = variantUrl;
+
+    std::string mediaText;
+    if (!AnimFetchText(mediaUrl, mediaText)) return false;
+    std::string initRef;
+    std::string mediaFileRef;
+    bool sawByterange = false;
+    std::vector<std::wstring> segments;
+    for (const std::string& line : AnimSplitLines(mediaText)) {
+        if (line.rfind("#EXT-X-MAP", 0) == 0) {
+            if (line.find("BYTERANGE=") != std::string::npos) sawByterange = true;
+            const size_t q1 = line.find('"');
+            const size_t q2 = q1 == std::string::npos ? std::string::npos : line.find('"', q1 + 1);
+            if (q1 != std::string::npos && q2 != std::string::npos) initRef = line.substr(q1 + 1, q2 - q1 - 1);
+        } else if (!line.empty() && line[0] != '#') {
+            if (mediaFileRef.empty()) mediaFileRef = line;
+            segments.push_back(AnimResolveAgainst(mediaUrl, line));
+        } else if (line.rfind("#EXT-X-BYTERANGE", 0) == 0) {
+            sawByterange = true;
+        }
+    }
+    if (segments.empty()) return false;
+
+    const bool hasInit = !initRef.empty();
+    const std::wstring fileName = L"animv2_" + AnimFnvHex(AnimWideToUtf8(masterUrl)) +
+                                  (hasInit ? L".mp4" : L".ts");
+    outFile = dir + L"\\" + fileName;
+    if (GetFileAttributesW(outFile.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+
+    std::vector<uint8_t> all;
+    const auto appendUrl = [&](const std::wstring& u) {
+        std::vector<uint8_t> bytes;
+        if (!AnimFetchBytes(u, bytes, 16u * 1024u * 1024u)) return false;
+        if (all.size() + bytes.size() > 64u * 1024u * 1024u) return false;
+        all.insert(all.end(), bytes.begin(), bytes.end());
+        return true;
+    };
+    if (sawByterange) {
+        // Apple sends ONE media file split into byte ranges (every
+        // EXT-X-BYTERANGE segment names the same .mp4). Downloading per
+        // segment would glue whole copies of the file together and the
+        // decoder rejects that -- fetch the single file once instead.
+        const std::string& fileRef = !initRef.empty() ? initRef : mediaFileRef;
+        if (fileRef.empty() || !appendUrl(AnimResolveAgainst(mediaUrl, fileRef))) return false;
+    } else {
+        if (hasInit && !appendUrl(AnimResolveAgainst(mediaUrl, initRef))) return false;
+        for (const std::wstring& seg : segments) {
+            if (cancel.load()) return false;
+            if (!appendUrl(seg)) return false;
+        }
+    }
+
+    const std::wstring tmpPath = outFile + L".tmp";
+    HANDLE hf = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    bool wrote = true;
+    for (size_t off = 0; off < all.size() && wrote;) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(all.size() - off, 1u << 20));
+        DWORD done = 0;
+        wrote = WriteFile(hf, all.data() + off, chunk, &done, nullptr) && done == chunk;
+        off += done;
+    }
+    CloseHandle(hf);
+    if (!wrote) { DeleteFileW(tmpPath.c_str()); return false; }
+    if (!MoveFileExW(tmpPath.c_str(), outFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+// Media Foundation is loaded dynamically: Windhawk's default link set does
+// not include mfplat/mfreadwrite, so direct imports (and the GUID data from
+// uuid.lib) fail the mod build. The GUIDs are the documented MF values,
+// spelled out locally for the same reason.
+constexpr GUID kAnimMtSubtype = {0xf7e34c9a, 0x42e8, 0x4714, {0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}};
+constexpr GUID kAnimMtMajorType = {0x48eba18e, 0xf8c9, 0x4687, {0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}};
+constexpr GUID kAnimEnableVideoProcessing = {0xfb394f3d, 0xccf1, 0x42ee, {0xbb, 0xb3, 0xf9, 0xb8, 0x45, 0xd5, 0x68, 0x1d}};
+constexpr GUID kAnimMtFrameSize = {0x1652c33d, 0xd6b2, 0x4012, {0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}};
+constexpr GUID kAnimSubtypeRgb32 = {0xe436eb7e, 0x524f, 0x11ce, {0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70}};
+constexpr GUID kAnimSubtypeNv12 = {0x3231564e, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimSubtypeNv21 = {0x3132564e, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimSubtypeYv12 = {0x32315659, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimSubtypeI420 = {0x30323449, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimSubtypeIyuv = {0x56555949, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimSubtypeYuy2 = {0x32595559, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimMediaTypeVideo = {0x73646976, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimSubtypeH264 = {0x34363248, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr GUID kAnimCategoryVideoDecoder = {0xd6c02d4b, 0x6833, 0x45b4, {0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}};
+constexpr GUID kAnimIidImfTransform = {0xbf94c121, 0x5b05, 0x4e6f, {0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}};
+constexpr GUID kAnimMtFrameRate = {0xc459a2e8, 0x3d2c, 0x4e44, {0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}};
+constexpr GUID kAnimMtPixelAspectRatio = {0xc6376a1e, 0x8d0a, 0x4027, {0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}};
+constexpr GUID kAnimMtInterlaceMode = {0xe2724bb8, 0xe676, 0x4806, {0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}};
+constexpr GUID kAnimMtSampleSize = {0xdad3ab78, 0x1990, 0x408b, {0xbc, 0xe2, 0xeb, 0xa6, 0x73, 0xda, 0xcc, 0x10}};
+constexpr GUID kAnimMtFixedSizeSamples = {0xb8ebefaf, 0xb718, 0x4e04, {0xb0, 0xa9, 0x11, 0x67, 0x75, 0xe3, 0x32, 0x1b}};
+constexpr GUID kAnimMtAllSamplesIndependent = {0xc9173739, 0x5e56, 0x461c, {0xb7, 0x13, 0x46, 0xfb, 0x99, 0x5c, 0xb9, 0x5f}};
+
+using AnimMfStartupFn = HRESULT(WINAPI*)(UINT32, DWORD);
+using AnimMfShutdownFn = HRESULT(WINAPI*)();
+using AnimMfCreateSourceReaderFn = HRESULT(WINAPI*)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
+using AnimMfCreateMediaTypeFn = HRESULT(WINAPI*)(IMFMediaType**);
+using AnimMfCreateAttributesFn = HRESULT(WINAPI*)(IMFAttributes**, UINT32);
+using AnimMfEnumExFn = HRESULT(WINAPI*)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO*,
+                                         const MFT_REGISTER_TYPE_INFO*, IMFActivate***, UINT32*);
+
+struct AnimMfApi {
+    AnimMfStartupFn startup = nullptr;
+    AnimMfShutdownFn shutdown = nullptr;
+    AnimMfCreateSourceReaderFn createSourceReader = nullptr;
+    AnimMfCreateMediaTypeFn createMediaType = nullptr;
+    AnimMfCreateAttributesFn createAttributes = nullptr;
+    AnimMfEnumExFn enumEx = nullptr;
+};
+
+const AnimMfApi& AnimMf() {
+    static const AnimMfApi api = [] {
+        AnimMfApi a;
+        if (HMODULE plat = LoadLibraryW(L"mfplat.dll")) {
+            a.startup = reinterpret_cast<AnimMfStartupFn>(GetProcAddress(plat, "MFStartup"));
+            a.shutdown = reinterpret_cast<AnimMfShutdownFn>(GetProcAddress(plat, "MFShutdown"));
+            a.createMediaType = reinterpret_cast<AnimMfCreateMediaTypeFn>(GetProcAddress(plat, "MFCreateMediaType"));
+            a.createAttributes = reinterpret_cast<AnimMfCreateAttributesFn>(GetProcAddress(plat, "MFCreateAttributes"));
+            a.enumEx = reinterpret_cast<AnimMfEnumExFn>(GetProcAddress(plat, "MFTEnumEx"));
+        }
+        if (HMODULE rw = LoadLibraryW(L"mfreadwrite.dll")) {
+            a.createSourceReader = reinterpret_cast<AnimMfCreateSourceReaderFn>(
+                GetProcAddress(rw, "MFCreateSourceReaderFromURL"));
+        }
+        return a;
+    }();
+    return api;
+}
+
+// Decodes the clip on this thread and publishes frames at the clip's native
+// pace (sleeping until each frame's presentation time). Loops forever until
+// cancelled. Returns true once at least one frame was published.
+bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& shared) {
+    const std::atomic<bool>& cancel = *shared->cancel;
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool coInit = SUCCEEDED(co);
+    bool readyEver = false;
+    const AnimMfApi& mf = AnimMf();
+    if (!mf.startup || !mf.shutdown || !mf.createSourceReader || !mf.createMediaType) {
+        if (coInit) CoUninitialize();
+        return false;
+    }
+    const HRESULT startupHr = mf.startup(MF_VERSION, 0);
+    if (FAILED(startupHr)) {
+        Wh_Log(L"Animated backdrop: MFStartup failed 0x%08lx",
+               static_cast<unsigned long>(startupHr));
+        if (coInit) CoUninitialize();
+        return false;
+    }
+
+    bool keepLooping = true;
+    while (keepLooping && !cancel.load()) {
+        ComPtr<IMFSourceReader> reader;
+        ComPtr<IMFAttributes> readerAttrs;
+        if (mf.createAttributes &&
+            SUCCEEDED(mf.createAttributes(&readerAttrs, 1)) && readerAttrs) {
+            readerAttrs->SetUINT32(kAnimEnableVideoProcessing, TRUE);
+        }
+        const HRESULT createHr = mf.createSourceReader(filePath.c_str(), readerAttrs.Get(), &reader);
+        if (FAILED(createHr) || !reader) {
+            Wh_Log(L"Animated backdrop: MFCreateSourceReaderFromURL failed 0x%08lx",
+                   static_cast<unsigned long>(createHr));
+            break;
+        }
+
+        UINT frameW = 0, frameH = 0;
+        ComPtr<IMFMediaType> native;
+        if (SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native)) && native) {
+            UINT64 packed = 0;
+            if (SUCCEEDED(native->GetUINT64(kAnimMtFrameSize, &packed))) {
+                frameW = static_cast<UINT>(packed >> 32);
+                frameH = static_cast<UINT>(packed & 0xffffffffull);
+            }
+        }
+        // Hand-built types kept failing validation on this reader (the
+        // stride attribute was set as UINT32 -- mingw has no INT32 setter
+        // -- and the reader computes stride itself anyway). Try clean
+        // NV12/RGB32 types without stride first; if both are refused,
+        // enumerate the H.264 decoder MFT's own output types and set one
+        // it offers verbatim. Native/current lists alone only expose the
+        // compressed H264 stream type here.
+        enum class AnimOutFmt { None, Rgb32, Nv12, Nv21, Yv12, I420, Yuy2 };
+        AnimOutFmt outFmt = AnimOutFmt::None;
+        if (frameW > 0 && frameH > 0) {
+            const auto tryCompleteType = [&](const GUID& subtype, AnimOutFmt fmt) {
+                ComPtr<IMFMediaType> t;
+                if (FAILED(mf.createMediaType(&t)) || !t) return false;
+                t->SetGUID(kAnimMtMajorType, kAnimMediaTypeVideo);
+                UINT64 u64 = 0;
+                if (native && SUCCEEDED(native->GetUINT64(kAnimMtFrameRate, &u64)))
+                    t->SetUINT64(kAnimMtFrameRate, u64);
+                if (native && SUCCEEDED(native->GetUINT64(kAnimMtPixelAspectRatio, &u64)))
+                    t->SetUINT64(kAnimMtPixelAspectRatio, u64);
+                const UINT64 packed = (static_cast<UINT64>(frameW) << 32) | frameH;
+                const UINT64 sampleSize = fmt == AnimOutFmt::Rgb32
+                    ? static_cast<UINT64>(frameW) * frameH * 4
+                    : static_cast<UINT64>(frameW) * frameH * 3 / 2;
+                HRESULT hr2 = t->SetGUID(kAnimMtSubtype, subtype);
+                if (SUCCEEDED(hr2)) hr2 = t->SetUINT64(kAnimMtFrameSize, packed);
+                if (SUCCEEDED(hr2))
+                    hr2 = t->SetUINT32(kAnimMtInterlaceMode, MFVideoInterlace_Progressive);
+                if (SUCCEEDED(hr2)) hr2 = t->SetUINT64(kAnimMtSampleSize, sampleSize);
+                if (SUCCEEDED(hr2)) hr2 = t->SetUINT32(kAnimMtFixedSizeSamples, 1);
+                if (SUCCEEDED(hr2)) hr2 = t->SetUINT32(kAnimMtAllSamplesIndependent, 1);
+                if (SUCCEEDED(hr2)) {
+                    hr2 = reader->SetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, t.Get());
+                }
+                if (SUCCEEDED(hr2)) return true;
+                Wh_Log(L"Animated backdrop: complete type attempt failed 0x%08lx",
+                       static_cast<unsigned long>(hr2));
+                return false;
+            };
+            if (tryCompleteType(kAnimSubtypeRgb32, AnimOutFmt::Rgb32)) {
+                outFmt = AnimOutFmt::Rgb32;
+            } else if (tryCompleteType(kAnimSubtypeNv12, AnimOutFmt::Nv12)) {
+                outFmt = AnimOutFmt::Nv12;
+            }
+            if (outFmt == AnimOutFmt::None && mf.enumEx) {
+                MFT_REGISTER_TYPE_INFO inputType{kAnimMediaTypeVideo, kAnimSubtypeH264};
+                IMFActivate** acts = nullptr;
+                UINT32 actCount = 0;
+                const HRESULT enumHr = mf.enumEx(kAnimCategoryVideoDecoder,
+                                                 MFT_ENUM_FLAG_SYNCMFT, &inputType, nullptr,
+                                                 &acts, &actCount);
+                if (SUCCEEDED(enumHr) && acts) {
+                    const struct { const GUID* guid; AnimOutFmt fmt; } prefs[] = {
+                        {&kAnimSubtypeRgb32, AnimOutFmt::Rgb32},
+                        {&kAnimSubtypeNv12, AnimOutFmt::Nv12},
+                        {&kAnimSubtypeNv21, AnimOutFmt::Nv21},
+                        {&kAnimSubtypeYv12, AnimOutFmt::Yv12},
+                        {&kAnimSubtypeI420, AnimOutFmt::I420},
+                        {&kAnimSubtypeIyuv, AnimOutFmt::I420},
+                        {&kAnimSubtypeYuy2, AnimOutFmt::Yuy2},
+                    };
+                    for (UINT32 ai = 0; ai < actCount && outFmt == AnimOutFmt::None; ++ai) {
+                        ComPtr<IMFTransform> xform;
+                        void* rawXform = nullptr;
+                        if (FAILED(acts[ai]->ActivateObject(kAnimIidImfTransform, &rawXform)) || !rawXform) {
+                            continue;
+                        }
+                        xform.Attach(static_cast<IMFTransform*>(rawXform));
+                        if (native) xform->SetInputType(0, native.Get(), 0);
+                        struct OfferedType { GUID subtype{}; ComPtr<IMFMediaType> type; };
+                        std::vector<OfferedType> offered;
+                        std::string offeredLog;
+                        for (UINT ti2 = 0; ti2 < 64; ++ti2) {
+                            ComPtr<IMFMediaType> cand;
+                            if (FAILED(xform->GetOutputAvailableType(0, ti2, &cand)) || !cand) break;
+                            GUID st{};
+                            if (FAILED(cand->GetGUID(kAnimMtSubtype, &st))) continue;
+                            offered.push_back(OfferedType{st, cand});
+                            if (IsEqualGUID(st, kAnimSubtypeRgb32)) {
+                                offeredLog += " RGB32";
+                            } else {
+                                char fc[5] = {static_cast<char>(st.Data1 & 0xff),
+                                              static_cast<char>((st.Data1 >> 8) & 0xff),
+                                              static_cast<char>((st.Data1 >> 16) & 0xff),
+                                              static_cast<char>((st.Data1 >> 24) & 0xff), 0};
+                                offeredLog += ' ';
+                                offeredLog += fc;
+                            }
+                        }
+                        Wh_Log(L"Animated backdrop: decoder MFT outputs:%s",
+                               AnimUtf8ToWide(offeredLog).c_str());
+                        for (const auto& pref : prefs) {
+                            for (const OfferedType& o : offered) {
+                                if (!IsEqualGUID(o.subtype, *pref.guid)) continue;
+                                const HRESULT setHr = reader->SetCurrentMediaType(
+                                    MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, o.type.Get());
+                                if (SUCCEEDED(setHr)) {
+                                    outFmt = pref.fmt;
+                                } else {
+                                    Wh_Log(L"Animated backdrop: decoder-offered type rejected 0x%08lx",
+                                           static_cast<unsigned long>(setHr));
+                                }
+                                break;
+                            }
+                            if (outFmt != AnimOutFmt::None) break;
+                        }
+                    }
+                    for (UINT32 ai = 0; ai < actCount; ++ai) acts[ai]->Release();
+                    CoTaskMemFree(acts);
+                } else {
+                    Wh_Log(L"Animated backdrop: MFTEnumEx failed 0x%08lx",
+                           static_cast<unsigned long>(enumHr));
+                }
+            }
+            if (outFmt == AnimOutFmt::None) {
+                GUID nowSubtype{};
+                ComPtr<IMFMediaType> nowType;
+                if (SUCCEEDED(reader->GetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, &nowType)) && nowType &&
+                    SUCCEEDED(nowType->GetGUID(kAnimMtSubtype, &nowSubtype))) {
+                    if (IsEqualGUID(nowSubtype, kAnimSubtypeRgb32)) outFmt = AnimOutFmt::Rgb32;
+                    else if (IsEqualGUID(nowSubtype, kAnimSubtypeNv12)) outFmt = AnimOutFmt::Nv12;
+                    else if (IsEqualGUID(nowSubtype, kAnimSubtypeNv21)) outFmt = AnimOutFmt::Nv21;
+                    else if (IsEqualGUID(nowSubtype, kAnimSubtypeYv12)) outFmt = AnimOutFmt::Yv12;
+                    else if (IsEqualGUID(nowSubtype, kAnimSubtypeI420) ||
+                             IsEqualGUID(nowSubtype, kAnimSubtypeIyuv)) outFmt = AnimOutFmt::I420;
+                    else if (IsEqualGUID(nowSubtype, kAnimSubtypeYuy2)) outFmt = AnimOutFmt::Yuy2;
+                }
+            }
+        }
+        if (outFmt == AnimOutFmt::None) {
+            Wh_Log(L"Animated backdrop: unsupported output format (none we can convert)");
+            break;
+        }
+        Wh_Log(L"Animated backdrop: output format %s",
+               outFmt == AnimOutFmt::Rgb32 ? L"RGB32"
+               : outFmt == AnimOutFmt::Nv12 ? L"NV12"
+               : outFmt == AnimOutFmt::Nv21 ? L"NV21"
+               : outFmt == AnimOutFmt::Yv12 ? L"YV12"
+               : outFmt == AnimOutFmt::I420 ? L"I420"
+                                              : L"YUY2");
+
+        // RGB32 output from the reader is tightly packed DIB rows (pitch is
+        // always frameW*4), top-down.
+        const size_t pitch = static_cast<size_t>(frameW) * 4;
+
+        std::vector<uint8_t> framePx(static_cast<size_t>(frameW) * frameH * 4);
+        auto loopStart = std::chrono::steady_clock::now();
+        bool haveBase = false;
+        LONGLONG basePts = 0;
+
+        while (!cancel.load()) {
+            DWORD flags = 0;
+            DWORD actualIndex = 0;
+            LONGLONG pts = 0;
+            ComPtr<IMFSample> sample;
+            const HRESULT hr = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                                  &actualIndex, &flags, &pts, &sample);
+            if (FAILED(hr)) {
+                Wh_Log(L"Animated backdrop: ReadSample failed 0x%08lx",
+                       static_cast<unsigned long>(hr));
+                keepLooping = false;
+                break;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+            if (!sample) continue;
+
+            const auto nowTc = std::chrono::steady_clock::now();
+            if (!haveBase) {
+                haveBase = true;
+                basePts = pts;
+                loopStart = nowTc;
+            }
+            const auto elapsed = std::chrono::milliseconds((pts - basePts) / 10000);
+            const auto due = loopStart + elapsed;
+            if (due > nowTc) {
+                std::this_thread::sleep_until(due);
+            } else if (nowTc > due + std::chrono::milliseconds(300)) {
+                // Decode fell badly behind: resync instead of bursting frames.
+                loopStart = nowTc - elapsed;
+            }
+
+            ComPtr<IMFMediaBuffer> buf;
+            if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) continue;
+            // Prefer the 2D buffer's real stride; fall back to packed rows.
+            BYTE* data = nullptr;
+            LONG pitchSigned = static_cast<LONG>(pitch);
+            if (outFmt == AnimOutFmt::Yuy2) pitchSigned = static_cast<LONG>(frameW) * 2;
+            else if (outFmt != AnimOutFmt::Rgb32) pitchSigned = static_cast<LONG>(frameW);
+            ComPtr<IMF2DBuffer> buf2d;
+            bool locked2d = false;
+            if (SUCCEEDED(buf->QueryInterface(IID_PPV_ARGS(&buf2d))) && buf2d) {
+                locked2d = SUCCEEDED(buf2d->Lock2D(&data, &pitchSigned));
+            }
+            BYTE* lockPtr = nullptr;
+            DWORD maxLen = 0, curLen = 0;
+            if (!locked2d) {
+                if (FAILED(buf->Lock(&lockPtr, &maxLen, &curLen)) || !lockPtr) continue;
+                data = lockPtr;
+            }
+            const bool bottomUp = pitchSigned < 0;
+            const size_t rowPitch = bottomUp ? static_cast<size_t>(-pitchSigned)
+                                             : static_cast<size_t>(pitchSigned);
+            const auto writePx = [](BYTE* px, int yy, int u, int v) {
+                const int c = yy - 16, d = u - 128, e = v - 128;
+                px[0] = static_cast<BYTE>(std::clamp((298 * c + 516 * d + 128) >> 8, 0, 255));
+                px[1] = static_cast<BYTE>(std::clamp((298 * c - 100 * d - 208 * e + 128) >> 8, 0, 255));
+                px[2] = static_cast<BYTE>(std::clamp((298 * c + 409 * e + 128) >> 8, 0, 255));
+                px[3] = 255;
+            };
+            if (outFmt == AnimOutFmt::Rgb32) {
+                if (rowPitch >= static_cast<size_t>(frameW) * 4) {
+                    for (UINT y = 0; y < frameH; ++y) {
+                        const BYTE* srcRow = data + (bottomUp ? (frameH - 1 - y) : y) * rowPitch;
+                        BYTE* dstRow = framePx.data() + static_cast<size_t>(y) * frameW * 4;
+                        for (UINT x = 0; x < frameW; ++x) {
+                            const size_t o = static_cast<size_t>(x) * 4;
+                            dstRow[o + 0] = srcRow[o + 0];  // B (DIB order)
+                            dstRow[o + 1] = srcRow[o + 1];  // G
+                            dstRow[o + 2] = srcRow[o + 2];  // R
+                            dstRow[o + 3] = 255;
+                        }
+                    }
+                }
+            } else if (outFmt == AnimOutFmt::Nv12 || outFmt == AnimOutFmt::Nv21) {
+                // Semi-planar interleaved chroma (U first for NV12, V first
+                // for NV21), same row pitch for both planes.
+                if (rowPitch >= frameW) {
+                    const BYTE* yPlane = data;
+                    const BYTE* uvPlane = data + rowPitch * frameH;
+                    for (UINT y = 0; y < frameH; ++y) {
+                        const UINT srcY = bottomUp ? (frameH - 1 - y) : y;
+                        const BYTE* yRow = yPlane + static_cast<size_t>(srcY) * rowPitch;
+                        const BYTE* uvRow = uvPlane + static_cast<size_t>(srcY / 2) * rowPitch;
+                        BYTE* dstRow = framePx.data() + static_cast<size_t>(y) * frameW * 4;
+                        for (UINT x = 0; x < frameW; ++x) {
+                            const size_t uvOff = (x & ~1u);
+                            const int first = uvRow[uvOff];
+                            const int second = uvRow[uvOff + 1];
+                            const int u = outFmt == AnimOutFmt::Nv12 ? first : second;
+                            const int v = outFmt == AnimOutFmt::Nv12 ? second : first;
+                            writePx(dstRow + static_cast<size_t>(x) * 4, yRow[x], u, v);
+                        }
+                    }
+                }
+            } else if (outFmt == AnimOutFmt::Yv12 || outFmt == AnimOutFmt::I420) {
+                // Planar: Y plane, then two chroma planes at half pitch.
+                // YV12 is Y,V,U; I420/IYUV is Y,U,V.
+                const size_t chromaPitch = rowPitch / 2;
+                if (rowPitch >= frameW && chromaPitch >= frameW / 2) {
+                    const BYTE* yPlane = data;
+                    const BYTE* chroma1 = data + rowPitch * frameH;
+                    const BYTE* chroma2 = chroma1 + chromaPitch * (frameH / 2);
+                    for (UINT y = 0; y < frameH; ++y) {
+                        const UINT srcY = bottomUp ? (frameH - 1 - y) : y;
+                        const BYTE* yRow = yPlane + static_cast<size_t>(srcY) * rowPitch;
+                        const BYTE* ch1Row = chroma1 + static_cast<size_t>(srcY / 2) * chromaPitch;
+                        const BYTE* ch2Row = chroma2 + static_cast<size_t>(srcY / 2) * chromaPitch;
+                        BYTE* dstRow = framePx.data() + static_cast<size_t>(y) * frameW * 4;
+                        for (UINT x = 0; x < frameW; ++x) {
+                            const int c1 = ch1Row[x / 2];
+                            const int c2 = ch2Row[x / 2];
+                            const int u = outFmt == AnimOutFmt::Yv12 ? c2 : c1;
+                            const int v = outFmt == AnimOutFmt::Yv12 ? c1 : c2;
+                            writePx(dstRow + static_cast<size_t>(x) * 4, yRow[x], u, v);
+                        }
+                    }
+                }
+            } else if (outFmt == AnimOutFmt::Yuy2) {
+                // Packed YUYV: Y0 U Y1 V per pixel pair.
+                if (rowPitch >= static_cast<size_t>(frameW) * 2) {
+                    for (UINT y = 0; y < frameH; ++y) {
+                        const BYTE* srcRow = data + (bottomUp ? (frameH - 1 - y) : y) * rowPitch;
+                        BYTE* dstRow = framePx.data() + static_cast<size_t>(y) * frameW * 4;
+                        for (UINT x = 0; x < frameW; ++x) {
+                            const BYTE* px = srcRow + static_cast<size_t>(x) * 2;
+                            const BYTE* pair = srcRow + static_cast<size_t>(x & ~1u) * 2;
+                            writePx(dstRow + static_cast<size_t>(x) * 4, px[0], pair[1], pair[3]);
+                        }
+                    }
+                }
+            }
+            if (locked2d) buf2d->Unlock2D(); else buf->Unlock();
+            if (cancel.load()) break;
+            {
+                std::lock_guard lock(shared->mutex);
+                shared->frameBgra = framePx;
+                shared->frameW = frameW;
+                shared->frameH = frameH;
+                ++shared->seq;
+                shared->ready = true;
+            }
+            readyEver = true;
+        }
+    }
+
+    mf.shutdown();
+    if (coInit) CoUninitialize();
+    return readyEver;
+}
+
+void AnimArtWorkerMain(std::wstring artist, std::wstring album, AnimatedArtSharedPtr shared) {
+    const auto markFailed = [&]() {
+        std::lock_guard lock(shared->mutex);
+        shared->failed = true;
+    };
+    if (shared->cancel->load()) return;
+    std::wstring masterUrl;
+    if (!AnimResolveMasterUrl(artist, album, masterUrl)) { markFailed(); return; }
+    const std::wstring dir = LyricsCache::CacheDir(true) + L"\\animated";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring filePath;
+    if (shared->cancel->load() ||
+        !AnimDownloadClip(masterUrl, dir, *shared->cancel, filePath)) {
+        markFailed();
+        return;
+    }
+    Wh_Log(L"Animated backdrop: playing %s", filePath.c_str());
+    if (!AnimDecodeLoop(filePath, shared)) markFailed();
+}
+
+namespace LyricsCache {
 
 // ---- memory layer ---------------------------------------------------------------
 // MRU at the back. 30 entries, so linear scans are free.
@@ -15954,6 +16769,7 @@ const SetRowDef kSetRows[] = {
     {L"Calendar accent", SET_SEGMENTED, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Text size", SET_SLIDER, L"Set.Themes.TextScale", 0, nullptr, nullptr, &Settings::textScale, nullptr, false, 0.7f, 1.6f, 0, 100, L"%"},
     {L"Album art backdrop", SET_TOGGLE, L"Set.Themes.AlbumArtBackdrop", 0, &Settings::artBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Animated backdrop", SET_TOGGLE, L"Set.Themes.AnimatedBackdrop", 0, &Settings::animatedBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
     {L"Backdrop blur", SET_SLIDER, L"Set.Themes.AlbumArtBlur", 0, nullptr, nullptr, &Settings::artBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
     {L"Material depth", SET_TOGGLE, L"Set.Themes.MaterialDepth", 0, &Settings::materialDepth, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -21515,6 +22331,8 @@ class Renderer {
         // transparency slider; DrawPillSurface combines the two.
         pillBgColor_ = settings.pillBgColor;
         frameArt_ = artLive ? state.media.art : PixelsRef{};
+        animSrcArtist_ = artLive ? state.media.artist : std::wstring{};
+        animSrcAlbum_ = artLive ? state.media.albumTitle : std::wstring{};
 
 
         D2D1_COLOR_F tintColor = D2D1::ColorF(0.010f, 0.010f, 0.012f, 0.72f);
@@ -22442,11 +23260,95 @@ class Renderer {
         return artBackdropBitmap_.Get();
     }
 
+    void StopAnimatedArt() {
+        if (animArt_) {
+            animArt_->cancel->store(true);
+            animArt_.reset();
+        }
+        animArtKey_.clear();
+        animArtDrawnSeq_ = 0;
+        animArtBitmap_.Reset();
+    }
+
+    // Returns the current animated-backdrop bitmap, or nullptr to fall back
+    // to the static blurred cover. Starts/stops the background decode job as
+    // the track (artist+album key) changes; converts each newly published
+    // frame through the same cover-fit + blur as the static backdrop. The
+    // worker paces publishing to the clip's native frame rate, so playback
+    // here is simply "draw the latest frame".
+    ID2D1Bitmap* UpdateAnimatedArt(const Settings& settings) {
+        if (!settings.animatedBackdrop || !frameArt_) {
+            StopAnimatedArt();
+            return nullptr;
+        }
+        const std::string key = AnimNormalizeKey(AnimWideToUtf8(animSrcArtist_)) + "|" +
+                                AnimNormalizeKey(AnimWideToUtf8(animSrcAlbum_));
+        if (key != animArtKey_) {
+            StopAnimatedArt();
+            animArtKey_ = key;
+            if (animSrcArtist_.empty() || animSrcAlbum_.empty()) return nullptr;
+            auto shared = std::make_shared<AnimatedArtShared>();
+            animArt_ = shared;
+            const std::wstring artist = animSrcArtist_;
+            const std::wstring album = animSrcAlbum_;
+            RunDetached([shared, artist, album]() {
+                AnimArtWorkerMain(artist, album, shared);
+            });
+        }
+        if (!animArt_) return nullptr;
+
+        bool failed = false, ready = false;
+        uint64_t seq = 0;
+        std::vector<uint8_t> pixels;
+        UINT fw = 0, fh = 0;
+        {
+            std::lock_guard lock(animArt_->mutex);
+            failed = animArt_->failed;
+            ready = animArt_->ready;
+            seq = animArt_->seq;
+            if (ready && seq != animArtDrawnSeq_) {
+                pixels = animArt_->frameBgra;
+                fw = animArt_->frameW;
+                fh = animArt_->frameH;
+            }
+        }
+        if (failed && !ready) return nullptr;
+
+        if (!pixels.empty() && fw > 0 && fh > 0) {
+            BitmapPixels frame;
+            frame.bgra = std::move(pixels);
+            frame.width = fw;
+            frame.height = fh;
+            std::vector<uint8_t> work;
+            if (BuildArtBgPixels(frame, work)) {
+                const int r = static_cast<int>(std::lround(
+                    Clamp(settings.artBackdropBlur, 0.0f, 60.0f) * kArtBgScale));
+                if (r > 0) {
+                    std::vector<uint8_t> tmp(work.size());
+                    for (int pass = 0; pass < 3; ++pass) {
+                        ArtBgBoxBlur(work, kArtBgW, kArtBgH, r, true, tmp);
+                        ArtBgBoxBlur(work, kArtBgW, kArtBgH, r, false, tmp);
+                    }
+                }
+                D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                ComPtr<ID2D1Bitmap> bmp;
+                if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(kArtBgW, kArtBgH), work.data(),
+                                                    kArtBgW * 4, &props, &bmp)) && bmp) {
+                    animArtBitmap_ = bmp;
+                    animArtDrawnSeq_ = seq;
+                }
+            }
+        }
+        return animArtBitmap_ ? animArtBitmap_.Get() : nullptr;
+    }
+
     // Painted between the base fill and the depth/bloom/contour passes, so it
     // sits under every piece of content and never covers the contour stroke.
     void DrawArtBackdrop(D2D1_RECT_F rect, float radius, const Settings& settings) {
         if (!settings.artBackdrop || settings.artBackdropOpacity <= 0.0f || !frameArt_) {
             artBackdropShown_ = false;
+            StopAnimatedArt();
             return;
         }
         // The blurred album-art backdrop fills every expanded surface (the
@@ -22458,7 +23360,8 @@ class Renderer {
         const float alpha = settings.artBackdropOpacity * reveal * settingsOpacity_;
         artBackdropShown_ = alpha > 0.005f;
         if (alpha <= 0.005f) return;
-        ID2D1Bitmap* bmp = EnsureArtBackdrop(*frameArt_, settings.artBackdropBlur);
+        ID2D1Bitmap* bmp = UpdateAnimatedArt(settings);
+        if (!bmp) bmp = EnsureArtBackdrop(*frameArt_, settings.artBackdropBlur);
         if (!bmp) {
             artBackdropShown_ = false;
             return;
@@ -24450,6 +25353,44 @@ class Renderer {
             // chat: centred rows, anchored to the top.
             const D2D1_RECT_F timerRect = chatRect;
 
+            // Exit absorb (user request): same 120->56px shrink window as
+            // expandedAlpha above. While shrinking, absorbT_ is a pure
+            // function of dashHeight so the pull tracks the size spring
+            // exactly; while growing it relaxes to 0 (expand unchanged,
+            // hover-interrupt mid-collapse un-absorbs with no pop). The
+            // existing dashFadeLayer supplies the fade; this adds scale.
+            {
+                const float absorbSizeT = Clamp((dashHeight - 56.0f) / 96.0f, 0.0f, 1.0f);
+                if (absorbPrevH_ < 0.0f) absorbPrevH_ = dashHeight;
+                const double adt0 = (absorbLastNow_ > 0.0 && now > absorbLastNow_)
+                                        ? now - absorbLastNow_ : 0.016;
+                if (dashHeight < absorbPrevH_ - 0.05f) {
+                    // Fast attack (25ms) toward the size-derived value: tracks
+                    // the spring closely, no pop where the window engages.
+                    const float sizeAbsorb = 1.0f - absorbSizeT;
+                    absorbT_ += (sizeAbsorb - absorbT_) *
+                                (1.0f - std::exp(-static_cast<float>(adt0) / 0.025f));
+                } else {
+                    absorbT_ += (0.0f - absorbT_) * (1.0f - std::exp(-adt0 / 0.10));
+                    if (absorbT_ < 0.002f) absorbT_ = 0.0f;
+                }
+                absorbPrevH_ = dashHeight;
+                absorbLastNow_ = now;
+            }
+            D2D1_MATRIX_3X2_F absorbBase{};
+            bool absorbPushed = false;
+            if (!chatMini && absorbT_ > 0.004f) {
+                const float shaped = SmoothFade(Clamp(absorbT_ * 1.35f, 0.0f, 1.0f));
+                const float asx = 1.0f - 0.45f * shaped;  // -> 0.55x at full absorb
+                const float asy = 1.0f - 0.52f * shaped;  // -> 0.48x (soft squash)
+                target_->GetTransform(&absorbBase);
+                const D2D1_POINT_2F absorbCenter = D2D1::Point2F(
+                    (rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
+                target_->SetTransform(
+                    D2D1::Matrix3x2F::Scale(asx, asy, absorbCenter) * absorbBase);
+                absorbPushed = true;
+            }
+
             DrawTabTransition(1, tabIdx, activeTabs, fullRect, now, [&](int activeTabId) {
                 if (activeTabId == 0) DrawTimeDashboard(state, fullRect, settings, now, scale, local);
                 else if (activeTabId == 1) DrawEmptyPlayer(contentRect, settings);
@@ -24459,6 +25400,9 @@ class Renderer {
                 else if (activeTabId == 6) DrawAiDashboard(state, chatRect, settings, now);
                 else if (activeTabId == 7) DrawTimerDashboard(state, timerRect, settings, now);
             });
+            if (absorbPushed) {
+                target_->SetTransform(absorbBase);
+            }
 
             // Publish the chat's hit box once every tab has finished drawing: while a
             // transition runs the neighbouring tab is painted too and republishes the
@@ -28653,7 +29597,45 @@ class Renderer {
             }
             };  // end drawTabContent
 
+            // Exit absorb for the expanded player/tabs (same feel as the
+            // idle surface): pulled toward the pill centre while shrinking,
+            // inside this expanded layer only; the shared art pass and the
+            // collapsed pill below are untouched.
+            {
+                const float absorbSizeT = Clamp((height - 60.0f) / 96.0f, 0.0f, 1.0f);
+                if (absorbMediaPrevH_ < 0.0f) absorbMediaPrevH_ = height;
+                const double adt0 = (absorbMediaLastNow_ > 0.0 && now > absorbMediaLastNow_)
+                                        ? now - absorbMediaLastNow_ : 0.016;
+                if (height < absorbMediaPrevH_ - 0.05f) {
+                    const float sizeAbsorb = 1.0f - absorbSizeT;
+                    absorbMediaT_ += (sizeAbsorb - absorbMediaT_) *
+                                     (1.0f - std::exp(-static_cast<float>(adt0) / 0.025f));
+                } else {
+                    absorbMediaT_ += (0.0f - absorbMediaT_) *
+                                     (1.0f - std::exp(-adt0 / 0.10));
+                    if (absorbMediaT_ < 0.002f) absorbMediaT_ = 0.0f;
+                }
+                absorbMediaPrevH_ = height;
+                absorbMediaLastNow_ = now;
+            }
+            D2D1_MATRIX_3X2_F absorbMediaBase{};
+            bool absorbMediaPushed = false;
+            if (!miniChat && absorbMediaT_ > 0.004f) {
+                const float shapedM = SmoothStep01(Clamp(absorbMediaT_ * 1.35f, 0.0f, 1.0f));
+                const float asxM = 1.0f - 0.45f * shapedM;  // -> 0.55x at full absorb
+                const float asyM = 1.0f - 0.52f * shapedM;  // -> 0.48x (soft squash)
+                target_->GetTransform(&absorbMediaBase);
+                const D2D1_POINT_2F absorbMediaCenter = D2D1::Point2F(
+                    (rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
+                target_->SetTransform(
+                    D2D1::Matrix3x2F::Scale(asxM, asyM, absorbMediaCenter) * absorbMediaBase);
+                absorbMediaPushed = true;
+            }
+
             DrawTabTransition(0, tabIdx, activeTabs, contentRect, now, drawTabContent);
+            if (absorbMediaPushed) {
+                target_->SetTransform(absorbMediaBase);
+            }
             if (!ChatMiniMode()) DrawDock(rect, settings, tabIdx, activeTabs);
 
             target_->PopLayer();
@@ -32621,6 +33603,12 @@ class Renderer {
     ComPtr<ID2D1Bitmap> artBitmap_;
     PixelsRef frameArt_;
     ComPtr<ID2D1Bitmap> artBackdropBitmap_;
+    // Animated backdrop job (Apple motion artwork, streamed by a worker).
+    AnimatedArtSharedPtr animArt_;
+    std::string animArtKey_;
+    std::wstring animSrcArtist_, animSrcAlbum_;
+    uint64_t animArtDrawnSeq_ = 0;
+    ComPtr<ID2D1Bitmap> animArtBitmap_;
     uint64_t artBackdropKey_ = 0;
     uint64_t artBackdropHashGen_ = 0;
     uint64_t artBackdropHash_ = 0;
@@ -32837,6 +33825,15 @@ class Renderer {
     double       morphStart_ = 0.0;
     float        morphDir_ = 1.0f;      // +1 = incoming slides from the right, -1 = left
     ComPtr<ID2D1Layer> morphLayer_;
+
+    // Exit absorb: 0..1 pull of tab content toward the pill centre while
+    // the card collapses (see DrawIdleDashboard). Paint-time only.
+    float        absorbT_ = 0.0f;
+    float        absorbPrevH_ = -1.0f;   // last dashHeight (shrink detection)
+    double       absorbLastNow_ = -1.0;  // last frame time (decay while growing)
+    float        absorbMediaT_ = 0.0f;       // same exit absorb, expanded media player
+    float        absorbMediaPrevH_ = -1.0f;
+    double       absorbMediaLastNow_ = -1.0;
 
     // Timer tab action row: cubic-eased 0..1 mix between the single Start pill
     // and the Pause/Resume + Stop pair. Paint-time only; the labels are
