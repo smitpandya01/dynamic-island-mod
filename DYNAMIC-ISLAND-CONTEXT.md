@@ -1033,7 +1033,27 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
-### Chroma pitchHeight fix (compile 0/0, pending PASS)
+### Perf B1: continuous-redraw gate + 30fps settled cap (compile 0/0, PASS)
+- While music played, continuousAnimation forced full redraws at 60fps
+  even when nothing changed. Settled continuous rate capped at 30fps
+  (springs keep full rate), and the forced frame is skipped while a
+  hash of the visual state (displayed spec bands, position 0.1s
+  quantum, animated-art seq, title/artist, playing) is unchanged —
+  the 16ms idle poll renders the moment anything moves. Never gated:
+  transient/countdown pills, spring motion, paint anims, long-title
+  marquees (expanded/pinned). Gate bands use the draw path's freshness
+  rule. Patch scripts `fix_perf_continuous_gate.py`,
+  `fix_perf_continuous_gate_fix1.py`.
+
+### Cleanup Phase A: variant dump removed (compile 0/0, PASS)
+- Removed the per-resolve playlist variant dump log (diagnostic served
+  its purpose: picker redesign data). Kept: picked-variant, matched
+  query, mismatch/failure, and pitch proof logs. Stale picker header
+  comment corrected to the bandwidth-cap rule. No behavior change.
+  Patch script `fix_cleanup_variant_dump.py`. (Previous pile committed
+  as 7411ccb before this cleanup.)
+
+### Chroma pitchHeight fix (compile 0/0, PASS)
 - Color layer shifted below luma on padded tiers only (486p pitch 512,
   1080p pitch 1088; 768/960 exact → clean): decoder allocates planes
   pitch-aligned in height too, so chroma starts at pitch*pitchHeight,

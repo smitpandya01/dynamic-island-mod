@@ -8580,10 +8580,11 @@ std::wstring AnimResolveAgainst(const std::wstring& baseUrl, const std::string& 
     return origin + (lastSlash == std::wstring::npos ? L"/" : path.substr(0, lastSlash + 1)) + r;
 }
 
-// H.264 variant of a master playlist picked by the quality preset
-// (0=lowest bandwidth, the historical default; 1=median; 2=highest).
-// The backdrop is blurred and faded, so the lowest tier is plenty and
-// downloads stay tiny.
+// H.264 variant of a master playlist picked by the quality preset's
+// bandwidth cap (360p<=1.2M / 480p<=2.5M / 720p<=5.5M): highest
+// bandwidth under the cap. Playlist tiers are bitrate-starved at their
+// nominal heights, so bandwidth - not resolution - is the quality
+// currency; nearest-height is the no-BANDWIDTH fallback.
 bool AnimChooseVariant(const std::string& masterText, const std::wstring& masterUrl,
                        std::wstring& outUrl, int quality, int& outHeight,
                        long long& outBandwidth) {
@@ -8624,14 +8625,6 @@ bool AnimChooseVariant(const std::string& masterText, const std::wstring& master
         for (const Variant& v : variants) pool.push_back(&v);
     }
     if (pool.empty()) return false;
-    {
-        std::string dump;
-        for (const Variant& v : variants) {
-            dump += std::to_string(v.height) + (v.avc ? "p(avc," : "p(other,") +
-                    std::to_string(v.bandwidth / 1000) + "k) ";
-        }
-        Wh_Log(L"Animated backdrop: playlist variants %s", AnimUtf8ToWide(dump).c_str());
-    }
     // Bandwidth caps per preset (labels stay 360p/480p/720p): tiers are
     // bitrate-starved at their nominal heights and same-height
     // duplicates exist at several bitrates, so pick the highest
@@ -33075,6 +33068,7 @@ class Renderer {
     }
 
     bool IsMorphAnimating() const { return morphActive_; }
+    uint64_t AnimArtSeq() const { return animArtDrawnSeq_; }  // perf gate: animated-art frame counter
 
    private:
     // Body / example text after being fitted to its line cap, plus measured heights.
@@ -37401,7 +37395,50 @@ DWORD WINAPI RenderThreadProc(void*) {
             (countdownBarsOn && (hasCountdownBar(primary.kind) ||
                                  (secondary && hasCountdownBar(secondary->kind))));
         if (continuousAnimation) {
-            needsRender = true;
+            // Perf gate: skip the forced frame while the visual state
+            // is unchanged (quiet passage, paused-but-hovered). The
+            // 16ms idle poll rechecks and renders the moment anything
+            // moves. Never gated: transient/countdown pills, spring
+            // motion, paint-time anims, long-title marquees.
+            const bool sprMoving =
+                std::fabs(widthSpring.value - widthSpring.target) > 0.5f ||
+                std::fabs(heightSpring.value - heightSpring.target) > 0.5f ||
+                std::fabs(widthSpring.velocity) > 0.5f ||
+                std::fabs(heightSpring.velocity) > 0.5f;
+            const bool gateable =
+                mediaAnimating && !sprMoving && now >= renderer.PaintAnimUntil() &&
+                !isTransientPill(primary.kind) &&
+                !(secondary && isTransientPill(secondary->kind)) &&
+                !(countdownBarsOn && (hasCountdownBar(primary.kind) ||
+                                      (secondary && hasCountdownBar(secondary->kind)))) &&
+                !((isHoverExpanded || pinned) &&
+                  (snapshot.media.title.size() + snapshot.media.artist.size() > 40));
+            bool quiet = false;
+            if (gateable) {
+                static uint64_t lastAnimHash = 0;
+                static bool haveAnimHash = false;
+                uint64_t h = 1469598103934665603ull;
+                auto mixv = [&h](uint64_t v) {
+                    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                };
+                mixv(snapshot.media.playing ? 1ull : 0ull);
+                const bool specFresh = snapshot.specUpdatedAt >= 0.0 &&
+                                       (now - snapshot.specUpdatedAt) < 0.25;
+                for (float b : snapshot.specBands) {
+                    mixv(static_cast<uint64_t>(Clamp((specFresh ? b : 0.0f) * 64.0f, 0.0f, 64.0f)));
+                }
+                mixv(static_cast<uint64_t>(snapshot.media.positionTicks / 1000000));
+                mixv(renderer.AnimArtSeq());
+                for (wchar_t c : snapshot.media.title) mixv(static_cast<uint64_t>(c));
+                for (wchar_t c : snapshot.media.artist) mixv(static_cast<uint64_t>(c));
+                if (haveAnimHash && h == lastAnimHash) {
+                    quiet = true;
+                } else {
+                    lastAnimHash = h;
+                    haveAnimHash = true;
+                }
+            }
+            if (!quiet) needsRender = true;
         }
 
         // Paint-time animations (chat bubble springs, the typing matrix, the dock
@@ -37611,7 +37648,9 @@ DWORD WINAPI RenderThreadProc(void*) {
             g_tabAnimating.load(std::memory_order_relaxed);
 
         if (continuousAnimation && !springsAnimating) {
-            constexpr double kContinuousFrameMs = 1000.0 / 60.0;
+            // 30fps is enough for bars/scrubber/art that are already
+            // low-passed visually; springs keep the full rate above.
+            constexpr double kContinuousFrameMs = 1000.0 / 30.0;
             targetFrameMs = std::max(targetFrameMs, kContinuousFrameMs);
         }
 
