@@ -1,3 +1,4 @@
 # raw imported symbol library — only icons/ matters, keep repo lean
 symbols/
 .zcode/
+icons/

@@ -1033,6 +1033,13 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### v1.0.0: version reset + repo cleanup (compile 0/0)
+- @version reset to 1.0.0; old v1.5.x tags/releases removed.
+- icons/ untracked (git rm --cached, files stay local): the 67
+  SVGs are source assets already baked into DynamicIsland.cpp as
+  path data; nothing loads them at runtime. Added to .gitignore.
+  Patch script `fix_version_reset.py`.
+
 ### v1.5.4: screenshot table order (compile 0/0)
 - Screenshot gallery rebuilt as one markdown table (View |
   Screenshot | Description) ordered Home -> dock tabs (media,

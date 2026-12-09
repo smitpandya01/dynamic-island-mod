@@ -2,7 +2,7 @@
 // @id              dynamic-island-for-windows  
 // @name            Dynamic Island for Windows
 // @description     A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
-// @version         1.5.4
+// @version         1.0.0
 // @author          Smit Pandya
 // @github          https://github.com/smitpandya01
 // @include         windhawk.exe
