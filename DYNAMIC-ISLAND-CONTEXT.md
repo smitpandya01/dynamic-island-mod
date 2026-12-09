@@ -1033,6 +1033,20 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### FPS 60 in action + chat text selection (compile 0/0, pending PASS)
+- Settled continuous cap 30 -> 60fps; change-gate band buckets
+  64 -> 255 (bars no longer step). Gate retained for quiet parts.
+- Chat bubbles support text selection: drag inside a bubble
+  (assistant markdown-stripped text or user text), double-click
+  selects a word, Ctrl+C copies when a bubble selection is
+  active (composer copy unchanged otherwise). Hit data
+  (box/layout/plain text) published per frame from
+  DrawChatTranscript; highlight via HitTestTextRange metrics.
+  Two fix-forwards (dropped ui decl restored, isTextRange ->
+  length check). Patch scripts `fix_fps60.py`,
+  `fix_chat_text_select.py`, `fix_chat_select_fix1.py`,
+  `fix_chat_select_fix2.py`. Version stays 1.0.0.
+
 ### Store submission prep: new mod id (compile 0/0)
 - Windhawk submission research (official wiki + windhawk-mods
   rules): updates only by the original submitter, so this fork
