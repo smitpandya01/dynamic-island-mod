@@ -709,6 +709,15 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 
 ## 14. Changelog (newest first)
 
+### Store submission fixes: unique @name + PR template (compile 0/0, PASS)
+- Windhawk PR validation (#8546) failed on two items only (all
+  version compiles passed): @name "Dynamic Island for Windows"
+  collided with the existing dynamic-island-for-windows mod, and
+  the PR body lacked the template Mod authorship section.
+- @name renamed to "Dynamic Island" (unique vs store). PR body
+  restored with the full template + authorship disclosure
+  (submitter with AI assistance).
+
 ### FPS overhaul: vsync pacing, worker-side backdrop processing, even tab cadence (compile 0/0, PASS)
 - User report: mod felt ~30fps in action, worst on tab switches
   (144Hz display, Target FPS Auto). Temporary FPSDIAG frame-time
