@@ -576,6 +576,11 @@ writers remain because the DIWLIVE 1 save format carries it.
 
 | Area | State | Notes |
 |---|---|---|
+| Right-click context menu | **PASS** | grouped menu: Collapse & clear alerts, Focus Timer submenu, Media source (grayed when nothing to pick), dynamic Pause/Play media, checked Pin / Expand on Hover / Lyrics toggles (pin survives menu toggles), Island settings popup + Windhawk settings; lyrics-cache item removed (see top §14 entry) |
+| Mouse/trackpad wheel tab stepping | **PASS** | precise-delta tiers 300/600/1200 per gesture with 450 ms cooldown; mouse notch unchanged; no force-armed pending step under inertia (see top §14 entry) |
+| Alt+V clipboard reveal | **PASS** | 2 s temporary reveal, not the permanent pin; mouse engagement hands over to normal hover collapse, otherwise expires to the pill; manual pin untouched (see top §14 entry) |
+| Chat composer | **PASS** | grows to 5 lines (tab) / 4 (mini) with measured wrap height, Shift+Enter + paste keep breaks, capped corner radius, aligned send disc, click-to-place caret, Up/Down/Home/End by line, Ctrl+C/X/V; drag-select not implemented (see top §14 entry) |
+| Album-art tint sampling + lyrics strip spacing | **PASS** | saturation-weighted bucket winner with cover-average B/W fallback; 5-line strip de-crowded (pitch 28/19, far lines 0.62x) (see top §14 entry) |
 | Model / thinking pickers (small solid chips under the composer) | unverified | 20 px `DrawChatChip` pills, 11 px labels, **dropdown menus kept** (`DrawChatMenu` 20325 hangs off each chip) |
 | Dropdown panels | unverified | **solid** fill (base + 6% lift), single column, wheel + arrow scrolling, thin thumb, solid shadow; off-panel clicks/wheel close |
 | History page | unverified | last **15** chats (`kChatHistoryMax` 15), scrollable list, hovered row raises, accent dot on the newest, session index published per row |
@@ -663,6 +668,253 @@ writers remain because the DIWLIVE 1 save format carries it.
 ---
 
 ## 14. Changelog (newest first)
+
+### Right-click context menu rework (compile 0/0, PASS)
+- `ShowContextMenu` rebuilt in groups: Hide Island / "Collapse & clear alerts"
+  (was "Dismiss" -- clears transient alerts + folds the card, Hide removes the
+  island until the hotkey), Focus Timer + Media source submenus, new dynamic
+  Pause/Play media item (cmd 44, `SendMediaTransportCommand(1)`, grayed with
+  no media available), toggles, then Island settings + Open Windhawk settings.
+- Checkmarks now tell the truth: Pin expanded and Expand on Hover carry
+  MF_CHECKED (Expand shows the CURRENT mode, no more opposite-action label);
+  Lyrics label shortened to "Lyrics on collapsed island".
+- Media source submenu grayed when there is no source to pick (Auto-only).
+- "Island settings" (cmd 45) opens the mod's own popup via
+  `g_settingsWindow.Toggle()` (the dock gear path, not the Assistant-forced
+  helper). "Clear lyrics cache" removed from the menu (still in settings).
+- Menu toggles 11/13 preserve the pin across their LoadSettings reload
+  (`wasPinned11/13` restore + persist) -- previously any menu toggle unpinned.
+
+### Trackpad wheel tab-step tiers (compile 0/0, PASS)
+- Precise (trackpad) deltas no longer step a tab at one mouse notch: within a
+  gesture the thresholds escalate 300 (first step) / 600 (second) / 1200
+  (third onwards) of accumulated delta (`kTrackpadStepDelta` /
+  `...Sustained` / `...Deep`, `s_wheelStepsInGesture`), cooldown 450 ms
+  precise / 85 ms coarse. A tiny scroll stays put, a held scroll advances
+  calmly and cannot run to the end of the tab list, and inertia after
+  lift-off rarely earns extra steps.
+- The old forced pending step during cooldown is gone: the accumulator is
+  clamped to one pending step, never force-armed to +/-WHEEL_DELTA.
+- Overshoot remainder kept after a step; gesture resets on a >220 ms pause
+  or direction change (`s_wheelStepDir` covers the remainder==0 case).
+- Physical mouse notches unchanged (120 = one tab). Chat transcript, plain
+  lyrics and to-do list scrolling untouched this round.
+
+### Alt+V clipboard reveal auto-collapse (compile 0/0, PASS)
+- The clipboard hotkey no longer sets the permanent `g_pinnedExpanded`
+  latch (that kept the island expanded forever, and copying an item did not
+  clear it). It now arms a separate 2 s reveal
+  (`g_clipboardRevealActive` / `g_clipboardRevealUntil`), which the render
+  loop ORs into its pinned-like expansion decision.
+- Mouse reaches the island inside the window -> deadline cancels, click
+  expand re-arms, and normal hover behaviour takes over (stays up while
+  hovered, collapses on leave). Mouse never comes -> reveal expires and the
+  island collapses to the pill. The manual pin (double-click / menu) is a
+  separate latch and is untouched by the reveal lifecycle.
+
+### Chat composer: growing box + text editing basics (compile 0/0, PASS)
+- Growing composer: the painter measures the wrapped draft
+  (`BuildComposerLayout` / `MeasureChatComposerHeight`, published as
+  `g_chatComposerH` / `g_chatMiniInputH`) and both frames take the measured
+  height, so clicks/wheel always match the paint. Ask tab grows upward to
+  5 lines, expanded mini card downward to 4, launcher stays 1 line.
+  Shift+Enter and pasted paragraphs keep line breaks; past the cap the text
+  scrolls inside the box following the caret. Send disc is bottom-anchored
+  in its default spot at any height.
+- Corner radius capped at the one-line pill value (21 px tab / 18 px mini)
+  so a grown box keeps ordinary rounded corners, not a stadium capsule.
+  The send disc is centred on the chip (`chipCy`) like its arrow -- it was
+  drawn at field centre and split from the arrow when grown.
+- Click-to-place caret via the published painted layout
+  (`g_chatFieldLayout` + origin) using this SDK's HitTestPoint metrics form
+  (index = textPosition + trailing length). Up/Down move by line keeping
+  column (`ChatMoveCaretByLine`; Ctrl+Up/Down still scrolls the transcript),
+  Home/End go to the current line's edges (Ctrl = whole text), Ctrl+C copies
+  and Ctrl+X cuts the select-all draft. Mouse drag-select not included.
+
+### Chat legibility, paste, provider empty state (compile 0/0, PASS)
+- Placeholder and model/thinking chips use the primary ink
+  (`material_.textPrimary` at 0.60 / 0.80+hover) instead of the dim fixed
+  greys, so they stay readable on light tints.
+- Ctrl+V paste in the composer (`ReadClipboardText` + `ChatInsertText`).
+- Provider-not-configured empty state: a remote endpoint with no API key /
+  custom Authorization header (or unparsable base URL) shows a Connect
+  affordance that opens Settings on the Assistant category; local/LAN
+  endpoints count as configured. Based on configuration, not network probing.
+
+### Album-art tint + under-player lyrics spacing (compile 0/0, PASS)
+- Tint sampling fixed at the source (`DecodeImageBytesToPixels`): the
+  winner is now the largest saturation-weighted bucket count instead of the
+  most saturated pixel, and the B/W/no-colour fallback is the cover's own
+  average colour instead of default iOS blue -- card, dock and every tint
+  surface inherit the correction. (The separate Accent mode setting was
+  left as-is.)
+- Promoted lyrics strip de-crowded while keeping 5 lines:
+  `ImmersiveLayout::kLinePitch` 25 -> 28, `kOuterPitch` 14 -> 19, and the
+  far synced lines step down to 0.62x in `DrawUnderPlayerLyrics`.
+
+### Settings panel UI/UX Phase 1: search in title bar, controls polish (compile 0/0, pending PASS)
+- Search moved from the content header into the title bar right after
+  "Settings" (measured title width, 320px pill): focus card state, magnifier
+  glyph, clear (x) chip with its own hit action, same stateful caret-follow
+  viewport as fields. The content header keeps the category title + Reset,
+  and shows an "N matches" count while searching.
+- Reset chip: measured width with 14px side padding, 26px tall, placed after
+  the measured category title (long titles like "Media & Lyrics" no longer
+  clip), hover fill + "Reset this page to defaults" tooltip.
+- Modified dot now sits in a fixed gutter -- labels no longer jump sideways
+  when a value becomes modified. Section headers align to the label column
+  in the small dim face.
+- Choice chips 26px tall with a chevron affordance; stepper +/- get hover
+  circles and enlarged (28px) hit rects; slider thumbs get a ring and values
+  right-align; dropdown panel gains a hairline border + item hover highlight.
+- Sidebar footer keyboard hints (Ctrl+F / Tab / Esc); Esc closes the popup
+  (or an open menu) when not editing; info-icon hit area 12px -> 24px;
+  "No settings match your search" empty state.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_settings_ui_phase1.py`.
+
+### Settings keyboard abilities + native long-text scrolling (compile 0/0, pending PASS)
+- Long-text viewport is now stateful (scrollX in the edit state): the box
+  only scrolls when the caret would leave it (+20px margin). <- from the end
+  of a long string travels across the box first, then the text slides with
+  the caret at the edge -- the old shift=f(caretX) glued the caret to the
+  right edge while text slid underneath. PlaceEditCaret maps clicks through
+  the same stored offset.
+- Tab/Shift+Tab cycles the page's text fields (all matches while searching),
+  committing first and landing with the target selected.
+- Ctrl+X cut, Ctrl+Z undo / Ctrl+Y + Ctrl+Shift+Z redo (per-session snapshot
+  stack in the edit state, cleared on commit/cancel), Up=Home / Down=End,
+  Alt+Backspace/Delete word delete, Shift+wheel side-scrolls the open field
+  instead of committing.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_settings_keyboard.py`.
+
+### Settings text editing overhaul: wrong-row, real clear, caret/selection (compile 0/0, pending PASS)
+- Wrong-field saves when scrolled: BeginSettingsEdit/BeginAppListEdit got
+  `hit.row` (published index) instead of `virt = g_setRowIds[hit.row]`; the
+  slider commit (both WndProc copies) and WM_SETCURSOR had the same
+  published-as-virtual mixup. The editor now also captures `defIndex`
+  (stable kSetRows index) at Begin and commits/paints by def, immune to
+  virtual-row rebuilds.
+- Clearing a field now sticks: empty commit calls `Wh_DeleteValue` on the
+  Set.* override (writing "" never worked -- SetEffectiveString treats empty
+  as unset and the old value resurrected). Same for deleting every music app.
+- Reset page deletes overrides instead of copying YAML into them, so
+  Windhawk's own settings panel is unshadowed again afterwards.
+- Wh_Set*/Wh_DeleteValue failures now Wh_Log instead of silently snapping back.
+- Feel: click places the caret (PlaceEditCaret, same box geometry/shift as
+  the painter); Shift+arrow selection is painted; Ctrl+V replaces a range
+  selection and updates live search; mouse wheel commits an open edit first;
+  Begin* now SetFocus'es the popup.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_settings_textedit.py`.
+
+### Calendar header: DEC top-left, TUE 8 top-right (compile 0/0, pending PASS)
+- DEC now sits at the calendar group's top-left and TUE 8 at its top-right,
+  both leading/trailing in the same 14 px bold header format (`calHeaderFormat_`)
+  inside the header band. The overlap came from the TUE 8 rect still starting
+  at the pre-swap column origin; its hit box moved with it.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_calendar_header_swap.py`.
+
+### Calendar columns swapped: calendar left, to-do right (compile 0/0, pending PASS)
+- The month grid now occupies the left column (WED 9 left, DEC right); the TO-DO
+  header + `‹ › +` buttons and the to-do rows live on the right. Same sizes
+  (grid 226, gap 18, to-dos 236), card stays 520x220. The scrollbar moved into
+  the middle gutter. Painter and `CalendarHitTest` were mirrored together so
+  clicks still land on the pixels they were aimed at.
+- DEC still uses `boldTextFormat_` at 12 px while WED 9 uses `calHeaderFormat_`
+  at 14 px -- with both paragraph-CENTER they share a text-block centre, so the
+  baselines line up to the pixel (the earlier offset was paragraph top vs centre
+  in the same 26 px box).
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_calendar_swap.py`.
+
+### Calendar fix round 4: WED 9/DEC baseline, lighter nav stroke, natural caret (compile 0/0, pending PASS)
+- WED 9 now draws with DEC's own format (`calHeaderFormat_`, 14 px bold) in the
+  same header rect -- the smaller centred format was sitting a few px low.
+- Nav stroke 110 -> 55 (halfway between the thin fill and the first fat pass).
+- Caret: its layout is now **created** with the same WRAP + CENTER state as the
+  visible text (layouts snapshot the format at creation -- toggling the format
+  after creation changes nothing, which is why the caret drifted). It now sits on
+  the real insertion point on the correct line.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
+  `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
+
+### Home media pill widened 8px a side (compile 0/0, pending PASS)
+- Symptom: the home-tab media pill's "Play" carried the marquee right-edge
+  fade and train-scrolled like a long song name.
+- Root cause: `HomeChromeBuild` sized the pill exactly to the measured
+  text, so a metric hair flipped short text into overflow/marquee mode.
+- Fix: `kNowExtraW = 16` added to the pill width in `HomeChromeBuild`
+  (shared by painter + hit test). Centre anchoring unchanged (centred
+  case grows both sides via the wider width; left-anchored case shifts
+  the left edge out 8px, clamped). The 210px cap is unchanged, so long
+  titles still marquee. Patch script `fix_home_pill_widen.py`.
+
+### Mini bars frequency spectrum, dead classic spectrum deleted (compile 0/0, pending PASS)
+- The 5-bar mini waveform (`DrawMiniWaveform`, the only spectrum actually
+  drawn: collapsed pill, expanded header, cover overlay) is a true
+  frequency spectrum (supersedes the fixed-high, sine and adaptive-level
+  passes, all of which made every bar dance the same): `PushAudioChunks`
+  mono-mixdowns into a 2048-frame Hann window (hop 1024) and runs Goertzel
+  at 60/250/800/2500/6000 Hz, per-band peak-normalized (`specBandPeak`,
+  instant attack, `0.98`/publish decay) into `specBands[5]` +
+  `specUpdatedAt`. Draw maps bar i = band i with per-band display curves
+  (`0.15 + 0.80*clamp(gain*pow(band, exp))`, bell exponents
+  1.50/0.85/0.45/0.70/1.10 and gains 0.70/1.00/1.40/1.05/0.90: middle
+  (3rd) bar strongest, first bar lowest, bands still independent), with
+  a 0.25 s stale
+  fallback to the floor (silent/paused capture);
+  paused stays at resting `0.16`. The RMS `waveform[]` ring + `waveformPeak`
+  are now write-only from draw's side and await a cleanup round.
+- Deleted dead code: `DrawSpectrum` + `DrawWaveform` (classic 32 bars, no
+  caller) and their only state (`specT_`, `specDir_`, `specStart_`,
+  `specLastDrawn_`, plus the two resets in `CancelMediaChangeAnims`).
+  Patch scripts `fix_mini_bars_fixed_high.py`, `fix_mini_bars_060.py`,
+  `fix_mini_bars_wide_swing.py`, `fix_mini_bars_adaptive.py`,
+  `fix_mini_bars_spectrum.py`, `fix_mini_bars_band_curve.py`,
+  `fix_mini_bars_bell.py`; clang 0/0,
+  YAML parses, CRLF = 0.
+
+### Calendar fix round 3: tight gaps, fat nav icons (compile 0/0, pending PASS)
+- Gaps tightened: header -> weekday row is now 14 (`kDatesTopExtra` 30 -> 14) and
+  weekday -> dates is 6. The round-2 +16 put dates 30+18 below the header, which
+  read as a huge empty band under WED 9 / DEC.
+- Nav glyphs (`‹ › +`) are genuinely **thicker**: `DrawSymbol` strokes the filled
+  path outline fat (110 units = ~0.115 of glyph size, same colour) on top of the
+  fill. Scaling a filled path up never made it bolder -- the stroke does.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_calendar_fix3.py`.
+
+### Calendar fix round 2: dates below weekdays, plain TUE 8, short empty hint (compile 0/0, pending PASS)
+- The weekday row dropped by the extra header gap but `datesTop` did not, so the
+  weekday initials overlapped the first date row. `datesTop` now sits below the
+  weekday row in both the painter and `CalendarHitTest` (+16).
+- The TUE 8 label has **no pill plate** (the accent-tinted rounded rect read as a
+  background bug at that size) -- plain text only, same size/weight as DEC.
+- Empty state is the short "Tap + to add one." sitting under the TO-DO header
+  (centred in the first row slot, semibold, white 40 %).
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_calendar_fix2.py`.
+
+### Calendar polish: TODO header, TUE 8 pill, thicker nav, empty state, caret, add ease-in (compile 0/0, pending PASS)
+- Left header is now the word **TO-DO**; the pill above the month grid carries
+  today's real date ("TUE 8", text only, bold 12 px to match DEC) and still
+  snaps to today when clicked. `kDatesTopExtra` 20 -> 30 opens a little more
+  air between the header row and the weekday row below it.
+- Nav glyphs (`‹ › +`) are bigger: `DrawSymbol` scale 0.66 -> 0.88 of the
+  button (filled paths, so bigger reads bolder).
+- Empty state: semibold text at white 40 %, centred in the todo column.
+- Caret: drawn from the layout's own hit-test position at the layout origin
+  (the same point the text is painted from) -- no offset guesses, sits right
+  after empty text. Wrapped text was already natural.
+- New to-dos ease in over 0.32 s (fade + 6 px rise, clipped to the row slot);
+  skipped entirely when Windows animations are off. `TodoInputState::bornAt`
+  is stamped in `BeginNewTodoRow`.
+- clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch script
+  `fix_calendar_polish.py`.
 
 ### Ctrl ghost hardening: target-rect hit test, collapsed-pill ghost, chat block fix (compile 0/0, pending PASS)
 - Ghost hit-tests the spring **target** rect (+4 px pad) instead of the animated

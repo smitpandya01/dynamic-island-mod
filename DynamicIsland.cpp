@@ -572,7 +572,7 @@ namespace CalendarLayout {
     constexpr float kHeight = 220.0f;
     constexpr float kPadX = 20.0f;
     constexpr float kPadY = 16.0f;
-    constexpr float kLeftWidth = 236.0f;   // to-do column width
+    constexpr float kLeftWidth = 236.0f;   // to-do column width (right side; calendar takes the left)
     constexpr float kColGap = 18.0f;
     constexpr float kHeaderH = 26.0f;
     constexpr float kTodoRowH = 38.0f;   // two wrapped lines of to-do text
@@ -581,10 +581,10 @@ namespace CalendarLayout {
     // column). Shared by the painter and the hit test so they can never drift.
     constexpr float kBtnSize = 22.0f;
     constexpr float kBtnGap = 4.0f;
-    // Gap between the header row and the day/date rows below it.
-    constexpr float kDatesTopExtra = 20.0f;
-    // "Today" pill in the month-grid header. Snapping back to the real date used
-    // to require clicking the chevrons until you happened to land on it.
+    // Gap between the header row and the weekday row below it.
+    constexpr float kDatesTopExtra = 14.0f;
+    // Width reserved for the date pill above the month grid (today's date,
+    // e.g. "TUE 8"). Clicking it snaps back to today.
     constexpr float kTodayBtnW = 54.0f;
     // Rows the to-do column can show at once (4 at the default size). Shared by
     // the painter, the hit test and the scroll handler so the count can never
@@ -621,7 +621,7 @@ namespace ClipboardLayout {
     constexpr float kCardW = 184.0f;
     constexpr float kCardH = 150.0f;
     constexpr float kCardGap = 12.0f;
-    constexpr float kCardRadius = 12.0f;
+    constexpr float kCardRadius = 20.0f;
     // A 22px target is below a comfortable aim size; these grew to 26 and dim
     // themselves until the card is hovered (see DrawClipboardDashboard).
     constexpr float kBtnSize = 26.0f;
@@ -635,10 +635,17 @@ namespace ClipboardLayout {
     // Slim horizontal scrollbar under the cards. The cards end at
     // kPadY + kHeaderH + 6 + kCardH = 198, so the track lives in the free
     // 32px band below them.
-    constexpr float kScrollBarY = 205.0f;
-    constexpr float kScrollBarH = 3.0f;
+    constexpr float kScrollBarY = 209.0f;
+    constexpr float kScrollBarH = 6.0f;
     constexpr float kScrollBarHitPad = 7.0f;
     constexpr float kScrollBarMinThumb = 42.0f;
+    // Header filter tags (All / Pinned / Starred), fixed widths so the painter
+    // and the hit test lay out identical boxes without measuring text.
+    constexpr float kFilterH = 20.0f;
+    constexpr float kFilterW0 = 52.0f;   // ALL
+    constexpr float kFilterW1 = 76.0f;   // PINNED
+    constexpr float kFilterW2 = 84.0f;   // STARRED
+    constexpr float kFilterGap = 5.0f;
 }
 
 // AI chat tab (id 6). The island's first card sized for typing instead of
@@ -689,14 +696,15 @@ namespace ChatLayout {
         float transcriptBottom = TranscriptBottom();
     };
 
-    inline Frame MakeFrame(float w, float h) {
+    inline Frame MakeFrame(float w, float h, float composerHOverride = -1.0f) {
         Frame f;
         f.width = std::max(w, 1.0f);
         f.height = std::max(h, 1.0f);
         f.padX = std::max(12.0f, std::min(kPadX, f.width * 0.032f));
         const bool compact = f.height < 280.0f;
         f.headerH = compact ? 26.0f : kHeaderH;
-        f.composerH = compact ? 38.0f : kComposerH;
+        f.composerH = composerHOverride > 0.0f ? composerHOverride
+                               : (compact ? 38.0f : kComposerH);
         f.hintTop = f.height - kPadBottom - f.hintH;
         f.composerTop = f.hintTop - kComposerGap - f.composerH;
         f.transcriptTop = f.headerTop + f.headerH + (compact ? 6.0f : kHeaderGap);
@@ -745,14 +753,15 @@ namespace ChatMini {
         float hintH = kHintH;
     };
 
-    inline Frame MakeFrame(float w, float h) {
+    inline Frame MakeFrame(float w, float h, float inputHOverride = -1.0f) {
         Frame f;
         f.width = std::max(w, 1.0f);
         f.height = std::max(h, 1.0f);
         f.padX = std::max(10.0f, std::min(kPadX, f.width * 0.035f));
         // The launcher (75 px) must keep the real 36 px composer; only the
         // first frames of the open spring are shorter than this.
-        f.inputH = f.height < 64.0f ? 30.0f : kInputH;
+        f.inputH = f.height < 64.0f ? 30.0f
+                         : (inputHOverride > 0.0f ? inputHOverride : kInputH);
         f.hintTop = f.height - kPadBottom - f.hintH;
         f.transcriptTop = f.inputTop + f.inputH + kGap;
         f.transcriptBottom = std::max(f.transcriptTop, f.hintTop - 4.0f);
@@ -776,8 +785,8 @@ namespace ImmersiveLayout {
 
     // Lyrics zone. Sits between the header (ends ~y=38) and the scaled
     // scrubber (starts ~y=116), with an equal gap above and below.
-    constexpr float kLinePitch = 25.0f;       // centre -> neighbour (was 19: lines touched)
-    constexpr float kOuterPitch = 14.0f;      // beyond the neighbour, lines are fading out
+    constexpr float kLinePitch = 28.0f;       // centre -> neighbour (was 25; more air so lines do not crowd)
+    constexpr float kOuterPitch = 19.0f;      // beyond the neighbour, lines are fading out (was 14)
 
     // The transport block (scrubber, time labels, controls, source dock and the
     // lyrics button) is drawn at this scale about (content centre, pivotY).
@@ -1587,7 +1596,12 @@ std::vector<int> g_chatMenuActions;          // parallel to g_chatMenuItems
 D2D1_RECT_F g_chatClearRect = {};            // "New chat" button in the tab header
 D2D1_RECT_F g_chatHistoryRect = {};          // "History" pill in the tab header
 D2D1_RECT_F g_chatJumpRect = {};             // "Latest" pill, shown when scrolled up
+D2D1_RECT_F g_chatConnectRect = {};     // "Connect a provider" button (empty state only)
 D2D1_RECT_F g_chatCardRect = {};             // card the chat painted into last frame
+float g_chatComposerH = 0.0f;    // measured tab composer height, published by the painter
+float g_chatMiniInputH = 0.0f;   // measured mini input height, published by the painter
+ComPtr<IDWriteTextLayout> g_chatFieldLayout;  // last painted composer layout (caret mapping)
+float g_chatFieldOriginX = 0.0f, g_chatFieldOriginY = 0.0f, g_chatFieldLineH = 0.0f;
 D2D1_RECT_F g_chatHistoryRows[15] = {};      // tappable rows in the history view
 int g_chatHistoryRowSession[15] = {};        // session each published row opens
 float g_chatHistoryScroll = 0.0f;            // px scrolled inside the history list
@@ -1646,6 +1660,7 @@ struct TodoInputState {
     bool active = false;
     bool editing = false;      // editing an existing row vs. adding a new one
     int editIndex = -1;
+    double bornAt = -1.0;      // when the row was added (entrance ease-in)
     std::wstring text;
     size_t caret = 0;          // insertion point; typing is no longer append-only
     bool selectAll = false;    // set by Ctrl+A, cleared by any edit / move
@@ -1682,6 +1697,23 @@ TodoInputState g_todoInput;
 std::vector<ClipItem> g_clipHistory;   // capped at 50, sorted pin -> fav -> newest
 float g_clipScroll = 0.0f;             // carousel offset, in card widths (eased)
 float g_clipScrollTarget = 0.0f;       // where the wheel / scrollbar wants it
+std::atomic<int> g_clipFilter{0};        // 0 all, 1 pinned only, 2 starred (fav) only
+
+// Indices of the history entries the current filter shows, in stored order
+// (pin -> fav -> newest). Painter, hit test, scrollbar and wheel all read
+// this, so a click can never land on a card that is not on screen.
+std::vector<int> ClipVisibleIndices() {
+    std::vector<int> out;
+    const int f = g_clipFilter.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_panelDataMutex);
+    for (int i = 0; i < static_cast<int>(g_clipHistory.size()); ++i) {
+        if (f == 1 && !g_clipHistory[i].pin) continue;
+        if (f == 2 && !g_clipHistory[i].fav) continue;
+        out.push_back(i);
+    }
+    return out;
+}
+int ClipVisibleCount() { return static_cast<int>(ClipVisibleIndices().size()); }
 uint64_t g_clipHover = 0;              // hovered card id (0 = none)
 uint64_t g_clipCopiedId = 0;           // card that was just copied (checkmark flash)
 double g_clipCopiedUntil = 0.0;
@@ -1762,6 +1794,10 @@ struct SharedState {
     std::array<float, 48> waveform{};
     size_t waveformWrite = 0;
     bool muted = false;
+    float waveformPeak = 0.0f;  // adaptive peak of the smoothed level (mini bars)
+    std::array<float, 5> specBands{};      // frequency bands 0..1 (mini bars)
+    std::array<float, 5> specBandPeak{};   // per-band adaptive peaks (capture-side)
+    double specUpdatedAt = -1.0;           // NowSeconds of the last spectrum publish
 };
 
 struct SpringValue {
@@ -1962,6 +1998,8 @@ std::atomic<bool> g_isDnDActive = false;
 void* g_wnfDndSubscription = nullptr;
 
 std::atomic<bool> g_pinnedExpanded{false};
+std::atomic<bool> g_clipboardRevealActive{false};  // Alt+V temporary reveal, not the manual pin
+std::atomic<double> g_clipboardRevealUntil = 0.0;  // deadline if the mouse never reaches the island
 std::atomic<int> g_pillOpacityOverride{-1};
 
 constexpr GUID kSubTypeIeeeFloat = {
@@ -2350,6 +2388,7 @@ namespace SettingsUiLayout {
 // The compact chat card (Ctrl+Alt+Space) has its own size. Declared here because
 // the sizing code above the chat implementation needs it.
 bool ChatMiniMode();
+bool ChatProviderBlocked(const Settings& settings, std::wstring* detailOut);
 void ChatEnterMini(bool mini);
 
 // Timer tab: at rest a tick ruler flanked by - / + and three quick presets;
@@ -2446,10 +2485,26 @@ void ExpandedTabContentSize(const Settings& settings, int tabId, bool lyricsPane
     } else if (tabId == 3) {
         w = ClipboardLayout::kWidth;
         h = ClipboardLayout::kHeight;
+        // No overflow -> no scrollbar is drawn, so the band reserved for it
+        // is dead height. Drop it: the card ends one bottom-pad below the
+        // cards, exactly as it does below the scrollbar when there is one.
+        const float viewW = ClipboardLayout::kWidth -
+                            ClipboardLayout::kPadX * 2.0f;
+        const float contentW =
+            ClipVisibleCount() *
+                (ClipboardLayout::kCardW + ClipboardLayout::kCardGap) -
+            ClipboardLayout::kCardGap;
+        if (contentW <= viewW) {
+            const float bottomPad = ClipboardLayout::kHeight -
+                (ClipboardLayout::kScrollBarY + ClipboardLayout::kScrollBarH);
+            h = ClipboardLayout::kPadY + ClipboardLayout::kHeaderH + 9.0f +
+                ClipboardLayout::kCardH + bottomPad;
+        }
     } else if (tabId == 6) {
         if (ChatMiniMode()) {
             w = ChatMini::kWidth;
-            h = g_chatMiniExpanded.load(std::memory_order_relaxed)
+            h = (g_chatMiniExpanded.load(std::memory_order_relaxed) ||
+                 ChatProviderBlocked(settings, nullptr))
                     ? ChatMini::kHeight
                     : ChatMini::kLauncherHeight;
         } else {
@@ -2697,7 +2752,8 @@ const wchar_t* Loc(const wchar_t* english) {
         {L"Today", {nullptr, L"Aujourd'hui", L"Hoy", L"Heute", L"Hoje", L"Oggi", L"Сегодня", L"Bugün", L"आज", L"今天", L"今日", L"오늘"}},
         {L"Clear", {nullptr, L"Effacer", L"Borrar", L"Leeren", L"Limpar", L"Cancella", L"Очистить", L"Temizle", L"साफ़ करें", L"清除", L"クリア", L"지우기"}},
         {L"%d saved", {nullptr, L"%d enregistrés", L"%d guardados", L"%d gespeichert", L"%d salvos", L"%d salvati", L"%d сохранено", L"%d kayıtlı", L"%d सहेजे गए", L"已保存 %d", L"%d 件", L"%d개 저장됨"}},
-        {L"No to-dos. Tap + to add one.", {nullptr, L"Aucune tâche. Appuyez sur + pour en ajouter.", L"Sin tareas. Pulsa + para añadir una.", L"Keine Aufgaben. + zum Hinzufügen tippen.", L"Sem tarefas. Toque em + para adicionar.", L"Nessuna attività. Tocca + per aggiungerne una.", L"Задач нет. Нажмите +, чтобы добавить.", L"Yapılacak yok. Eklemek için + tuşuna basın.", L"कोई कार्य नहीं। जोड़ने के लिए + दबाएँ।", L"没有待办。点按 + 添加。", L"ToDo はありません。+ で追加。", L"할 일이 없습니다. +를 눌러 추가하세요."}},
+        {L"Tap + to add one.", {nullptr, L"Appuyez sur + pour en ajouter.", L"Pulsa + para añadir una.", L"+ zum Hinzufügen tippen.", L"Toque em + para adicionar.", L"Tocca + per aggiungere.", L"Нажмите + , чтобы добавить.", L"+ eklemek için dokunun.", L"+ जोड़ने के लिए टैप करें।", L"点击 + 添加。", L"+ をタップして追加。", L"+ 를 눌러 추가하세요."}},
+    {L"No to-dos. Tap + to add one.", {nullptr, L"Aucune tâche. Appuyez sur + pour en ajouter.", L"Sin tareas. Pulsa + para añadir una.", L"Keine Aufgaben. + zum Hinzufügen tippen.", L"Sem tarefas. Toque em + para adicionar.", L"Nessuna attività. Tocca + per aggiungerne una.", L"Задач нет. Нажмите +, чтобы добавить.", L"Yapılacak yok. Eklemek için + tuşuna basın.", L"कोई कार्य नहीं। जोड़ने के लिए + दबाएँ।", L"没有待办。点按 + 添加。", L"ToDo はありません。+ で追加。", L"할 일이 없습니다. +를 눌러 추가하세요."}},
         {L"Image copied", {nullptr, L"Image copiée", L"Imagen copiada", L"Bild kopiert", L"Imagem copiada", L"Immagine copiata", L"Изображение скопировано", L"Görsel kopyalandı", L"छवि कॉपी की गई", L"已复制图像", L"画像をコピーしました", L"이미지를 복사함"}},
         {L"%zu files copied", {nullptr, L"%zu fichiers copiés", L"%zu archivos copiados", L"%zu Dateien kopiert", L"%zu arquivos copiados", L"%zu file copiati", L"Скопировано файлов: %zu", L"%zu dosya kopyalandı", L"%zu फ़ाइलें कॉपी हुईं", L"已复制 %zu 个文件", L"%zu 個のファイルをコピーしました", L"파일 %zu개를 복사함"}},
         {L"now", {nullptr, L"à l'instant", L"ahora", L"gerade eben", L"agora", L"adesso", L"только что", L"şimdi", L"अभी", L"刚刚", L"たった今", L"방금"}},
@@ -3009,9 +3065,20 @@ HomeChromeRects HomeChromeBuild(D2D1_RECT_F rect, bool moonOn, bool batteryOn, b
         r.todosVisible = true;
     }
     if (nowOn) {
-        float w = std::min(nowTextW + HomeChromeLayout::kChipPadH * 2.0f,
+        // A little extra width (8 px a side, user request): the pill used to
+        // be sized exactly to the text, so a metric hair under "Play" flipped
+        // it into marquee mode -- right-edge fade and train scroll on a short
+        // word. Spare room keeps short text static; long titles still cap
+        // at kNowMaxW and marquee as designed.
+        constexpr float kNowExtraW = 16.0f;
+        float w = std::min(nowTextW + HomeChromeLayout::kChipPadH * 2.0f + kNowExtraW,
                            HomeChromeLayout::kNowMaxW);
         float leftX = rect.left + HomeChromeLayout::kPadX - 4.0f;
+        if (r.todosVisible) {
+            // Left-anchored case: grow the left side too (centred case grows
+            // both sides on its own via the wider w below).
+            leftX = std::max(leftX - kNowExtraW * 0.5f, rect.left + 2.0f);
+        }
         const float rightLimit2 =
             (r.todosVisible ? r.todos.left - HomeChromeLayout::kGap
                             : rect.right - HomeChromeLayout::kPadX);
@@ -3237,13 +3304,14 @@ CalHit CalendarHitTest(int clientX, int clientY) {
     const MediaContentPoint pt = PanelContentFromClient(clientX, clientY, 2);
     if (!pt.valid) return hit;
     const float px = pt.x, py = pt.y;
-    const float leftX = CalendarLayout::kPadX;
-    const float leftRight = CalendarLayout::kPadX + CalendarLayout::kLeftWidth;
     const float headerY = CalendarLayout::kPadY;
     const float headerH = CalendarLayout::kHeaderH;
     const float btn = CalendarLayout::kBtnSize, btnGap = CalendarLayout::kBtnGap;
     const float btnY = headerY + (headerH - btn) * 0.5f;
-    const float addX = leftRight - btn;
+    // Mirrored columns (tap follows the swap too): calendar left, to-do right.
+    const float todoX = CalendarLayout::kWidth - CalendarLayout::kPadX - CalendarLayout::kLeftWidth;
+    const float todoRight = CalendarLayout::kWidth - CalendarLayout::kPadX;
+    const float addX = todoRight - btn;
     const float nextX = addX - btn - btnGap;
     const float prevX = nextX - btn - btnGap;
     auto inBox = [&](float x, float y, float w, float h) {
@@ -3253,10 +3321,11 @@ CalHit CalendarHitTest(int clientX, int clientY) {
     if (inBox(nextX, btnY, btn, btn)) { hit.action = 2; return hit; }
     if (inBox(prevX, btnY, btn, btn)) { hit.action = 1; return hit; }
 
-    // "Today" pill, left of the month-grid header.
+    // Today date, top-right of the month-grid header.
     {
-        const float gridX0 = CalendarLayout::kPadX + CalendarLayout::kLeftWidth +
-                             CalendarLayout::kColGap;
+        const float gridW0 = CalendarLayout::kWidth - CalendarLayout::kPadX * 2 -
+                             CalendarLayout::kLeftWidth - CalendarLayout::kColGap;
+        const float gridX0 = CalendarLayout::kPadX + gridW0 - CalendarLayout::kTodayBtnW;
         const float todayW = CalendarLayout::kTodayBtnW;
         if (px >= gridX0 && px <= gridX0 + todayW && py >= headerY && py <= headerY + headerH) {
             hit.action = 8;
@@ -3269,26 +3338,26 @@ CalHit CalendarHitTest(int clientX, int clientY) {
     const float rowH = CalendarLayout::kTodoRowH;
     const float rowsBottom = CalendarLayout::kHeight - CalendarLayout::kPadY;
     const int visible = static_cast<int>((rowsBottom - rowsTop) / rowH);
-    if (px >= leftX && px <= leftRight && py >= rowsTop && py < rowsTop + visible * rowH) {
+    if (px >= todoX && px <= todoRight && py >= rowsTop && py < rowsTop + visible * rowH) {
         const int row = static_cast<int>((py - rowsTop) / rowH);
         const float rowTop = rowsTop + row * rowH;
         const int itemIndex = g_todoScroll + row;
         const float cb = CalendarLayout::kCheckboxSize;
         const float cbY = rowTop + (rowH - cb) * 0.5f;
-        const float cbX = leftX + 12.0f;   // matches the accent-bar inset in the draw
+        const float cbX = todoX + 12.0f;   // matches the accent-bar inset in the draw
         const float delW = 18.0f;
-        const float delX = leftRight - delW - 4.0f;   // matches delPad in the painter
+        const float delX = todoRight - delW - 4.0f;   // matches delPad in the painter
         if (inBox(cbX, cbY, cb, cb)) { hit.action = 4; hit.index = itemIndex; return hit; }
         if (inBox(delX, rowTop + (rowH - delW) * 0.5f, delW, delW)) { hit.action = 5; hit.index = itemIndex; return hit; }
         hit.action = 7; hit.index = itemIndex; return hit;
     }
 
-    // Month grid (right column).
-    const float gridX = CalendarLayout::kPadX + CalendarLayout::kLeftWidth + CalendarLayout::kColGap;
+    // Month grid (left column).
+    const float gridX = CalendarLayout::kPadX;
     const float gridW = CalendarLayout::kWidth - CalendarLayout::kPadX * 2 -
                         CalendarLayout::kLeftWidth - CalendarLayout::kColGap;
     const float colW = gridW / 7.0f;
-    const float datesTop = CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra;
+    const float datesTop = CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra + 18.0f;
     const float gridBottom = CalendarLayout::kHeight - CalendarLayout::kPadY;
     SYSTEMTIME sel = g_calSel;
     const int firstDay = CalendarFirstDayOfWeek();
@@ -3488,7 +3557,7 @@ ClipHit ClipboardHitTest(int clientX, int clientY) {
     const float cardW = ClipboardLayout::kCardW;
     const float cardH = ClipboardLayout::kCardH;
     const float gap = ClipboardLayout::kCardGap;
-    const float cardsTop = ClipboardLayout::kPadY + ClipboardLayout::kHeaderH + 6.0f;
+    const float cardsTop = ClipboardLayout::kPadY + ClipboardLayout::kHeaderH + 9.0f;
     const float viewW = ClipboardLayout::kWidth - padX * 2.0f;
 
     // Header "Clear" pill: sits at the far right of the header row, above the
@@ -3504,14 +3573,28 @@ ClipHit ClipboardHitTest(int clientX, int clientY) {
         }
     }
 
+    // Header filter tags (left, where the title was).
+    {
+        const float tagH = ClipboardLayout::kFilterH;
+        const float tagY =
+            ClipboardLayout::kPadY + (ClipboardLayout::kHeaderH - tagH) * 0.5f;
+        float tagX = padX;
+        for (int t = 0; t < 3; ++t) {
+            const float tagW = t == 0 ? ClipboardLayout::kFilterW0
+                                       : (t == 1 ? ClipboardLayout::kFilterW1
+                                                 : ClipboardLayout::kFilterW2);
+            if (px >= tagX && px <= tagX + tagW && py >= tagY && py <= tagY + tagH) {
+                hit.action = 7 + t;
+                return hit;
+            }
+            tagX += tagW + ClipboardLayout::kFilterGap;
+        }
+    }
+
     // Scrollbar track (below the cards). Clicking it jumps to that part of the
     // strip. Checked before the card area so the band under the cards is never
     // mistaken for a card.
-    int count = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_panelDataMutex);
-        count = static_cast<int>(g_clipHistory.size());
-    }
+    const int count = ClipVisibleCount();
     const float contentW = count * (cardW + gap) - gap;
     const float maxScrollPx = std::max(0.0f, contentW - viewW);
     const float barY = ClipboardLayout::kScrollBarY;
@@ -3530,10 +3613,13 @@ ClipHit ClipboardHitTest(int clientX, int clientY) {
     const int index = static_cast<int>(rel / (cardW + gap));
     const float cardLeft = padX + index * (cardW + gap) - scrollPx;
     if (px < cardLeft || px > cardLeft + cardW) return hit;
+    const std::vector<int> visible = ClipVisibleIndices();
+    if (index < 0 || index >= static_cast<int>(visible.size())) return hit;
+    const int realIndex = visible[index];
     std::lock_guard<std::mutex> lock(g_panelDataMutex);
-    if (index < 0 || index >= static_cast<int>(g_clipHistory.size())) return hit;
-    hit.index = index;
-    hit.id = g_clipHistory[index].id;
+    if (realIndex < 0 || realIndex >= static_cast<int>(g_clipHistory.size())) return hit;
+    hit.index = realIndex;
+    hit.id = g_clipHistory[realIndex].id;
     const float btn = ClipboardLayout::kBtnSize;
     const float btnGap = ClipboardLayout::kBtnGap;
     const float btnY = cardsTop + ClipboardLayout::kBtnInset;
@@ -5249,6 +5335,9 @@ bool DecodeImageBytesToPixels(const std::vector<uint8_t>& bytes, BitmapPixels* o
     };
 
     std::array<Bucket, 16 * 16 * 16> buckets{};
+    // Overall average of every opaque pixel, for the grayscale fallback:
+    // a B&W cover has no colourful bucket, and its own grey is the honest tint.
+    uint64_t avgR = 0, avgG = 0, avgB = 0, avgN = 0;
     for (size_t i = 0; i + 3 < pixels.bgra.size(); i += 4) {
         const uint8_t alpha = pixels.bgra[i + 3];
         const uint8_t blue  = pixels.bgra[i + 0];
@@ -5258,6 +5347,10 @@ bool DecodeImageBytesToPixels(const std::vector<uint8_t>& bytes, BitmapPixels* o
             continue;
         }
 
+        avgR += red;
+        avgG += green;
+        avgB += blue;
+        ++avgN;
         const int maxc = std::max({red, green, blue});
         const int minc = std::min({red, green, blue});
         const int luminance = (54 * red + 183 * green + 19 * blue) / 256;
@@ -5279,37 +5372,19 @@ bool DecodeImageBytesToPixels(const std::vector<uint8_t>& bytes, BitmapPixels* o
         bucket.satSum += static_cast<uint32_t>(saturation) * weight;
     }
 
-    // --- Vibrancy-weighted winner selection ---
-    // Raw frequency alone lets large muted regions (e.g. a beige background)
-    // beat a smaller vivid color that's visually "the" accent.
-    // Strategy: collect the top 3 by count, then pick whichever has the
-    // highest average saturation — cheap, no extra image pass required.
-    struct Candidate { const Bucket* b = nullptr; size_t idx = 0; };
-    Candidate top[3];
+    // --- Winner selection ---
+    // Bucket counts are already saturation-weighted (a vivid pixel votes up to
+    // 8x a muted one), so the largest count is the cover's dominant colour by
+    // area. The old top-3-by-count then loudest-of-3 rule let a small vivid
+    // patch (e.g. blue on a yellow cover) beat the main area colour.
+    const Bucket* best = nullptr;
+    size_t bestIdx = 0;
     for (size_t i = 0; i < buckets.size(); ++i) {
         const Bucket& bk = buckets[i];
         if (bk.count == 0) continue;
-        for (int s = 0; s < 3; ++s) {
-            if (!top[s].b || bk.count > top[s].b->count) {
-                for (int t = 2; t > s; --t) top[t] = top[t - 1];
-                top[s] = {&bk, i};
-                break;
-            }
-        }
-    }
-
-    // Among those top-3, pick the one with the highest avg saturation.
-    const Bucket* best = nullptr;
-    size_t bestIdx = 0;
-    float bestVibrancy = -1.0f;
-    for (int s = 0; s < 3; ++s) {
-        if (!top[s].b) break;
-        const float vibrancy = static_cast<float>(top[s].b->satSum) /
-                               static_cast<float>(top[s].b->count);
-        if (vibrancy > bestVibrancy) {
-            bestVibrancy = vibrancy;
-            best = top[s].b;
-            bestIdx = top[s].idx;
+        if (!best || bk.count > best->count) {
+            best = &bk;
+            bestIdx = i;
         }
     }
 
@@ -5366,8 +5441,24 @@ bool DecodeImageBytesToPixels(const std::vector<uint8_t>& bytes, BitmapPixels* o
         // the existing sampledAccent default (iOS blue) is kept unchanged — explicit
         // fallback for fully-grayscale/near-black-and-white album art.
     }
-    // else: no qualifying colorful pixel found (B&W / fully-filtered image)
-    // — leave sampledAccent at the BitmapPixels default (iOS blue).
+    else if (avgN > 0) {
+        // No colourful pixel passed the filters (B&W cover): tint from the
+        // cover's own average grey instead of the default iOS blue.
+        D2D1_COLOR_F bgColor;
+        {
+            std::lock_guard lock(g_settingsMutex);
+            bgColor = g_settings.pillBgColor;
+        }
+        if (bgColor.a <= 0.0f) {
+            bgColor = Ios::Color(0x000000);  // iOS Dark
+        }
+        const float invN = static_cast<float>(avgN);
+        pixels.sampledAccent = EnsureContrastAgainstBackground(
+            D2D1::ColorF(static_cast<float>(avgR) / invN / 255.0f,
+                         static_cast<float>(avgG) / invN / 255.0f,
+                         static_cast<float>(avgB) / invN / 255.0f, 1.0f),
+            bgColor);
+    }
 
     pixels.generation = ++g_artGenerationCounter;
     *outPixels = std::move(pixels);
@@ -7486,6 +7577,12 @@ void PushWaveformSample(float amplitude) {
         smoothed = lastVal * 0.85f + amplitude * 0.15f;
     }
 
+    // Adaptive peak: instant attack follows the loudest recent smoothed
+    // level, slow decay lets quiet passages re-normalize, so the mini bars
+    // dance independent of device volume (user request).
+    float& peak = g_state.waveformPeak;
+    peak = std::max(smoothed, peak * 0.999f);
+
     g_state.waveform[g_state.waveformWrite % g_state.waveform.size()] = smoothed;
     ++g_state.waveformWrite;
 }
@@ -7511,6 +7608,55 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
         return;
     }
 
+    // Frequency spectrum for the mini bars (user request): mono mixdown
+    // into a 2048-frame Hann window, Goertzel at 5 band centres, hop 1024.
+    // Capture thread only (sole caller), so the accumulator needs no lock;
+    // results publish into SharedState under g_stateMutex.
+    static float specWindow[2048];
+    static size_t specCount = 0;
+    static DWORD specSampleRate = 0;
+    static WORD specChannels = 0;
+    if (format->nSamplesPerSec != specSampleRate || channels != specChannels) {
+        specCount = 0;
+        specSampleRate = format->nSamplesPerSec;
+        specChannels = static_cast<WORD>(channels);
+    }
+    auto publishSpectrum = [&]() {
+        static constexpr float kCentres[5] = {60.0f, 250.0f, 800.0f, 2500.0f, 6000.0f};
+        const double sr = specSampleRate ? static_cast<double>(specSampleRate) : 48000.0;
+        float levels[5] = {};
+        constexpr double kPi = 3.14159265358979323846;
+        for (int b = 0; b < 5; ++b) {
+            if (kCentres[b] >= sr * 0.5) continue;
+            const double w = 2.0 * kPi * kCentres[b] / sr;
+            const double coeff = 2.0 * std::cos(w);
+            double s1 = 0.0, s2 = 0.0;
+            for (size_t n = 0; n < 2048; ++n) {
+                const double hann = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(n) / 2047.0);
+                const double s0 = static_cast<double>(specWindow[n]) * hann + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            const double power = std::max(0.0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+            levels[b] = static_cast<float>(std::sqrt(power) / 512.0);
+        }
+        std::lock_guard lock(g_stateMutex);
+        for (int b = 0; b < 5; ++b) {
+            float& peak = g_state.specBandPeak[b];
+            peak = std::max(levels[b], peak * 0.98f);
+            g_state.specBands[b] = Clamp(levels[b] / std::max(peak, 0.005f), 0.0f, 1.0f);
+        }
+        g_state.specUpdatedAt = NowSeconds();
+    };
+    auto pushMono = [&](float mono) {
+        specWindow[specCount++] = mono;
+        if (specCount >= 2048) {
+            publishSpectrum();
+            for (size_t i = 0; i < 1024; ++i) specWindow[i] = specWindow[i + 1024];
+            specCount = 1024;
+        }
+    };
+
     for (UINT32 frame = 0; frame < frames; frame += chunkFrames) {
         const UINT32 chunk = std::min(chunkFrames, frames - frame);
         double sum = 0.0;
@@ -7519,15 +7665,25 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
 
         if (isFloat) {
             auto* f = reinterpret_cast<float*>(data);
-            for (size_t i = 0; i < samples; ++i) {
-                const double v = f[start + i];
-                sum += v * v;
+            for (UINT32 fr = 0; fr < chunk; ++fr) {
+                float mono = 0.0f;
+                for (UINT32 ch = 0; ch < channels; ++ch) {
+                    const double v = f[start + fr * channels + ch];
+                    sum += v * v;
+                    mono += static_cast<float>(v);
+                }
+                pushMono(mono / static_cast<float>(channels));
             }
         } else {
             auto* s = reinterpret_cast<int16_t*>(data);
-            for (size_t i = 0; i < samples; ++i) {
-                const double v = s[start + i] / 32768.0;
-                sum += v * v;
+            for (UINT32 fr = 0; fr < chunk; ++fr) {
+                float mono = 0.0f;
+                for (UINT32 ch = 0; ch < channels; ++ch) {
+                    const double v = s[start + fr * channels + ch] / 32768.0;
+                    sum += v * v;
+                    mono += static_cast<float>(v);
+                }
+                pushMono(mono / static_cast<float>(channels));
             }
         }
 
@@ -12774,6 +12930,8 @@ void InsertIntoLookupField(const std::wstring& raw) {
 // of the old one-shot panel. Pressing it again tucks the island back down.
 bool ChatTabIsOpen();      // defined with the chat state, after this
 void ChatSyncKeyboard(bool reassert);
+void OpenSettingsPopupAssistant();   // defined with the settings popup window
+void CopyTextToClipboard(HWND hwnd, const std::wstring& text);
 void ChatCloseSurface();
 void ChatTouch();
 
@@ -13560,6 +13718,49 @@ void ChatFetchModelsAsync();
 
 // The catalog belongs to one endpoint. Fetch when the user points the mod
 // somewhere else, when the list is old, or when the last attempt failed.
+// Provider health verdict, shared by the config check, the /models probe
+// (ChatFetchModelsAsync) and chat submit outcomes. The connect gate reads
+// it; the snapshot ties it to the exact URL/key/headers it was made against,
+// so editing settings invalidates it without any explicit reset plumbing.
+enum class ProviderVerdict { Unknown, Ok, BadUrl, MissingKey, Unreachable, AuthRejected, HttpError };
+
+struct ProviderStatus {
+    ProviderVerdict kind = ProviderVerdict::Unknown;
+    std::wstring detail;
+    std::wstring snapshot;
+    double checkedAt = -1e9;
+};
+std::mutex g_providerStatusMutex;
+ProviderStatus g_providerStatus;
+
+std::wstring ChatProviderSnapshotOf(const std::wstring& baseUrl, const std::wstring& apiKey,
+                                    const std::wstring& headers) {
+    return baseUrl + L"\n" + apiKey + L"\n" + headers;
+}
+std::wstring ChatProviderSnapshotOf(const Settings& settings) {
+    return ChatProviderSnapshotOf(settings.lookupBaseUrl, settings.lookupApiKey,
+                                  settings.lookupHeaders);
+}
+
+void ChatRecordProviderVerdictFor(ProviderVerdict kind, const std::wstring& detail,
+                                  const std::wstring& snapshot) {
+    std::lock_guard<std::mutex> lock(g_providerStatusMutex);
+    g_providerStatus.kind = kind;
+    g_providerStatus.detail = detail;
+    g_providerStatus.snapshot = snapshot;
+    g_providerStatus.checkedAt = NowSeconds();
+}
+void ChatRecordProviderVerdict(ProviderVerdict kind, const std::wstring& detail) {
+    std::wstring snapshot;
+    {
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        snapshot = ChatProviderSnapshotOf(g_settings.lookupBaseUrl,
+                                          g_settings.lookupApiKey,
+                                          g_settings.lookupHeaders);
+    }
+    ChatRecordProviderVerdictFor(kind, detail, snapshot);
+}
+
 bool ChatModelsNeedRefresh(const Settings& settings) {
     if (settings.lookupBaseUrl.empty()) return false;
     if (g_chatModelsState.load() == 1) return false;
@@ -13608,11 +13809,13 @@ void ChatFetchModelsAsync() {
     if (g_chatModelsState.exchange(1) == 1) return;   // already in flight
     const std::wstring url = settings.lookupBaseUrl;
     const std::wstring headers = ChatJsonHeaders(settings);
+    const std::wstring verdictSnapshot = ChatProviderSnapshotOf(settings);
     g_layoutDirty = true;
-    RunDetached([url, headers]() {
+    RunDetached([url, headers, verdictSnapshot]() {
         HttpEndpoint ep;
         HttpResult res;
-        if (ParseHttpEndpoint(url, &ep)) {
+        const bool parsed = ParseHttpEndpoint(url, &ep);
+        if (parsed) {
             std::wstring path = ep.path;
             // The base URL may have been set to the full chat endpoint; the
             // catalog lives beside it, not under it.
@@ -13642,6 +13845,33 @@ void ChatFetchModelsAsync() {
                 g_chatModels = std::move(catalog);
                 g_chatModelsForUrl = url;
             }
+        }
+        // Provider verdict for the connect gate, from the same answer the
+        // catalog just got: reachable, rejected key, wrong base path, or
+        // the server simply is not there.
+        {
+            ProviderVerdict kind;
+            std::wstring detail;
+            if (!parsed) {
+                kind = ProviderVerdict::BadUrl;
+                detail = Loc(L"Base URL is invalid");
+            } else if (reachable) {
+                kind = ProviderVerdict::Ok;
+            } else if (!res.ok) {
+                kind = ProviderVerdict::Unreachable;
+                detail = Loc(L"Can't reach the provider");
+                if (!ep.host.empty()) detail += L" (" + ep.host + L")";
+            } else if (res.status == 401 || res.status == 403) {
+                kind = ProviderVerdict::AuthRejected;
+                detail = QuickLookup::AiErrorMessage(res.status);
+            } else if (res.status == 404) {
+                kind = ProviderVerdict::HttpError;
+                detail = Loc(L"Server returned 404 - check the base URL");
+            } else {
+                kind = ProviderVerdict::HttpError;
+                detail = QuickLookup::AiErrorMessage(res.status);
+            }
+            ChatRecordProviderVerdictFor(kind, detail, verdictSnapshot);
         }
         g_chatModelsFetchedAt.store(WallSeconds());
         g_chatModelsState.store(reachable ? 2 : 3);
@@ -13741,6 +13971,71 @@ bool ChatEndpointIsLocal(const std::wstring& url) {
     return false;
 }
 
+bool ChatProviderConfigured(const Settings& settings) {
+    HttpEndpoint ep;
+    if (!ParseHttpEndpoint(settings.lookupBaseUrl, &ep)) return false;
+    if (!settings.lookupApiKey.empty()) return true;
+    // A custom Authorization header counts as configured too.
+    std::wstring headers = settings.lookupHeaders;
+    for (auto& c : headers) c = static_cast<wchar_t>(towlower(c));
+    if (headers.find(L"authorization:") != std::wstring::npos) return true;
+    return ChatEndpointIsLocal(settings.lookupBaseUrl);
+}
+
+// Instant, offline half of the verdict: URL shape and credential presence.
+ProviderVerdict ChatProviderConfigProblem(const Settings& settings, std::wstring* detailOut) {
+    HttpEndpoint ep;
+    if (!ParseHttpEndpoint(settings.lookupBaseUrl, &ep)) {
+        if (detailOut) {
+            *detailOut = Loc(L"Base URL is invalid");
+            if (!settings.lookupBaseUrl.empty()) {
+                *detailOut += L": " + QuickLookup::ClipToChars(
+                                      QuickLookup::CollapseWhitespace(settings.lookupBaseUrl), 48);
+            }
+        }
+        return ProviderVerdict::BadUrl;
+    }
+    if (ChatProviderConfigured(settings)) return ProviderVerdict::Ok;
+    if (detailOut) *detailOut = Loc(L"API key is missing");
+    return ProviderVerdict::MissingKey;
+}
+
+ProviderVerdict ChatProviderVerdict(const Settings& settings, std::wstring* detailOut = nullptr) {
+    std::wstring cfgDetail;
+    const ProviderVerdict cfg = ChatProviderConfigProblem(settings, &cfgDetail);
+    if (cfg != ProviderVerdict::Ok) {
+        if (detailOut) *detailOut = cfgDetail;
+        return cfg;
+    }
+    std::lock_guard<std::mutex> lock(g_providerStatusMutex);
+    if (g_providerStatus.snapshot == ChatProviderSnapshotOf(settings) &&
+        g_providerStatus.kind != ProviderVerdict::Unknown) {
+        if (detailOut) *detailOut = g_providerStatus.detail;
+        return g_providerStatus.kind;
+    }
+    return ProviderVerdict::Unknown;
+}
+
+bool ChatProviderBlocked(const Settings& settings, std::wstring* detailOut) {
+    const ProviderVerdict v = ChatProviderVerdict(settings, detailOut);
+    return v != ProviderVerdict::Ok && v != ProviderVerdict::Unknown;
+}
+
+// Probe again when there is no verdict for these settings, or the failure
+// verdict is stale: a server that comes back heals the gate on its own.
+bool ChatProviderProbeDue(const Settings& settings) {
+    if (ChatProviderConfigProblem(settings, nullptr) != ProviderVerdict::Ok) return false;
+    if (g_chatModelsState.load() == 1) return false;
+    {
+        std::lock_guard<std::mutex> lock(g_providerStatusMutex);
+        const bool fresh = g_providerStatus.snapshot == ChatProviderSnapshotOf(settings) &&
+                           g_providerStatus.kind != ProviderVerdict::Unknown &&
+                           NowSeconds() - g_providerStatus.checkedAt < 30.0;
+        if (fresh) return false;
+    }
+    return ChatModelsNeedRefresh(settings);
+}
+
 // "New chat": stop whatever is streaming and clear the transcript. The chosen
 // model and thinking level survive, since those are preferences, not chat state.
 void ChatStartNewSession() {
@@ -13793,15 +14088,26 @@ void ChatStartNewSession() {
 
 void ChatInsertText(const std::wstring& raw) {
     if (raw.empty()) return;
-    // The composer is one line of text in a fixed-height field. A newline used to
-    // be stored and then never painted (the field lays the draft out flat), so a
-    // multi-line paste or Shift+Enter looked like it had been swallowed. Fold the
-    // breaks into spaces: the model reads the same words and the field shows them.
+    // The composer wraps and grows up to a few lines, so line breaks are kept:
+    // Shift+Enter and pasted paragraphs look the way the user typed them,
+    // and the model reads the same structure.
     ChatUiState& ui = g_chatUi;
     LineEditClearSelection(ui.draft, ui.caret, ui.selectAll);
     if (ui.draft.size() > 4000) return;
-    if (LineEditInsert(ui.draft, ui.caret, ui.selectAll, raw,
-                       LineEditFold::NewlineToSpace, 0)) {
+    // Keep line breaks: the composer wraps and grows, so a pasted paragraph
+    // stays a paragraph (CRLF/CR normalise to LF).
+    std::wstring text;
+    text.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == L'\r') {
+            text.push_back(L'\n');
+            if (i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
+        } else {
+            text.push_back(raw[i]);
+        }
+    }
+    if (LineEditInsert(ui.draft, ui.caret, ui.selectAll, text,
+                       LineEditFold::None, 0)) {
         ChatMarkEdited();
     }
 }
@@ -13825,6 +14131,12 @@ void ChatTrimHistory() {
 // the render thread once it sees the pending turn (see ChatPump).
 void ChatSubmit(HWND hwnd) {
     (void)hwnd;
+    // Provider down: the surfaces show the connect state, not a composer;
+    // never spend a request on a dead endpoint.
+    {
+        const Settings settings = GetSettingsCopy();
+        if (ChatProviderBlocked(settings, nullptr)) return;
+    }
     ChatUiState& ui = g_chatUi;
 
     std::wstring text = ui.draft;
@@ -13890,6 +14202,53 @@ void ChatStopStreaming() {
     g_chatStreamDone.store(true);
     ChatMarkTurnsDirty();
     SaveChatLiveToDisk();
+}
+
+std::wstring ChatSelectedText() {
+    ChatUiState& ui = g_chatUi;
+    if (ui.draft.empty()) return std::wstring();
+    // The composer has only select-all (no range selection yet), so the
+    // copy source is the whole draft either way.
+    return ui.draft;
+}
+
+bool ChatMoveCaretByLine(int dir) {
+    ChatUiState& ui = g_chatUi;
+    if (!g_chatFieldLayout || ui.draft.empty()) return false;
+    const UINT32 caretIdx = static_cast<UINT32>(std::min(ui.caret, ui.draft.size()));
+    float caretX = 0.0f, caretY = 0.0f;
+    DWRITE_HIT_TEST_METRICS hm{};
+    if (FAILED(g_chatFieldLayout->HitTestTextPosition(caretIdx, FALSE, &caretX, &caretY, &hm))) {
+        return false;
+    }
+    const float lineH = g_chatFieldLineH > 0.5f ? g_chatFieldLineH : hm.height;
+    if (dir < 0 && caretY < lineH * 0.5f) {
+        ui.caret = 0;
+    } else if (dir > 0) {
+        float endX = 0.0f, endY = 0.0f;
+        DWRITE_HIT_TEST_METRICS endHm{};
+        g_chatFieldLayout->HitTestTextPosition(static_cast<UINT32>(ui.draft.size()), FALSE,
+                                                &endX, &endY, &endHm);
+        if (caretY >= endY - 0.5f) {
+            ui.caret = ui.draft.size();
+        } else {
+            BOOL trailing = FALSE, inside = FALSE;
+            DWRITE_HIT_TEST_METRICS hit{};
+            if (SUCCEEDED(g_chatFieldLayout->HitTestPoint(caretX, caretY + lineH, &trailing, &inside, &hit))) {
+                const UINT32 idx = hit.textPosition + (trailing ? hit.length : 0);
+                ui.caret = std::min<size_t>(idx, ui.draft.size());
+            }
+        }
+    } else {
+        BOOL trailing = FALSE, inside = FALSE;
+        DWRITE_HIT_TEST_METRICS hit{};
+        if (SUCCEEDED(g_chatFieldLayout->HitTestPoint(caretX, caretY - lineH, &trailing, &inside, &hit))) {
+            const UINT32 idx = hit.textPosition + (trailing ? hit.length : 0);
+            ui.caret = std::min<size_t>(idx, ui.draft.size());
+        }
+    }
+    ui.selectAll = false;
+    return true;
 }
 
 bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
@@ -13974,18 +14333,40 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
             ChatSubmit(hwnd);
             return true;
         case VK_UP:
-            if (!ctrl) return false;
+            if (!ctrl) {
+                if (ChatMoveCaretByLine(-1)) ChatMarkEdited();
+                return true;
+            }
             ui.scroll = std::max(0.0f, ui.scroll - 40.0f);
             return true;
         case VK_DOWN:
-            if (!ctrl) return false;
+            if (!ctrl) {
+                if (ChatMoveCaretByLine(1)) ChatMarkEdited();
+                return true;
+            }
             ui.scroll += 40.0f;
             return true;
         case VK_LEFT:
         case VK_RIGHT:
-        case VK_HOME:
-        case VK_END:
             LineEditMoveCaret(ui.draft, ui.caret, ui.selectAll, vk, ctrl);
+            moved = true;
+            break;
+        case VK_HOME:
+            if (ctrl) {
+                LineEditMoveCaret(ui.draft, ui.caret, ui.selectAll, vk, ctrl);
+            } else {
+                while (ui.caret > 0 && ui.draft[ui.caret - 1] != L'\n') --ui.caret;
+                ui.selectAll = false;
+            }
+            moved = true;
+            break;
+        case VK_END:
+            if (ctrl) {
+                LineEditMoveCaret(ui.draft, ui.caret, ui.selectAll, vk, ctrl);
+            } else {
+                while (ui.caret < ui.draft.size() && ui.draft[ui.caret] != L'\n') ++ui.caret;
+                ui.selectAll = false;
+            }
             moved = true;
             break;
         case VK_BACK:
@@ -14000,6 +14381,27 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
             ui.selectAll = !ui.draft.empty();
             moved = true;
             break;
+        case 'C':
+            if (!ctrl) return false;
+            if (g_chatMenu != 0) return true;
+            CopyTextToClipboard(hwnd, ChatSelectedText());
+            return true;
+        case 'X':
+            if (!ctrl) return false;
+            if (g_chatMenu != 0) return true;
+            if (ui.selectAll && !ui.draft.empty()) {
+                CopyTextToClipboard(hwnd, ui.draft);
+                ui.draft.clear();
+                ui.caret = 0;
+                ui.selectAll = false;
+                ChatMarkEdited();
+            }
+            return true;
+        case 'V':
+            if (!ctrl) return false;
+            if (g_chatMenu != 0) return true;  // menus own the keyboard while open
+            ChatInsertText(ReadClipboardText(hwnd, 4000));
+            return true;
         default:
             return false;
     }
@@ -14025,11 +14427,11 @@ bool HandleChatChar(wchar_t ch) {
 // serves the tab and the compact card.
 D2D1_RECT_F ChatFieldRect(const MediaContentPoint& pt) {
     if (ChatMiniMode()) {
-        const ChatMini::Frame f = ChatMini::MakeFrame(pt.width, pt.height);
+        const ChatMini::Frame f = ChatMini::MakeFrame(pt.width, pt.height, g_chatMiniInputH);
         return D2D1::RectF(f.padX, f.inputTop, std::max(f.padX + 40.0f, pt.width - f.padX),
                            f.inputTop + f.inputH);
     }
-    const ChatLayout::Frame f = ChatLayout::MakeFrame(pt.width, pt.height);
+    const ChatLayout::Frame f = ChatLayout::MakeFrame(pt.width, pt.height, g_chatComposerH);
     return D2D1::RectF(f.padX, f.composerTop, std::max(f.padX + 40.0f, pt.width - f.padX),
                        f.composerTop + f.composerH);
 }
@@ -14053,10 +14455,12 @@ void ChatChipSize(const D2D1_RECT_F& field, float* w, float* h) {
 D2D1_RECT_F ChatSendRect(const D2D1_RECT_F& field) {
     float d = 28.0f, dh = 28.0f;
     ChatChipSize(field, &d, &dh);
-    const float midY = (field.top + field.bottom) * 0.5f;
-    const float m = std::max(4.0f, ((field.bottom - field.top) - d) * 0.5f);
-    const float cx = field.right - m - d * 0.5f;
-    return D2D1::RectF(cx - d * 0.5f, midY - d * 0.5f, cx + d * 0.5f, midY + d * 0.5f);
+    // Bottom-anchored: the composer grows upward, so the send disc stays
+    // pinned to the field's bottom-right corner (identical spot at 1 line).
+    const float margin = d >= 28.0f ? 7.0f : 6.0f;
+    const float cx = field.right - margin - d * 0.5f;
+    const float cy = field.bottom - margin - d * 0.5f;
+    return D2D1::RectF(cx - d * 0.5f, cy - d * 0.5f, cx + d * 0.5f, cy + d * 0.5f);
 }
 
 // Chat clicks are mapped through the chat's own last-painted card rect, not the
@@ -14124,6 +14528,20 @@ bool HandleChatClick(int x, int y) {
                py >= r.top - pad && py <= r.bottom + pad;
     };
 
+    // Provider down: the connect state owns the card. Its button is the
+    // only live target; the header cluster, chips and send behind it are
+    // not painted and must not answer either.
+    {
+        const Settings settings = GetSettingsCopy();
+        if (ChatProviderBlocked(settings, nullptr)) {
+            if (hitRect(g_chatConnectRect, pt.x, pt.y, 4.0f)) {
+                OpenSettingsPopupAssistant();
+                ChatCloseSurface();
+            }
+            return true;
+        }
+    }
+
     // A menu is modal inside the card: the click that picks a row, and the
     // click that dismisses it, both stop here. Nothing behind it reacts.
     if (!mini && g_chatMenu != 0) {
@@ -14156,7 +14574,7 @@ bool HandleChatClick(int x, int y) {
     if (!mini && g_chatHistoryOpen) {
         // The back arrow is the only control on this page's top-left, so the whole
         // top-left corner goes back instead of a 26 px box that has to be found.
-        const ChatLayout::Frame hf = ChatLayout::MakeFrame(pt.width, pt.height);
+        const ChatLayout::Frame hf = ChatLayout::MakeFrame(pt.width, pt.height, g_chatComposerH);
         const float hdrCy = hf.headerTop + hf.headerH * 0.5f;
         const bool inTopBand = pt.y >= hdrCy - 22.0f && pt.y <= hdrCy + 22.0f;
         if ((inTopBand && pt.x < 96.0f) ||
@@ -14193,13 +14611,19 @@ bool HandleChatClick(int x, int y) {
         }
         return true;  // page is open: everything else belongs to it
     }
+    if (hitRect(g_chatConnectRect, pt.x, pt.y, 4.0f)) {
+        OpenSettingsPopupAssistant();
+        ChatCloseSurface();
+        return true;
+    }
+
     if (!mini) {
         // Header buttons are resolved from the card size on the click, exactly the
         // way the composer is, instead of from rects recorded during the last
         // paint: a record from a frame with a different card origin (or a slide
         // transform) put the targets a couple of dozen pixels off, so the icons
         // only responded when the pointer was parked below-left of them.
-        const ChatLayout::Frame cf = ChatLayout::MakeFrame(pt.width, pt.height);
+        const ChatLayout::Frame cf = ChatLayout::MakeFrame(pt.width, pt.height, g_chatComposerH);
         const float rightEdge = pt.width - cf.padX;
         const float headerCy = cf.headerTop + cf.headerH * 0.5f;
         const D2D1_RECT_F newRect =
@@ -14323,6 +14747,16 @@ bool HandleChatClick(int x, int y) {
 
     if (pt.x >= field.left && pt.x <= field.right && pt.y >= field.top && pt.y <= field.bottom) {
         ui.caret = ui.draft.size();
+        if (g_chatFieldLayout) {
+            BOOL trailing = FALSE, inside = FALSE;
+            DWRITE_HIT_TEST_METRICS hitHm{};
+            if (SUCCEEDED(g_chatFieldLayout->HitTestPoint(
+                    pt.x - g_chatFieldOriginX, pt.y - g_chatFieldOriginY,
+                    &trailing, &inside, &hitHm))) {
+                const UINT32 hitIdx = hitHm.textPosition + (trailing ? hitHm.length : 0);
+                ui.caret = std::min<size_t>(hitIdx, ui.draft.size());
+            }
+        }
         ui.selectAll = false;
         ui.caretResetAt = NowSeconds();
         g_layoutDirty = true;
@@ -14380,8 +14814,8 @@ bool HandleChatWheel(int clientX, int clientY, int delta) {
         return true;
     }
 
-    const ChatMini::Frame mf = ChatMini::MakeFrame(pt.width, pt.height);
-    const ChatLayout::Frame cf = ChatLayout::MakeFrame(pt.width, pt.height);
+    const ChatMini::Frame mf = ChatMini::MakeFrame(pt.width, pt.height, g_chatMiniInputH);
+    const ChatLayout::Frame cf = ChatLayout::MakeFrame(pt.width, pt.height, g_chatComposerH);
     const float top = mini ? mf.transcriptTop : cf.transcriptTop;
     const float bottom = mini ? mf.transcriptBottom : cf.transcriptBottom;
     if (pt.y < top || pt.y > bottom) return false;
@@ -14683,6 +15117,33 @@ void ChatWorkerLoop() {
                     Loc(L"Couldn't reach the model. Check the base URL and key in settings.");
             }
         }
+        // Provider verdict from the outcome: a dead transport or a rejected
+        // key arms the connect gate on the next open; a clean answer clears
+        // any stale failure. Model/rate/server errors already explain
+        // themselves in the bubble and do not block.
+        if (g_chatStreamId.load(std::memory_order_relaxed) == job.id) {
+            if (ok) {
+                ChatRecordProviderVerdict(ProviderVerdict::Ok, std::wstring());
+            } else {
+                std::wstring text;
+                {
+                    std::lock_guard<std::mutex> lock(g_chatStreamMutex);
+                    text = g_chatStreamText;
+                }
+                const std::wstring marker = L"Model error (HTTP ";
+                const size_t mp = text.find(marker);
+                if (mp != std::wstring::npos) {
+                    const unsigned status = static_cast<unsigned>(
+                        _wtoi(text.c_str() + mp + marker.size()));
+                    if (status == 401 || status == 403) {
+                        ChatRecordProviderVerdict(ProviderVerdict::AuthRejected,
+                                                  QuickLookup::AiErrorMessage(status));
+                    }
+                } else {
+                    ChatRecordProviderVerdict(ProviderVerdict::Unreachable, text);
+                }
+            }
+        }
         g_chatStreamRev.fetch_add(1, std::memory_order_relaxed);
         g_chatStreamDone.store(true, std::memory_order_release);
     }
@@ -14837,6 +15298,12 @@ void ChatPump() {
             g_chatLastActiveWall = nowWall;
         }
         chatWasOpen = chatNowOpen;
+    }
+    // No verdict for the current settings yet (or a stale failure): warm the
+    // catalog; its completion records the verdict the connect gate reads.
+    if (ChatTabIsOpen()) {
+        const Settings probeSettings = GetSettingsCopy();
+        if (ChatProviderProbeDue(probeSettings)) ChatFetchModelsAsync();
     }
     ChatSyncKeyboard(false);
     // Self-healing hotkey: if another app owned the combination when the window was
@@ -15391,6 +15858,9 @@ int g_setPopH = SettingsUiLayout::kHeight;
 std::atomic<bool> g_setPopupVisible{false};
 D2D1_RECT_F g_setCloseRect = {};           // popup-local X button (published)
 bool g_setCloseHover = false;
+bool g_setResetHover = false;
+int g_setMouseX = -1;   // popup-local pointer, for control hover states
+int g_setMouseY = -1;
 bool g_setCloseClicked = false;            // set by the click handler, acted on
                                            // by the popup WndProc (owns Hide())
 D2D1_RECT_F g_setRowRects[kSetMaxRows] = {};
@@ -15403,6 +15873,7 @@ SetVRow g_setVRows[128] = {};
 int g_setVRowCount = 0;
 int g_setVRowCat[128] = {};
 D2D1_RECT_F g_setSearchRect = {};
+D2D1_RECT_F g_setSearchClearRect = {};   // the x chip inside the search pill
 D2D1_RECT_F g_setResetRect = {};
 D2D1_RECT_F g_setTooltipRow = {};
 const wchar_t* g_setTooltipText = nullptr;
@@ -15617,12 +16088,12 @@ void ResetCategoryRows(int cat) {
     for (int r = 0; r < spec.rowCount; ++r) {
         const SetRowDef& def = kSetRows[spec.firstRow + r];
         if (!def.setKey || wcsncmp(def.setKey, L"Set.", 4) != 0) continue;
-        const std::wstring yamlKey = def.setKey + 4;
-        if (def.kind == SET_TOGGLE || def.kind == SET_SLIDER || def.kind == SET_STEPPER) {
-            Wh_SetIntValue(def.setKey, Wh_GetIntSetting(yamlKey.c_str()));
-        } else if (def.kind == SET_FIELD || def.kind == SET_APPLIST || def.kind == SET_TABLIST) {
-            const std::wstring fallback = GetStringSettingCopy(yamlKey.c_str());
-            Wh_SetStringValue(def.setKey, fallback.c_str());
+        // Delete the override instead of copying the YAML value into it:
+        // SetEffective* then falls back to YAML (same visible result), and a
+        // later edit in Windhawk's own settings panel is no longer shadowed
+        // by a stale Set.* value. Applies to every kind, choices included.
+        if (!Wh_DeleteValue(def.setKey)) {
+            Wh_Log(L"Settings: failed to reset %s", def.setKey);
         }
     }
     LoadSettings();
@@ -16056,8 +16527,11 @@ std::vector<int> TabTargetOrder() {
 }
 
 
+int g_setMenuHover = -1;   // dropdown item under the pointer (published rows)
+
 void SetMenuClose() {
     g_setMenu = -1;
+    g_setMenuHover = -1;
     g_setMenuAnchorCat = -1;
     g_setMenuAnchorRow = -1;
     g_setMenuScroll = 0;
@@ -16069,9 +16543,15 @@ void SetMenuClose() {
 
 // Inline editor for field rows, modelled on the to-do inline edit: the island
 // drops WS_EX_NOACTIVATE, borrows the foreground, and hands it back on commit.
+struct SettingsUndoEntry {
+    std::wstring text;
+    size_t caret = 0;
+};
+
 struct SettingsEditState {
     bool active = false;
     int rowId = -1;            // virtual row index (g_setVRows)
+    int defIndex = -1;         // kSetRows index (SET_FIELD); stable across rebuilds
     bool appList = false;      // editing one entry of a SET_APPLIST row
     int appIndex = -1;         // which entry of the list
     std::wstring text;
@@ -16080,6 +16560,9 @@ struct SettingsEditState {
     bool hasRangeSel = false;      // Shift+arrow selection
     size_t selAnchor = 0;
     double caretResetAt = 0.0;
+    float scrollX = 0.0f;      // persistent horizontal viewport (native-style)
+    std::vector<SettingsUndoEntry> undoStack;
+    std::vector<SettingsUndoEntry> redoStack;
     HWND prevForeground = nullptr;
 };
 SettingsEditState g_setEdit;
@@ -16108,6 +16591,36 @@ void EndSettingsEdit(HWND hwnd, bool restoreFocus) {
     (void)restoreFocus;
     g_setPendingNewAppIndex = -1;
     g_setEdit = SettingsEditState{};
+    g_layoutDirty = true;
+}
+
+// Snapshot-based undo for one edit session. The stacks live in the edit
+// state, so commit/cancel (which resets it) ends the undo history.
+void PushSettingsUndo() {
+    SettingsUndoEntry entry;
+    entry.text = g_setEdit.text;
+    entry.caret = g_setEdit.caret;
+    g_setEdit.undoStack.push_back(entry);
+    if (g_setEdit.undoStack.size() > 100) g_setEdit.undoStack.erase(g_setEdit.undoStack.begin());
+    g_setEdit.redoStack.clear();
+}
+
+void ApplySettingsUndoStep(bool redo) {
+    std::vector<SettingsUndoEntry>& from = redo ? g_setEdit.redoStack : g_setEdit.undoStack;
+    std::vector<SettingsUndoEntry>& to = redo ? g_setEdit.undoStack : g_setEdit.redoStack;
+    if (from.empty()) return;
+    SettingsUndoEntry cur;
+    cur.text = g_setEdit.text;
+    cur.caret = g_setEdit.caret;
+    to.push_back(cur);
+    const SettingsUndoEntry entry = from.back();
+    from.pop_back();
+    g_setEdit.text = entry.text;
+    g_setEdit.caret = std::min(entry.caret, g_setEdit.text.size());
+    g_setEdit.selectAll = false;
+    g_setEdit.hasRangeSel = false;
+    g_setEdit.caretResetAt = NowSeconds();
+    if (g_setEdit.rowId == -2) g_setSearchLive = g_setEdit.text;
     g_layoutDirty = true;
 }
 
@@ -16151,7 +16664,15 @@ void CommitAppListEntry(HWND hwnd, bool restoreFocus) {
         joined += apps[i];
     }
     EndSettingsEdit(hwnd, restoreFocus);
-    Wh_SetStringValue(L"Set.Modules.LaunchCommand", joined.c_str());
+    if (joined.empty()) {
+        // Deleting every app must stick: an empty override is ignored by the
+        // loader, so remove it and let the YAML/default list apply instead.
+        if (!Wh_DeleteValue(L"Set.Modules.LaunchCommand")) {
+            Wh_Log(L"Settings: failed to clear music apps");
+        }
+    } else if (!Wh_SetStringValue(L"Set.Modules.LaunchCommand", joined.c_str())) {
+        Wh_Log(L"Settings: failed to save music apps");
+    }
     LoadSettings();
     g_layoutDirty = true;
 }
@@ -16176,12 +16697,21 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
         }
         return;
     }
-    if (g_setEdit.rowId < 0 || g_setEdit.rowId >= g_setVRowCount) {
+    // Resolve by the stable def captured at Begin, not by rowId: the virtual
+    // rows are rebuilt every frame and shift under a scrolled/searched list,
+    // which used to commit the typed text into the wrong field.
+    const SetRowDef* defPtr = nullptr;
+    if (g_setEdit.defIndex >= 0 &&
+        g_setEdit.defIndex < static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]))) {
+        defPtr = &kSetRows[g_setEdit.defIndex];
+    } else if (g_setEdit.rowId >= 0 && g_setEdit.rowId < g_setVRowCount) {
+        defPtr = &kSetRows[g_setVRows[g_setEdit.rowId].def];
+    }
+    if (!defPtr) {
         EndSettingsEdit(hwnd, restoreFocus);
         return;
     }
-    const SetVRow& vrow = g_setVRows[g_setEdit.rowId];
-    const SetRowDef& def = kSetRows[vrow.def];
+    const SetRowDef& def = *defPtr;
     std::wstring text = g_setEdit.text;
     // Trim like the loader does: a stray newline pasted into a field must not
     // reach an HTTP header.
@@ -16192,7 +16722,16 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
         text = text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
     }
     EndSettingsEdit(hwnd, restoreFocus);
-    Wh_SetStringValue(def.setKey, text.c_str());
+    if (text.empty()) {
+        // Empty means "clear": delete the override so the loader's YAML /
+        // default applies. Writing "" never worked -- SetEffectiveString
+        // treats an empty override as unset and the old value resurrected.
+        if (!Wh_DeleteValue(def.setKey)) {
+            Wh_Log(L"Settings: failed to clear %s", def.setKey);
+        }
+    } else if (!Wh_SetStringValue(def.setKey, text.c_str())) {
+        Wh_Log(L"Settings: failed to save %s", def.setKey);
+    }
     LoadSettings();
     g_layoutDirty = true;
 }
@@ -16204,6 +16743,7 @@ void BeginSearchEdit(HWND hwnd) {
     g_setEdit.rowId = -2;
     g_setEdit.appList = false;
     g_setEdit.appIndex = -1;
+    g_setEdit.defIndex = -1;
     g_setEdit.text = g_setSearchText;
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
@@ -16221,10 +16761,12 @@ void BeginSettingsEdit(HWND hwnd, int vRow) {
     if (vRow < 0 || vRow >= g_setVRowCount) return;
     const SetRowDef& def = kSetRows[g_setVRows[vRow].def];
     if (def.kind != SET_FIELD || !def.setKey || !def.w) return;
-    if (g_setEdit.active && g_setEdit.rowId == vRow) return;
+    if (g_setEdit.active && !g_setEdit.appList && g_setEdit.defIndex >= 0 &&
+        g_setEdit.defIndex == g_setVRows[vRow].def) return;
     CommitSettingsEdit(hwnd, true);   // an open editor commits before a new one
     g_setEdit.active = true;
     g_setEdit.rowId = vRow;
+    g_setEdit.defIndex = g_setVRows[vRow].def;
     g_setEdit.appList = false;
     g_setEdit.appIndex = -1;
     g_setEdit.text = GetSettingsCopy().*(def.w);
@@ -16234,6 +16776,7 @@ void BeginSettingsEdit(HWND hwnd, int vRow) {
     if (hwnd && GetForegroundWindow() != hwnd) {
         SetForegroundWindow(hwnd);
     }
+    if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
 
@@ -16249,6 +16792,7 @@ void BeginAppListEdit(HWND hwnd, int vRow, int sub) {
     g_setEdit.rowId = vRow;
     g_setEdit.appList = true;
     g_setEdit.appIndex = sub;
+    g_setEdit.defIndex = -1;
     g_setEdit.text = (sub >= 0 && sub < static_cast<int>(apps.size()))
                          ? apps[sub] : std::wstring();
     g_setEdit.caret = g_setEdit.text.size();
@@ -16257,6 +16801,7 @@ void BeginAppListEdit(HWND hwnd, int vRow, int sub) {
     if (hwnd && GetForegroundWindow() != hwnd) {
         SetForegroundWindow(hwnd);
     }
+    if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
 
@@ -16278,6 +16823,7 @@ void AddLaunchAppEntry(HWND hwnd) {
     g_setEdit.rowId = -1;                      // keyed by entry index, not row
     g_setEdit.appList = true;
     g_setEdit.appIndex = g_setPendingNewAppIndex;
+    g_setEdit.defIndex = -1;
     g_setEdit.text.clear();
     g_setEdit.caret = 0;
     g_setEdit.selectAll = false;
@@ -16285,12 +16831,14 @@ void AddLaunchAppEntry(HWND hwnd) {
     if (hwnd && GetForegroundWindow() != hwnd) {
         SetForegroundWindow(hwnd);
     }
+    if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
 
 bool HandleSettingsEditChar(wchar_t ch) {
     if (!g_setEdit.active) return false;
     if (ch < 0x20 || ch == 0x7F) return true;   // control keys live in WM_KEYDOWN
+    PushSettingsUndo();
     if (g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
         const size_t a = std::min(g_setEdit.selAnchor, g_setEdit.caret);
         const size_t b = std::max(g_setEdit.selAnchor, g_setEdit.caret);
@@ -16314,6 +16862,9 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
     if (!g_setEdit.active) return false;
     SettingsEditState& e = g_setEdit;
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    // Single-line fields: Up goes Home, Down goes End (the usual convention).
+    const WPARAM navVk = (vk == VK_UP) ? VK_HOME : (vk == VK_DOWN) ? VK_END : vk;
     switch (vk) {
         case VK_RETURN:
             CommitSettingsEdit(hwnd, true);
@@ -16326,7 +16877,50 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
             }
             EndSettingsEdit(hwnd, true);   // cancel: the stored value stands
             return true;
+        case VK_TAB: {
+            // Cycle the text fields of the current page (all matches while
+            // searching), committing the current edit first. Lands with the
+            // target fully selected so typing replaces it, like Ctrl+F.
+            const bool backward = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const bool searching = !ActiveSearchText().empty();
+            int candDefs[64];
+            int candCount = 0;
+            int curPos = -1;
+            const int curDef = e.defIndex;
+            for (int i = 0; i < g_setVRowCount; ++i) {
+                if (kSetRows[g_setVRows[i].def].kind != SET_FIELD) continue;
+                if (!searching && g_setVRowCat[i] != g_setCategory) continue;
+                if (candCount >= 64) break;
+                if (g_setVRows[i].def == curDef) curPos = candCount;
+                candDefs[candCount++] = g_setVRows[i].def;
+            }
+            if (candCount == 0) return true;
+            int targetPos;
+            if (curPos < 0) {
+                targetPos = backward ? candCount - 1 : 0;
+            } else if (backward) {
+                targetPos = (curPos - 1 + candCount) % candCount;
+            } else {
+                targetPos = (curPos + 1) % candCount;
+            }
+            const int targetDef = candDefs[targetPos];
+            CommitSettingsEdit(hwnd, true);
+            RebuildSetVirtualRows(g_setCategory);
+            int virt = -1;
+            for (int i = 0; i < g_setVRowCount; ++i) {
+                if (g_setVRows[i].def == targetDef) { virt = i; break; }
+            }
+            if (virt >= 0) {
+                BeginSettingsEdit(hwnd, virt);
+                if (g_setEdit.active && !g_setEdit.text.empty()) {
+                    SetSettingsSelection(g_setEdit, 0, g_setEdit.text.size());
+                }
+            }
+            g_layoutDirty = true;
+            return true;
+        }
         case VK_BACK:
+            PushSettingsUndo();
             if (e.hasRangeSel && !e.selectAll) {
                 const size_t a = std::min(e.selAnchor, e.caret);
                 const size_t b = std::max(e.selAnchor, e.caret);
@@ -16334,13 +16928,14 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
                 e.caret = a;
                 e.hasRangeSel = false;
             } else {
-                LineEditBackspace(e.text, e.caret, e.selectAll, ctrl);
+                LineEditBackspace(e.text, e.caret, e.selectAll, ctrl || alt);
             }
             e.caretResetAt = NowSeconds();
             if (e.rowId == -2) g_setSearchLive = e.text;
             g_layoutDirty = true;
             return true;
         case VK_DELETE:
+            PushSettingsUndo();
             if (e.hasRangeSel && !e.selectAll) {
                 const size_t a = std::min(e.selAnchor, e.caret);
                 const size_t b = std::max(e.selAnchor, e.caret);
@@ -16348,7 +16943,7 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
                 e.caret = a;
                 e.hasRangeSel = false;
             } else {
-                LineEditDeleteForward(e.text, e.caret, e.selectAll, ctrl);
+                LineEditDeleteForward(e.text, e.caret, e.selectAll, ctrl || alt);
             }
             e.caretResetAt = NowSeconds();
             if (e.rowId == -2) g_setSearchLive = e.text;
@@ -16357,15 +16952,17 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
         case VK_LEFT:
         case VK_RIGHT:
         case VK_HOME:
-        case VK_END: {
+        case VK_END:
+        case VK_UP:
+        case VK_DOWN: {
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (shift) {
                 const size_t anchor = e.hasRangeSel ? e.selAnchor : e.caret;
-                const size_t next = SettingsCaretStep(e.text, e.caret, vk, ctrl);
+                const size_t next = SettingsCaretStep(e.text, e.caret, navVk, ctrl);
                 SetSettingsSelection(e, anchor, next);
             } else {
                 e.hasRangeSel = false;
-                LineEditMoveCaret(e.text, e.caret, e.selectAll, vk, ctrl);
+                LineEditMoveCaret(e.text, e.caret, e.selectAll, navVk, ctrl);
             }
             e.caretResetAt = NowSeconds();
             g_layoutDirty = true;
@@ -16380,8 +16977,19 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
             return true;
         case 'V':
             if (ctrl) {
+                const std::wstring clip = ReadClipboardText(hwnd, 4000);
+                if (!clip.empty()) PushSettingsUndo();
+                if (e.hasRangeSel && !e.selectAll) {
+                    const size_t a = std::min(e.selAnchor, e.caret);
+                    const size_t b = std::max(e.selAnchor, e.caret);
+                    e.text.erase(a, b - a);
+                    e.caret = a;
+                    e.hasRangeSel = false;
+                }
                 LineEditInsert(e.text, e.caret, e.selectAll,
-                               ReadClipboardText(hwnd, 4000), LineEditFold::ControlToSpace, 0);
+                               clip, LineEditFold::ControlToSpace, 0);
+                e.hasRangeSel = false;
+                if (e.rowId == -2) g_setSearchLive = e.text;
                 e.caretResetAt = NowSeconds();
                 g_layoutDirty = true;
             }
@@ -16392,6 +17000,30 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
                 const size_t b = e.hasRangeSel ? std::max(e.selAnchor, e.caret) : e.text.size();
                 CopyTextToClipboard(hwnd, e.text.substr(a, b - a));
             }
+            return true;
+        case 'X':
+            if (ctrl && e.hasRangeSel) {
+                PushSettingsUndo();
+                const size_t a = std::min(e.selAnchor, e.caret);
+                const size_t b = std::max(e.selAnchor, e.caret);
+                CopyTextToClipboard(hwnd, e.text.substr(a, b - a));
+                e.text.erase(a, b - a);
+                e.caret = a;
+                e.hasRangeSel = false;
+                e.selectAll = false;
+                if (e.rowId == -2) g_setSearchLive = e.text;
+                e.caretResetAt = NowSeconds();
+                g_layoutDirty = true;
+            }
+            return true;
+        case 'Z':
+            if (ctrl) {
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                ApplySettingsUndoStep(shift);   // Ctrl+Shift+Z = redo
+            }
+            return true;
+        case 'Y':
+            if (ctrl) ApplySettingsUndoStep(true);
             return true;
         default:
             // The island owns the keyboard while a field is being edited.
@@ -16415,6 +17047,12 @@ SetHit SettingsTabHitTest(int clientX, int clientY) {
         px >= g_setCloseRect.left && px <= g_setCloseRect.right &&
         py >= g_setCloseRect.top && py <= g_setCloseRect.bottom) {
         hit.action = 3;
+        return hit;
+    }
+    if (g_setSearchClearRect.right > g_setSearchClearRect.left &&
+        px >= g_setSearchClearRect.left && px <= g_setSearchClearRect.right &&
+        py >= g_setSearchClearRect.top && py <= g_setSearchClearRect.bottom) {
+        hit.action = 7;   // clear-search chip (checked before the pill)
         return hit;
     }
     if (g_setSearchRect.right > g_setSearchRect.left &&
@@ -16472,7 +17110,10 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
                    g_setVRows[editVirt].sub == g_setEdit.appIndex &&
                    kSetRows[g_setVRows[editVirt].def].kind == SET_APPLIST)
                 : (editVirt >= 0 && editVirt < g_setVRowCount &&
-                   g_setVRows[editVirt].sub == -1 && editVirt == g_setEdit.rowId);
+                   g_setVRows[editVirt].sub == -1 &&
+                   ((g_setEdit.defIndex >= 0 &&
+                     g_setVRows[editVirt].def == g_setEdit.defIndex) ||
+                    (g_setEdit.defIndex < 0 && editVirt == g_setEdit.rowId)));
         if (!onEditingRow) {
             CommitSettingsEdit(hwnd, true);
         }
@@ -16503,6 +17144,14 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
     }
     if (hit.action == 3) {
         g_setCloseClicked = true;   // the popup WndProc owns Hide()
+        return true;
+    }
+    if (hit.action == 7) {
+        g_setSearchText.clear();
+        g_setSearchLive.clear();
+        g_setSearchEditing = false;
+        if (g_setEdit.active && g_setEdit.rowId == -2) EndSettingsEdit(hwnd, true);
+        g_layoutDirty = true;
         return true;
     }
     if (hit.action == 4) {
@@ -16578,7 +17227,7 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             if (vrow.sub == kSetApplistAdd) {
                 AddLaunchAppEntry(hwnd);
             } else {
-                BeginAppListEdit(hwnd, hit.row, vrow.sub);
+                BeginAppListEdit(hwnd, virt, vrow.sub);
             }
             return true;
         }
@@ -16632,15 +17281,15 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
                 Wh_SetIntValue(L"MediaTabLyricsOverride", on ? 0 : 1);
                 Wh_SetIntValue(L"MediaTabLyricsOverrideBase",
                                Wh_GetIntSetting(L"Modules.MediaTabLyrics") != 0 ? 1 : 0);
-            } else {
-                Wh_SetIntValue(row.setKey, on ? 0 : 1);
+            } else if (!Wh_SetIntValue(row.setKey, on ? 0 : 1)) {
+                Wh_Log(L"Settings: failed to save %s", row.setKey);
             }
             LoadSettings();
             g_layoutDirty = true;
             return true;
         }
         if (row.kind == SET_FIELD) {
-            BeginSettingsEdit(hwnd, hit.row);
+            BeginSettingsEdit(hwnd, virt);
             return true;
         }
         if (row.kind == SET_CHOICE) {
@@ -16684,7 +17333,9 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             } else {
                 return true;   // the row belongs to the stepper; swallow
             }
-            Wh_SetIntValue(row.setKey, static_cast<int>(v * row.scale));
+            if (!Wh_SetIntValue(row.setKey, static_cast<int>(v * row.scale))) {
+                Wh_Log(L"Settings: failed to save %s", row.setKey);
+            }
             LoadSettings();
             g_layoutDirty = true;
             return true;
@@ -16807,6 +17458,63 @@ class SettingsWindow {
         visible_ = false;
         g_setPopupVisible.store(false, std::memory_order_relaxed);
         hiddenAtMs_ = GetTickCount64();
+    }
+
+    // Moves the caret to the click position inside an open text field, using
+    // the same box geometry and scrolling shift as the field painter. Called
+    // after HandleSettingsClick, so it covers both "click again to reposition"
+    // and the first click that opened the editor.
+    void PlaceEditCaret(int clientX, int clientY) {
+        if (!g_setEdit.active || g_setEdit.rowId == -2 || !idleTextFormat_) return;
+        const SetHit h = SettingsTabHitTest(clientX, clientY);
+        if (h.action != 2 || h.row < 0 || h.row >= g_setRowCount || h.row >= kSetMaxRows) return;
+        const int virt = g_setRowIds[h.row];
+        if (virt < 0 || virt >= g_setVRowCount) return;
+        if (g_setEdit.appList) {
+            if (g_setVRows[virt].sub != g_setEdit.appIndex) return;
+        } else if (g_setEdit.defIndex >= 0) {
+            if (g_setVRows[virt].def != g_setEdit.defIndex) return;
+        } else if (virt != g_setEdit.rowId) {
+            return;
+        }
+        const D2D1_RECT_F& row = g_setRowRects[h.row];
+        if (row.right <= row.left) return;
+        IDWriteTextFormat* tf = idleTextFormat_.Get();
+        const std::wstring& t = g_setEdit.text;
+        const float textLeft = row.right - 310.0f + 8.0f;
+        const float availW = std::max(0.0f, (row.right - 4.0f - 6.0f) - textLeft);
+        const float textW = MeasureAdvance(t, tf);
+        const float shiftX = Clamp(g_setEdit.scrollX, 0.0f, std::max(0.0f, textW - availW));
+        const float target = static_cast<float>(clientX) - textLeft + shiftX;
+        size_t caret = t.size();
+        if (target <= 0.0f) {
+            caret = 0;
+        } else {
+            size_t lo = 0, hi = t.size();
+            while (lo < hi) {
+                const size_t mid = lo + (hi - lo + 1) / 2;
+                if (MeasureAdvance(t.substr(0, mid), tf) <= target) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            caret = lo;
+            if (caret < t.size()) {
+                const float wHere = MeasureAdvance(t.substr(0, caret), tf);
+                const float wNext = MeasureAdvance(t.substr(0, caret + 1), tf);
+                if (target - wHere > wNext - target) ++caret;
+            }
+            if (caret > 0 && caret < t.size() && IS_HIGH_SURROGATE(t[caret - 1]) &&
+                IS_LOW_SURROGATE(t[caret])) {
+                --caret;
+            }
+        }
+        g_setEdit.caret = caret;
+        g_setEdit.selectAll = false;
+        g_setEdit.hasRangeSel = false;
+        g_setEdit.caretResetAt = NowSeconds();
+        g_layoutDirty = true;
     }
 
     // Called by the island loop every frame while the popup is open. The island
@@ -17237,6 +17945,9 @@ class SettingsWindow {
         target_->FillEllipse(
             D2D1::Ellipse(D2D1::Point2F(tx, cy), 8.0f, 8.0f),
             AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f * settingsOpacity_)));
+        target_->DrawEllipse(
+            D2D1::Ellipse(D2D1::Point2F(tx, cy), 8.0f, 8.0f),
+            AcquireBrush(WithAlpha(material_.textTertiary, 0.35f * settingsOpacity_)), 1.0f);
     }
 
     static std::wstring SetFormatValue(const SetRowDef& def, float v) {
@@ -17313,6 +18024,11 @@ class SettingsWindow {
             D2D1::RoundedRect(panel, 10.0f, 10.0f),
             AcquireBrush(WithAlpha(MixColor(material_.base, material_.textPrimary, 0.06f),
                                    settingsOpacity_)));
+        target_->DrawRoundedRectangle(
+            D2D1::RoundedRect(panel, 10.0f, 10.0f),
+            AcquireBrush(WithAlpha(material_.hairline,
+                                   material_.hairline.a * 0.6f * settingsOpacity_)),
+            1.0f);
         const int maxMenuScroll = std::max(0, count - visible);
         g_setMenuScroll = Clamp(g_setMenuScroll, 0, maxMenuScroll);
         g_setMenuPanel = ChatHitRect(panel, card);
@@ -17340,6 +18056,12 @@ class SettingsWindow {
                                   2.6f, 2.6f),
                     AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f,
                                               0.95f * settingsOpacity_)));
+            }
+            if (i == g_setMenuHover) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(ir, 7.0f, 7.0f),
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                           0.07f * settingsOpacity_)));
             }
             if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                 tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -17410,10 +18132,12 @@ class SettingsWindow {
             target_->DrawLine(D2D1::Point2F(cxm - xr, cym + xr),
                               D2D1::Point2F(cxm + xr, cym - xr), xink, 1.8f);
         }
+        float headerTitleW = 0.0f;
         if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             const std::wstring headerTitle = Loc(L"Settings");
+            headerTitleW = MeasureAdvance(headerTitle, tf);
             target_->DrawTextW(headerTitle.c_str(),
                                static_cast<UINT32>(headerTitle.size()), tf,
                                D2D1::RectF(L + kPadX, T, L + kPadX + 200.0f,
@@ -17422,6 +18146,125 @@ class SettingsWindow {
                                                       0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+
+        // ── Search field in the title bar, right after the window title ────
+        // (Moved out of the content header: it is a window-level control.
+        // The band remains the drag handle everywhere except on the pill.)
+        {
+            const bool searchEditing = g_setEdit.active && g_setEdit.rowId == -2;
+            const std::wstring searchShown =
+                searchEditing ? g_setEdit.text : g_setSearchText;
+            const float searchLeft = L + kPadX + headerTitleW + 16.0f;
+            const float searchMaxW = std::max(140.0f, (g_setCloseRect.left - 12.0f) - searchLeft);
+            const float searchW = std::min(320.0f, searchMaxW);
+            g_setSearchRect = D2D1::RectF(searchLeft, T + (kHeaderH - 26.0f) * 0.5f,
+                                          searchLeft + searchW, T + (kHeaderH + 26.0f) * 0.5f);
+            g_setSearchClearRect = D2D1_RECT_F{};
+            DrawCard(g_setSearchRect, 10.0f, searchEditing);
+            const float sMidY = (g_setSearchRect.top + g_setSearchRect.bottom) * 0.5f;
+            // Magnifier glyph (hand-drawn: circle + handle).
+            if (ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
+                    material_.textTertiary, (searchEditing ? 0.95f : 0.65f) * settingsOpacity_))) {
+                const float mcx = g_setSearchRect.left + 13.0f;
+                target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, sMidY), 4.5f, 4.5f), ink, 1.6f);
+                target_->DrawLine(D2D1::Point2F(mcx + 3.2f, sMidY + 3.2f),
+                                  D2D1::Point2F(mcx + 6.5f, sMidY + 6.5f), ink, 1.6f);
+            }
+            D2D1_RECT_F clearRect = {};
+            const bool hasClear = !searchShown.empty();
+            if (hasClear) {
+                clearRect = D2D1::RectF(g_setSearchRect.right - 26.0f, sMidY - 9.0f,
+                                        g_setSearchRect.right - 8.0f, sMidY + 9.0f);
+                g_setSearchClearRect = clearRect;
+            }
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                const D2D1_RECT_F box = D2D1::RectF(
+                    g_setSearchRect.left + 24.0f, g_setSearchRect.top,
+                    hasClear ? clearRect.left - 6.0f : g_setSearchRect.right - 8.0f,
+                    g_setSearchRect.bottom);
+                if (searchShown.empty()) {
+                    target_->DrawTextW(L"Search settings", 15, tf, box,
+                        AcquireBrush(WithAlpha(material_.textTertiary,
+                                               0.72f * settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else {
+                    const float textW2 = MeasureAdvance(searchShown, tf);
+                    const float availW2 = std::max(0.0f, box.right - box.left);
+                    float caretW2 = 0.0f;
+                    float shift2 = 0.0f;
+                    if (searchEditing) {
+                        caretW2 = MeasureAdvance(
+                            searchShown.substr(0, std::min(g_setEdit.caret, searchShown.size())), tf);
+                        // Same stateful viewport as the field rows.
+                        const float maxShift2 = std::max(0.0f, textW2 - availW2);
+                        float& sx2 = g_setEdit.scrollX;
+                        sx2 = Clamp(sx2, 0.0f, maxShift2);
+                        const float margin2 = std::min(20.0f, availW2 * 0.25f);
+                        if (availW2 > 0.0f && caretW2 < sx2 + margin2) {
+                            sx2 = std::max(0.0f, caretW2 - margin2);
+                        } else if (availW2 > 0.0f && caretW2 > sx2 + availW2 - margin2) {
+                            sx2 = std::min(maxShift2, caretW2 - availW2 + margin2);
+                        }
+                        shift2 = sx2;
+                    } else {
+                        shift2 = std::max(0.0f, textW2 - availW2);   // resting: tail
+                    }
+                    target_->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    if (searchEditing && g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
+                        const size_t a = std::min(g_setEdit.selAnchor, g_setEdit.caret);
+                        const size_t b = std::max(g_setEdit.selAnchor, g_setEdit.caret);
+                        const float x0 = box.left + MeasureAdvance(searchShown.substr(0, a), tf) - shift2;
+                        const float x1 = box.left + MeasureAdvance(searchShown.substr(0, b), tf) - shift2;
+                        target_->FillRectangle(
+                            D2D1::RectF(x0, box.top + 3.0f, x1, box.bottom - 3.0f),
+                            AcquireBrush(WithAlpha(material_.textPrimary,
+                                                   0.24f * settingsOpacity_)));
+                    }
+                    if (searchEditing && g_setEdit.selectAll) {
+                        target_->FillRectangle(
+                            D2D1::RectF(box.left, box.top + 2.0f, box.right, box.bottom - 2.0f),
+                            AcquireBrush(WithAlpha(material_.textPrimary,
+                                                   0.14f * settingsOpacity_)));
+                    }
+                    target_->DrawTextW(searchShown.c_str(),
+                        static_cast<UINT32>(searchShown.size()), tf,
+                        D2D1::RectF(box.left - shift2, box.top,
+                                    box.left - shift2 + std::max(textW2, availW2) + 16.0f,
+                                    box.bottom),
+                        AcquireBrush(WithAlpha(material_.textPrimary,
+                                               0.94f * settingsOpacity_)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if (searchEditing &&
+                        std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55) {
+                        const float cx = Clamp(box.left + caretW2 - shift2, box.left, box.right);
+                        target_->DrawLine(D2D1::Point2F(cx, box.top + 4.0f),
+                                          D2D1::Point2F(cx, box.bottom - 4.0f),
+                                          AcquireBrush(WithAlpha(material_.textPrimary,
+                                                                 0.9f * settingsOpacity_)),
+                                          1.5f);
+                    }
+                    target_->PopAxisAlignedClip();
+                }
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+            if (hasClear) {
+                const float ccx = (clearRect.left + clearRect.right) * 0.5f;
+                target_->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(ccx, sMidY), 9.0f, 9.0f),
+                    AcquireBrush(WithAlpha(material_.textTertiary,
+                                           0.18f * settingsOpacity_)));
+                if (ID2D1SolidColorBrush* ink = AcquireBrush(
+                        WithAlpha(material_.textPrimary, 0.9f * settingsOpacity_))) {
+                    const float xr = 4.0f;
+                    target_->DrawLine(D2D1::Point2F(ccx - xr, sMidY - xr),
+                                      D2D1::Point2F(ccx + xr, sMidY + xr), ink, 1.5f);
+                    target_->DrawLine(D2D1::Point2F(ccx - xr, sMidY + xr),
+                                      D2D1::Point2F(ccx + xr, sMidY - xr), ink, 1.5f);
+                }
+            }
         }
         target_->FillRectangle(
             D2D1::RectF(L, T + kHeaderH, R, T + kHeaderH + 1.0f),
@@ -17468,6 +18311,22 @@ class SettingsWindow {
             g_setCatRows[g_setCategoryCount] = ChatHitRect(row, rect);
             ++g_setCategoryCount;
         }
+        // Keyboard hints anchored at the sidebar foot -- the space below the
+        // last category is otherwise empty, and these shortcuts are invisible
+        // anywhere else in the popup.
+        if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            ID2D1SolidColorBrush* hintInk = AcquireBrush(
+                WithAlpha(material_.textTertiary, 0.55f * settingsOpacity_));
+            const wchar_t* hints[3] = {L"Ctrl+F   Search", L"Tab   Next field", L"Esc   Close"};
+            for (int hi = 0; hi < 3; ++hi) {
+                const float hy = B - kPadY - 52.0f + hi * 16.0f;
+                target_->DrawTextW(hints[hi], static_cast<UINT32>(wcslen(hints[hi])), tf,
+                                   D2D1::RectF(f.sidebarL + 8.0f, hy, f.sidebarR - 4.0f, hy + 14.0f),
+                                   hintInk, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
         target_->FillRectangle(
             D2D1::RectF(f.sidebarR, T + kHeaderH + 4.0f, f.sidebarR + 1.0f, B - kPadY),
             AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
@@ -17475,79 +18334,98 @@ class SettingsWindow {
 
         // ── Content pane: title + hairline + the category's rows ────────────
         const wchar_t* title = kCatLabels[g_setCategory];
+        float catTitleW = 0.0f;
         if (IDWriteTextFormat* tf = boldTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            catTitleW = MeasureAdvance(title, tf);
             target_->DrawTextW(title, static_cast<UINT32>(wcslen(title)), tf,
-                               D2D1::RectF(f.contentL, T + f.titleTop, f.contentL + 100.0f,
+                               D2D1::RectF(f.contentL, T + f.titleTop, f.contentR,
                                            T + f.titleTop + kTitleH),
                                AcquireBrush(WithAlpha(material_.textPrimary,
                                                       0.95f * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
+        // Reset chip: measured width with real padding (was a fixed 47px,
+        // cramped), 26px tall, placed after the measured category title so
+        // long titles neither clip nor collide with it.
+        float resetW = 72.0f;
+        if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+            resetW = std::max(72.0f, MeasureAdvance(L"Reset", tf) + 28.0f);
+        }
+        const float resetX = f.contentL + (catTitleW > 0.0f ? catTitleW + 12.0f : 105.0f);
         const D2D1_RECT_F resetChip = D2D1::RectF(
-            f.contentL + 105.0f, T + f.titleTop + 4.0f,
-            f.contentL + 152.0f, T + f.titleTop + kTitleH - 4.0f);
+            resetX, T + f.titleTop + 1.0f, resetX + resetW, T + f.titleTop + 27.0f);
         g_setResetRect = ChatHitRect(resetChip, rect);
         DrawCard(resetChip, 8.0f, false);
+        if (g_setResetHover) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(resetChip, 8.0f, 8.0f),
+                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                       0.07f * settingsOpacity_)));
+        }
         if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             target_->DrawTextW(L"Reset", 5, tf, resetChip,
                 AcquireBrush(WithAlpha(material_.textSecondary,
-                                       0.85f * settingsOpacity_)),
+                                       (g_setResetHover ? 0.95f : 0.85f) * settingsOpacity_)),
                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
-        const bool searchEditing = g_setEdit.active && g_setEdit.rowId == -2;
-        const std::wstring searchShown =
-            searchEditing ? g_setEdit.text : g_setSearchText;
-        g_setSearchRect = D2D1::RectF(
-            f.contentL + 160.0f, T + f.titleTop + 2.0f,
-            f.contentR, T + f.titleTop + kTitleH - 2.0f);
-        DrawCard(g_setSearchRect, 9.0f, false);
-        if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            const D2D1_RECT_F box = D2D1::RectF(
-                g_setSearchRect.left + 10.0f, g_setSearchRect.top,
-                g_setSearchRect.right - 8.0f, g_setSearchRect.bottom);
-            if (searchShown.empty()) {
-                target_->DrawTextW(L"Search settings", 15, tf, box,
-                    AcquireBrush(WithAlpha(material_.textTertiary,
-                                           0.72f * settingsOpacity_)),
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            } else {
-                if (g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
-                    const size_t a = std::min(g_setEdit.selAnchor, g_setEdit.caret);
-                    const size_t b = std::max(g_setEdit.selAnchor, g_setEdit.caret);
-                    const float x0 = box.left + MeasureAdvance(searchShown.substr(0, a), tf);
-                    const float x1 = box.left + MeasureAdvance(searchShown.substr(0, b), tf);
-                    target_->FillRectangle(
-                        D2D1::RectF(x0, box.top + 3.0f, x1, box.bottom - 3.0f),
-                        AcquireBrush(WithAlpha(material_.textPrimary,
-                                               0.24f * settingsOpacity_)));
-                }
-                target_->DrawTextW(searchShown.c_str(),
-                    static_cast<UINT32>(searchShown.size()), tf, box,
+        if (g_setResetHover) {
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                const wchar_t* tipText = L"Reset this page to defaults";
+                const float tw = MeasureAdvance(tipText, tf) + 24.0f;
+                const float th = 30.0f;
+                const float tx = Clamp(resetChip.left, f.contentL,
+                                       std::max(f.contentL, f.contentR - tw));
+                float ty = resetChip.bottom + 6.0f;
+                if (ty + th > B - 8.0f) ty = std::max(T + kHeaderH + 4.0f, resetChip.top - th - 6.0f);
+                const D2D1_RECT_F tipRect = D2D1::RectF(tx, ty, tx + tw, ty + th);
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(tipRect, 8.0f, 8.0f),
+                    AcquireBrush(D2D1::ColorF(0.085f, 0.085f, 0.095f, 1.0f)));
+                target_->DrawRoundedRectangle(
+                    D2D1::RoundedRect(tipRect, 8.0f, 8.0f),
+                    AcquireBrush(WithAlpha(material_.hairline,
+                                           material_.hairline.a * settingsOpacity_)),
+                    1.0f);
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(tipText, static_cast<UINT32>(wcslen(tipText)), tf, tipRect,
                     AcquireBrush(WithAlpha(material_.textPrimary,
-                                           0.94f * settingsOpacity_)),
+                                           0.96f * settingsOpacity_)),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                if (searchEditing &&
-                    std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55) {
-                    const float cx = std::min(box.right - 1.0f,
-                        box.left + MeasureAdvance(
-                            searchShown.substr(0, std::min(g_setEdit.caret, searchShown.size())), tf));
-                    target_->DrawLine(D2D1::Point2F(cx, box.top + 4.0f),
-                                      D2D1::Point2F(cx, box.bottom - 4.0f),
-                                      AcquireBrush(WithAlpha(material_.textPrimary,
-                                                             0.9f * settingsOpacity_)),
-                                      1.5f);
-                }
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        // While searching, the slot the search pill vacated (it lives in the
+        // title bar now) shows how many settings matched, from last frame's
+        // published virtual rows.
+        if (!ActiveSearchText().empty()) {
+            int matchCount = 0;
+            for (int i = 0; i < g_setVRowCount; ++i) {
+                if (kSetRows[g_setVRows[i].def].kind != SET_SECTION) ++matchCount;
+            }
+            const std::wstring matchLabel =
+                std::to_wstring(matchCount) + (matchCount == 1 ? L" match" : L" matches");
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(matchLabel.c_str(),
+                                   static_cast<UINT32>(matchLabel.size()), tf,
+                                   D2D1::RectF(f.contentL, T + f.titleTop, f.contentR,
+                                               T + f.titleTop + kTitleH),
+                                   AcquireBrush(WithAlpha(material_.textTertiary,
+                                                          0.6f * settingsOpacity_)),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
         }
         target_->FillRectangle(
             D2D1::RectF(f.contentL, T + f.titleTop + kTitleH + 4.0f, f.contentR,
@@ -17629,7 +18507,8 @@ class SettingsWindow {
                         ifmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                     }
                     if (g_setRowCount < kSetMaxRows) {
-                        g_setInfoRects[g_setRowCount] = ChatHitRect(infoRect, rect);
+                        g_setInfoRects[g_setRowCount] = ChatHitRect(
+                            D2D1::RectF(row.left, midY - 12.0f, row.left + 24.0f, midY + 12.0f), rect);
                     }
                 }
             }
@@ -17644,19 +18523,24 @@ class SettingsWindow {
             IDWriteTextFormat* labelTf = idleTextFormat_.Get();
             const bool sectionRow = def.kind == SET_SECTION;
             if (sectionRow) {
-                if (labelTf) {
-                    labelTf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                    labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    target_->DrawTextW(def.label, static_cast<UINT32>(wcslen(def.label)), labelTf,
-                        D2D1::RectF(row.left + 6.0f, row.top + 4.0f, row.right - 8.0f,
+                // Section labels sit on the row-label column (left+32), in
+                // the small dim face -- they used to start at +6, misaligned
+                // with every label below them.
+                IDWriteTextFormat* stf = smallTextFormat_.Get();
+                if (!stf) stf = labelTf;
+                if (stf) {
+                    stf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    stf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(def.label, static_cast<UINT32>(wcslen(def.label)), stf,
+                        D2D1::RectF(row.left + 32.0f, row.top + 4.0f, row.right - 8.0f,
                                     row.bottom - 2.0f),
                         AcquireBrush(WithAlpha(material_.textTertiary,
                                                0.62f * settingsOpacity_)),
                         D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    stf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
                 target_->FillRectangle(
-                    D2D1::RectF(row.left + 6.0f, row.bottom - 2.0f, row.right - 8.0f,
+                    D2D1::RectF(row.left + 32.0f, row.bottom - 2.0f, row.right - 8.0f,
                                 row.bottom - 1.0f),
                     AcquireBrush(WithAlpha(material_.textTertiary,
                                            0.16f * settingsOpacity_)));
@@ -17690,7 +18574,7 @@ class SettingsWindow {
                 } else {
                     resultLabel = labelText;
                 }
-                const float labelX = row.left + (tablistRow ? 52.0f : (modified ? 34.0f : 28.0f));
+                const float labelX = row.left + (tablistRow ? 52.0f : 32.0f);   // fixed gutter: the modified dot never pushes the label
                 const D2D1_RECT_F labelBox = D2D1::RectF(labelX, row.top,
                                                          row.right - 170.0f, row.bottom);
                 const D2D1_COLOR_F labelInk = WithAlpha(material_.textPrimary,
@@ -17799,7 +18683,9 @@ class SettingsWindow {
                                          ? (g_setEdit.active && g_setEdit.appList &&
                                             g_setEdit.appIndex == sub)
                                          : (g_setEdit.active && !g_setEdit.appList &&
-                                            g_setEdit.rowId == i);
+                                            ((g_setEdit.defIndex >= 0 &&
+                                              g_setVRows[i].def == g_setEdit.defIndex) ||
+                                             (g_setEdit.defIndex < 0 && g_setEdit.rowId == i)));
                 const D2D1_RECT_F box = D2D1::RectF(row.right - 310.0f, midY - 13.0f,
                                                     row.right - 4.0f, midY + 13.0f);
                 DrawCard(box, 8.0f, editing);
@@ -17853,7 +18739,23 @@ class SettingsWindow {
                     if (editing) {
                         const size_t upTo = std::min(g_setEdit.caret, shown.size());
                         caretX = MeasureAdvance(shown.substr(0, upTo), tf);
-                        shiftX = std::max(0.0f, caretX - availW + 2.0f);
+                        // Stateful native-style viewport: the scroll offset
+                        // persists in the edit state and only moves when the
+                        // caret would leave it (with a small margin), so <-
+                        // from the end travels across the box first and the
+                        // text starts sliding only at the edge. The old pure
+                        // function of caretX glued the caret to the right
+                        // edge while the text slid underneath it.
+                        const float maxShift = std::max(0.0f, textW - availW);
+                        float& sx = g_setEdit.scrollX;
+                        sx = Clamp(sx, 0.0f, maxShift);
+                        const float margin = std::min(20.0f, availW * 0.25f);
+                        if (availW > 0.0f && caretX < sx + margin) {
+                            sx = std::max(0.0f, caretX - margin);
+                        } else if (availW > 0.0f && caretX > sx + availW - margin) {
+                            sx = std::min(maxShift, caretX - availW + margin);
+                        }
+                        shiftX = sx;
                     } else {
                         shiftX = std::max(0.0f, textW - availW);
                     }
@@ -17874,6 +18776,22 @@ class SettingsWindow {
                                         textBox.right, box.bottom - 2.0f),
                             AcquireBrush(WithAlpha(material_.textPrimary,
                                                    0.14f * settingsOpacity_)));
+                    }
+                    // Shift+arrow range selection gets the same treatment:
+                    // it was invisible before, so it read as "not selected".
+                    if (editing && g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
+                        const size_t rlo = std::min(std::min(g_setEdit.selAnchor, g_setEdit.caret), shown.size());
+                        const size_t rhi = std::min(std::max(g_setEdit.selAnchor, g_setEdit.caret), shown.size());
+                        const float xa = textBox.left + MeasureAdvance(shown.substr(0, rlo), tf) - shiftX;
+                        const float xb = textBox.left + MeasureAdvance(shown.substr(0, rhi), tf) - shiftX;
+                        const float lx = Clamp(std::min(xa, xb), textBox.left, textBox.right);
+                        const float rx = Clamp(std::max(xa, xb), textBox.left, textBox.right);
+                        if (rx > lx) {
+                            target_->FillRectangle(
+                                D2D1::RectF(lx, box.top + 2.0f, rx, box.bottom - 2.0f),
+                                AcquireBrush(WithAlpha(material_.textPrimary,
+                                                       0.28f * settingsOpacity_)));
+                        }
                     }
                     // Caret: only while editing, positioned from the prefix width.
                     if (editing) {
@@ -17910,24 +18828,34 @@ class SettingsWindow {
                         : kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
                 float chipW = 146.0f;
                 if (labelTf) {
-                    chipW = Clamp(MeasureAdvance(val, labelTf) + 26.0f, 96.0f, 300.0f);
+                    chipW = Clamp(MeasureAdvance(val, labelTf) + 44.0f, 104.0f, 300.0f);
                     if (!ActiveSearchText().empty()) chipW = 146.0f;
                 }
-                const D2D1_RECT_F chip = D2D1::RectF(row.right - 4.0f - chipW, midY - 11.0f,
-                                                     row.right - 4.0f, midY + 11.0f);
+                const D2D1_RECT_F chip = D2D1::RectF(row.right - 4.0f - chipW, midY - 13.0f,
+                                                     row.right - 4.0f, midY + 13.0f);
                 target_->FillRoundedRectangle(
-                    D2D1::RoundedRect(chip, 10.0f, 10.0f),
+                    D2D1::RoundedRect(chip, 9.0f, 9.0f),
                     AcquireBrush(WithAlpha(material_.textTertiary,
                                            0.14f * settingsOpacity_)));
                 if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    target_->DrawTextW(val, static_cast<UINT32>(wcslen(val)), tf, chip,
+                    target_->DrawTextW(val, static_cast<UINT32>(wcslen(val)), tf,
+                                       D2D1::RectF(chip.left, chip.top, chip.right - 20.0f, chip.bottom),
                                        AcquireBrush(WithAlpha(material_.textSecondary,
                                                               0.92f * settingsOpacity_)),
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                // Chevron: the affordance that says "clickable menu".
+                if (ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
+                        material_.textSecondary, 0.8f * settingsOpacity_))) {
+                    const float cchx = chip.right - 11.0f;
+                    target_->DrawLine(D2D1::Point2F(cchx - 4.5f, midY - 2.2f),
+                                      D2D1::Point2F(cchx, midY + 2.2f), ink, 1.6f);
+                    target_->DrawLine(D2D1::Point2F(cchx, midY + 2.2f),
+                                      D2D1::Point2F(cchx + 4.5f, midY - 2.2f), ink, 1.6f);
                 }
             } else if (def.kind == SET_SLIDER) {
                 float v = def.i ? static_cast<float>(settings.*(def.i))
@@ -17943,7 +18871,7 @@ class SettingsWindow {
                                                       row.right - 58.0f, midY + 10.0f);
                 DrawSetSlider(track, frac);
                 if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     target_->DrawTextW(vs.c_str(), static_cast<UINT32>(vs.size()), tf,
                                        D2D1::RectF(row.right - 56.0f, row.top,
@@ -17982,14 +18910,34 @@ class SettingsWindow {
                                                       row.right - 92.0f, midY + 11.0f);
                 const D2D1_RECT_F plus = D2D1::RectF(row.right - 28.0f, midY - 11.0f,
                                                      row.right - 4.0f, midY + 11.0f);
+                const float mcx = (minus.left + minus.right) * 0.5f;
+                const float pcx = (plus.left + plus.right) * 0.5f;
+                const bool stepRowHot = (g_setHoverRow == g_setRowCount);
+                const bool minusHot = stepRowHot &&
+                    g_setMouseX >= row.right - 118.0f && g_setMouseX <= row.right - 90.0f &&
+                    g_setMouseY >= midY - 14.0f && g_setMouseY <= midY + 14.0f;
+                const bool plusHot = stepRowHot &&
+                    g_setMouseX >= row.right - 30.0f && g_setMouseX <= row.right - 2.0f &&
+                    g_setMouseY >= midY - 14.0f && g_setMouseY <= midY + 14.0f;
+                if (minusHot || plusHot) {
+                    ID2D1SolidColorBrush* hov = AcquireBrush(WithAlpha(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.08f * settingsOpacity_));
+                    if (hov) {
+                        if (minusHot) {
+                            target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, midY), 11.0f, 11.0f), hov);
+                        }
+                        if (plusHot) {
+                            target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pcx, midY), 11.0f, 11.0f), hov);
+                        }
+                    }
+                }
                 if (ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
-                        material_.textSecondary, 0.85f * settingsOpacity_))) {
+                        material_.textSecondary, ((minusHot || plusHot) ? 0.95f : 0.85f) * settingsOpacity_))) {
                     // minus: a rounded bar (no SymMinus in the set)
                     target_->FillRoundedRectangle(
                         D2D1::RoundedRect(D2D1::RectF(minus.left + 5.0f, midY - 1.3f,
                                                       minus.right - 5.0f, midY + 1.3f),
                                           1.3f, 1.3f), ink);
-                    const float pcx = (plus.left + plus.right) * 0.5f;
                     const float ph = 5.5f;
                     target_->FillRoundedRectangle(
                         D2D1::RoundedRect(D2D1::RectF(pcx - ph, midY - 1.3f,
@@ -18013,17 +18961,23 @@ class SettingsWindow {
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
                 if (g_setRowCount < kSetMaxRows) {
+                    // Hit rects are enlarged past the glyphs (28px tall,
+                    // 4px wider a side); the hover circles match them.
+                    const D2D1_RECT_F minusHit = D2D1::RectF(row.right - 118.0f, midY - 14.0f,
+                                                              row.right - 90.0f, midY + 14.0f);
+                    const D2D1_RECT_F plusHit = D2D1::RectF(row.right - 30.0f, midY - 14.0f,
+                                                             row.right - 2.0f, midY + 14.0f);
                     g_setStepMinusRects[g_setRowCount] =
-                        ChatHitRect(D2D1::RectF(std::max(minus.left, pane.left),
-                                                std::max(minus.top, pane.top),
-                                                std::min(minus.right, pane.right),
-                                                std::min(minus.bottom, pane.bottom)),
+                        ChatHitRect(D2D1::RectF(std::max(minusHit.left, pane.left),
+                                                std::max(minusHit.top, pane.top),
+                                                std::min(minusHit.right, pane.right),
+                                                std::min(minusHit.bottom, pane.bottom)),
                                     rect);
                     g_setStepPlusRects[g_setRowCount] =
-                        ChatHitRect(D2D1::RectF(std::max(plus.left, pane.left),
-                                                std::max(plus.top, pane.top),
-                                                std::min(plus.right, pane.right),
-                                                std::min(plus.bottom, pane.bottom)),
+                        ChatHitRect(D2D1::RectF(std::max(plusHit.left, pane.left),
+                                                std::max(plusHit.top, pane.top),
+                                                std::min(plusHit.right, pane.right),
+                                                std::min(plusHit.bottom, pane.bottom)),
                                     rect);
                 }
             }
@@ -18044,6 +18998,19 @@ class SettingsWindow {
             }
         }
         target_->PopAxisAlignedClip();
+
+        if (!ActiveSearchText().empty() && virtCount == 0) {
+            if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(L"No settings match your search", 30, tf, pane,
+                    AcquireBrush(WithAlpha(material_.textTertiary,
+                                           0.55f * settingsOpacity_)),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+        }
 
         // The mouse handler publishes the hover index; the rows may have been
         // rebuilt since, so resolve the tip against the freshly published rows.
@@ -18145,6 +19112,8 @@ class SettingsWindow {
                 SetBothMouseLeaves();
                 const int x = GET_X_LPARAM(lParam);
                 const int y = GET_Y_LPARAM(lParam);
+                g_setMouseX = x;
+                g_setMouseY = y;
                 if (g_setTabPressPending && !g_setTabDragging &&
                     std::abs(y - g_setTabPressY) >= 6) {
                     BeginTabDrag(g_setTabPressId);
@@ -18183,6 +19152,18 @@ class SettingsWindow {
                     g_layoutDirty = true;
                 }
                 const SetHit h = SettingsTabHitTest(x, y);
+                g_setResetHover = (h.action == 5);
+                if (g_setMenu >= 0) {
+                    g_setMenuHover = -1;
+                    for (size_t mi = 0; mi < g_setMenuItemRects.size(); ++mi) {
+                        const D2D1_RECT_F& r = g_setMenuItemRects[mi];
+                        if (r.right > r.left && x >= r.left && x <= r.right &&
+                            y >= r.top && y <= r.bottom) {
+                            g_setMenuHover = static_cast<int>(mi);
+                            break;
+                        }
+                    }
+                }
                 const int nc = h.action == 1 ? h.category : -1;
                 const int nr = h.action == 2 ? h.row : -1;
                 const bool ch = h.action == 3;
@@ -18207,7 +19188,13 @@ class SettingsWindow {
                 const int y = GET_Y_LPARAM(lParam);
                 g_setCloseClicked = false;
                 HandleSettingsClick(hwnd, x, y);
-                if (g_setCloseClicked) Hide();
+                if (g_setCloseClicked) {
+                    Hide();
+                } else {
+                    // Click within the field being edited (or just opened):
+                    // drop the caret where the user clicked, not at the end.
+                    PlaceEditCaret(x, y);
+                }
                 return 0;
             }
             case WM_LBUTTONUP: {
@@ -18223,16 +19210,23 @@ class SettingsWindow {
                     return 0;
                 }
                 if (g_setDragging) {
-                    if (g_setDragRow >= 0 && g_setDragRow < g_setVRowCount) {
-                        const SetRowDef& def = kSetRows[g_setVRows[g_setDragRow].def];
+                    // g_setDragRow is the PUBLISHED row index; resolve it to
+                    // the virtual row before looking the def up, or a scrolled
+                    // list saved the drag into the wrong setting.
+                    const int virt = (g_setDragRow >= 0 && g_setDragRow < g_setRowCount)
+                                         ? g_setRowIds[g_setDragRow] : -1;
+                    if (virt >= 0 && virt < g_setVRowCount) {
+                        const SetRowDef& def = kSetRows[g_setVRows[virt].def];
                         const float v = def.lo + g_setDragFrac * (def.hi - def.lo);
                         if (def.scale == 0.0f) {
                             wchar_t buf[32] = {};
                             swprintf_s(buf, L"%.2f", v);
-                            Wh_SetStringValue(def.setKey, buf);
-                        } else {
-                            Wh_SetIntValue(def.setKey,
-                                           static_cast<int>(v * def.scale + 0.5f));
+                            if (!Wh_SetStringValue(def.setKey, buf)) {
+                                Wh_Log(L"Settings: failed to save %s", def.setKey);
+                            }
+                        } else if (!Wh_SetIntValue(def.setKey,
+                                            static_cast<int>(v * def.scale + 0.5f))) {
+                            Wh_Log(L"Settings: failed to save %s", def.setKey);
                         }
                         LoadSettings();
                     }
@@ -18248,6 +19242,16 @@ class SettingsWindow {
                 if (delta == 0) return 0;
                 int notches = delta / WHEEL_DELTA;
                 if (notches == 0) notches = (delta > 0) ? 1 : -1;
+                // Shift+wheel side-scrolls a long field's text instead of
+                // committing (the painter clamps scrollX to the text width).
+                if (g_setEdit.active && g_setEdit.rowId != -2 && (wParam & MK_SHIFT)) {
+                    g_setEdit.scrollX = std::max(0.0f, g_setEdit.scrollX - notches * 48.0f);
+                    g_layoutDirty = true;
+                    return 0;
+                }
+                // Scrolling away mid-edit used to orphan the editor on a row
+                // that scrolled off-pane; commit first, like a click-away.
+                if (g_setEdit.active) CommitSettingsEdit(hwnd, true);
                 if (g_setMenu >= 0) {
                     g_setMenuScroll = std::max(0, g_setMenuScroll - notches * 2);
                     return 0;
@@ -18276,6 +19280,15 @@ class SettingsWindow {
                 return 0;
             case WM_KEYDOWN:
                 if (HandleSettingsEditKeyDown(hwnd, wParam)) return 0;
+                if (wParam == VK_ESCAPE) {
+                    if (g_setMenu >= 0) {
+                        SetMenuClose();
+                        g_layoutDirty = true;
+                    } else {
+                        Hide();
+                    }
+                    return 0;
+                }
                 if (wParam == 'F' && (GetKeyState(VK_CONTROL) & 0x8000)) {
                     BeginSearchEdit(hwnd);
                     if (!g_setEdit.text.empty()) {
@@ -18308,12 +19321,15 @@ class SettingsWindow {
                         SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                         return TRUE;
                     }
-                    if (h.action == 2 && h.row >= 0 && h.row < g_setVRowCount &&
-                        (kSetRows[g_setVRows[h.row].def].kind == SET_FIELD ||
-                         (kSetRows[g_setVRows[h.row].def].kind == SET_APPLIST &&
-                          g_setVRows[h.row].sub != kSetApplistAdd))) {
-                        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
-                        return TRUE;
+                    if (h.action == 2 && h.row >= 0 && h.row < g_setRowCount) {
+                        const int virt = g_setRowIds[h.row];
+                        if (virt >= 0 && virt < g_setVRowCount &&
+                            (kSetRows[g_setVRows[virt].def].kind == SET_FIELD ||
+                             (kSetRows[g_setVRows[virt].def].kind == SET_APPLIST &&
+                              g_setVRows[virt].sub != kSetApplistAdd))) {
+                            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                            return TRUE;
+                        }
                     }
                     if (h.action != 0) {
                         SetCursor(LoadCursorW(nullptr, IDC_HAND));
@@ -18364,6 +19380,22 @@ class SettingsWindow {
 };
 
 SettingsWindow g_settingsWindow;
+
+void OpenSettingsPopupAssistant() {
+    g_setCategory = 5;  // Settings > Assistant (Base URL / API key / Model)
+    // Hand the keyboard to the popup without ChatSyncKeyboard's restore-on-
+    // release yanking focus back to the app behind the chat.
+    g_chatPrevForeground = nullptr;
+    g_chatKeyboardGrabbed = false;
+    g_chatFocusConfirmed = false;
+    if (g_hwnd) {
+        const LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+    }
+    if (!g_settingsWindow.Visible()) {
+        g_settingsWindow.Toggle();
+    }
+}
 
 void ToggleEndpointMute() {
     ComPtr<IMMDeviceEnumerator> enumerator;
@@ -18795,15 +19827,20 @@ void ShowMediaSourcePopup(HWND hwnd, POINT screenPoint) {
 void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     bool timerActive = false;
     bool timerRunning = false;
+    bool mediaAvailable = false;
+    bool mediaPlaying = false;
     {
         std::lock_guard lock(g_stateMutex);
         timerActive = g_state.timer.active;
         timerRunning = g_state.timer.running;
+        mediaAvailable = g_state.media.available;
+        mediaPlaying = g_state.media.playing;
     }
 
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 40, g_manuallyHidden.load() ? L"Show Island" : L"Hide Island");
-    AppendMenuW(menu, MF_STRING, 1, L"Dismiss");
+    AppendMenuW(menu, MF_STRING, 1, L"Collapse & clear alerts");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     HMENU timerMenu = CreatePopupMenu();
     AppendMenuW(timerMenu, MF_STRING, 30, L"Start 25 min Focus");
@@ -18818,38 +19855,21 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     {
         HMENU sourceMenu = CreatePopupMenu();
         mediaSourceItems = AppendMediaSourceItems(sourceMenu);
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sourceMenu), Loc(L"Media source"));
+        AppendMenuW(menu, MF_POPUP | (mediaSourceItems.empty() ? (MF_GRAYED | MF_DISABLED) : 0),
+                    reinterpret_cast<UINT_PTR>(sourceMenu), Loc(L"Media source"));
     }
-    AppendMenuW(menu, MF_STRING, 2, L"Pin expanded");
+    AppendMenuW(menu, MF_STRING | (mediaAvailable ? 0 : (MF_GRAYED | MF_DISABLED)), 44,
+                mediaPlaying ? L"Pause media" : L"Play media");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (g_pinnedExpanded.load() ? MF_CHECKED : 0), 2, L"Pin expanded");
     const int activeExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
                           ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
                           : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
-    AppendMenuW(menu, MF_STRING, 11, activeExpandOnHover ? L"Expand on Click" : L"Expand on Hover");
+    AppendMenuW(menu, MF_STRING | (activeExpandOnHover ? MF_CHECKED : 0), 11, L"Expand on Hover");
     AppendMenuW(menu, MF_STRING | (Wh_GetIntValue(L"CollapsedLyrics", 0) ? MF_CHECKED : 0), 13,
-                L"Show lyrics on collapsed island");
-    {
-        bool cacheOn = false;
-        {
-            std::lock_guard lock(g_settingsMutex);
-            cacheOn = g_settings.lyricsCache && g_settings.lyricsCacheMaxMB > 0;
-        }
-        // Counters are maintained by the lyrics thread; nothing is scanned here.
-        std::wstring cacheLabel = L"Clear lyrics cache";
-        if (g_lyricsCacheCountsValid.load(std::memory_order_relaxed)) {
-            const int songs = g_lyricsCacheFileCount.load(std::memory_order_relaxed);
-            const uint64_t bytes = g_lyricsCacheBytes.load(std::memory_order_relaxed);
-            wchar_t detail[64] = {};
-            if (bytes >= 1048576ull) {
-                swprintf_s(detail, L" (%d songs, %.1f MB)", songs, static_cast<double>(bytes) / 1048576.0);
-            } else {
-                swprintf_s(detail, L" (%d songs, %llu KB)", songs,
-                           static_cast<unsigned long long>((bytes + 1023ull) / 1024ull));
-            }
-            cacheLabel += detail;
-        }
-        AppendMenuW(menu, MF_STRING | (cacheOn ? 0 : (MF_GRAYED | MF_DISABLED)), 43, cacheLabel.c_str());
-    }
+                L"Lyrics on collapsed island");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 45, L"Island settings");
     AppendMenuW(menu, MF_STRING, 9, L"Open Windhawk settings");
 
     SetForegroundWindow(hwnd);
@@ -18922,13 +19942,19 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
                                   ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
                                   : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
             Wh_SetIntValue(L"ExpandOnHoverOverride", activeExpandOnHover ? 0 : 1);
+            const bool wasPinned11 = g_pinnedExpanded.load();
             LoadSettings();
+            g_pinnedExpanded.store(wasPinned11);
+            if (wasPinned11) Wh_SetIntValue(L"PinnedExpanded", 1);
             g_layoutDirty = true;
             break;
         }
         case 13: {
             Wh_SetIntValue(L"CollapsedLyrics", Wh_GetIntValue(L"CollapsedLyrics", 0) ? 0 : 1);
+            const bool wasPinned13 = g_pinnedExpanded.load();
             LoadSettings();
+            g_pinnedExpanded.store(wasPinned13);
+            if (wasPinned13) Wh_SetIntValue(L"PinnedExpanded", 1);
             g_layoutDirty = true;
             TriggerNudge();
             break;
@@ -18958,10 +19984,12 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             g_layoutDirty = true;
             break;
         }
-        case 43:
-            // Only sets a flag: the lyrics thread does the deletion (never the render thread)
-            // and resets the counters. Lyrics currently on screen are left alone.
-            g_lyricsCacheClearRequested.store(true);
+        case 44:
+            SendMediaTransportCommand(1);  // toggle play/pause on the controlled session
+            break;
+        case 45:
+            g_settingsWindow.Toggle();
+            g_layoutDirty = true;
             break;
     }
 }
@@ -21114,8 +22142,6 @@ class Renderer {
         EnsureCalSelInit();
 
         const float L = rect.left, T = rect.top;
-        const float leftX = L + CalendarLayout::kPadX * scale;
-        const float leftRight = L + (CalendarLayout::kPadX + CalendarLayout::kLeftWidth) * scale;
         const float headerY = T + CalendarLayout::kPadY * scale;
         const float headerH = CalendarLayout::kHeaderH * scale;
 
@@ -21153,14 +22179,16 @@ class Renderer {
         const int firstDay = calendarCachedFirstDay_;
         const SYSTEMTIME sel = g_calSel;
 
-        // ── Left column header: SUN  25  W##  + ‹ › + ─────────────────────────
-        wchar_t dowBuf[16] = {};
-        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &sel, L"ddd", dowBuf, ARRAYSIZE(dowBuf), nullptr);
-        std::wstring dowUpper = dowBuf;
-        for (auto& ch : dowUpper) ch = towupper(ch);
+        // ── Right column header: TODO label + ‹ › + ───────────────────────
         const float btn = CalendarLayout::kBtnSize * scale, btnGap = CalendarLayout::kBtnGap * scale;
         const float btnY = headerY + (headerH - btn) * 0.5f;
-        const float addX = leftRight - btn;
+        // Column origins after the swap: calendar on the left, to-do on the
+        // right. leftX/leftRight keep their names but now bound the to-do
+        // column on the right; gridX/gridW bound the calendar on the left.
+        const float calX = L + CalendarLayout::kPadX * scale;
+        const float todoX = L + (CalendarLayout::kWidth - CalendarLayout::kPadX - CalendarLayout::kLeftWidth) * scale;
+        const float todoRight = todoX + CalendarLayout::kLeftWidth * scale;
+        const float addX = todoRight - btn;
         const float nextX = addX - btn - btnGap;
         const float prevX = nextX - btn - btnGap;
 
@@ -21174,16 +22202,13 @@ class Renderer {
                 const float hMid = headerY + headerH * 0.5f;
                 ID2D1SolidColorBrush* whtB =
                     AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.96f * settingsOpacity_));
-                wchar_t dayBuf[8] = {};
-                swprintf_s(dayBuf, L"%d", sel.wDay);
-                // One label, one size, one weight ("FRI 27"), white: the weekday
-                // used to be red at a different size from the date, with the ISO
-                // week number between them (both changed on user request).
-                const std::wstring headerLabel = dowUpper + L" " + dayBuf;
+                // The column header is the word TODO (user request): the
+                // selected day's date now lives above the month grid.
+                const std::wstring headerLabel = Loc(L"TO-DO");
                 hfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 target_->DrawTextW(headerLabel.c_str(), static_cast<UINT32>(headerLabel.size()), hfmt,
-                                   D2D1::RectF(leftX, hMid - 13.0f * scale,
-                                               std::max(leftX + 40.0f * scale, prevX - 6.0f * scale),
+                                   D2D1::RectF(todoX, hMid - 13.0f * scale,
+                                               std::max(todoX + 40.0f * scale, prevX - 6.0f * scale),
                                                hMid + 13.0f * scale),
                                    whtB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 hfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -21202,39 +22227,43 @@ class Renderer {
             const float a = (0.68f + 0.32f * mix.value) * settingsOpacity_;
             if (ID2D1SolidColorBrush* gb =
                     AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), a))) {
-                DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.66f, sym, gb);
+                DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.88f, sym, gb);
             }
         };
         drawNavBtn(prevX, SymChevronLeft, 1);
         drawNavBtn(nextX, SymChevronRight, 2);
         drawNavBtn(addX, SymPlus, 3);
 
-        // ── "Today" pill, left of the month-grid header ───────────────────
+        // ── Today date, top-right of the calendar group ───────────────────
         // Before this the only way back to the real date was clicking a chevron
         // until you landed on it.
         {
-            const float gridX0 = L + (CalendarLayout::kPadX + CalendarLayout::kLeftWidth +
-                                      CalendarLayout::kColGap) * scale;
-            const float pillW = CalendarLayout::kTodayBtnW * scale;
-            const float pillH = 18.0f * scale;
-            const D2D1_RECT_F pill = D2D1::RectF(gridX0, headerY + (headerH - pillH) * 0.5f,
-                                                gridX0 + pillW, headerY + (headerH + pillH) * 0.5f);
-            const bool isTodaySel = (sel.wYear == local.wYear && sel.wMonth == local.wMonth &&
-                                     sel.wDay == local.wDay);
-            target_->FillRoundedRectangle(D2D1::RoundedRect(pill, pillH * 0.5f, pillH * 0.5f),
-                AcquireBrush(WithAlpha(accentColor, (isTodaySel ? 0.06f : 0.16f) * settingsOpacity_)));
-            if (smallTextFormat_) {
-                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                const std::wstring today = Loc(L"Today");
-                target_->DrawTextW(today.c_str(), static_cast<UINT32>(today.size()),
-                                   smallTextFormat_.Get(), pill,
-                                   AcquireBrush(WithAlpha(isTodaySel ? material_.textTertiary
-                                                                     : accentColor,
-                                                          0.9f * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            const float gridW0 = (CalendarLayout::kWidth - CalendarLayout::kPadX * 2 -
+                                  CalendarLayout::kLeftWidth - CalendarLayout::kColGap) * scale;
+            // Today's real date ("TUE 8") as plain text, trailing-aligned to
+            // the calendar group's right edge, size/weight of the DEC label.
+            {
+                wchar_t dowBuf2[16] = {};
+                GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &local, L"ddd", dowBuf2, ARRAYSIZE(dowBuf2), nullptr);
+                std::wstring dowToday = dowBuf2;
+                for (auto& ch : dowToday) ch = towupper(ch);
+                wchar_t dayBuf2[8] = {};
+                swprintf_s(dayBuf2, L"%d", local.wDay);
+                const std::wstring todayLabel = dowToday.substr(0, 3) + L" " + dayBuf2;
+                // Same format, size and header rect as the DEC label on the
+                // left, so the two baselines line up exactly.
+                IDWriteTextFormat* bfmt = calHeaderFormat_ ? calHeaderFormat_.Get() : nullptr;
+                if (bfmt) {
+                    bfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    bfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(todayLabel.c_str(), static_cast<UINT32>(todayLabel.size()),
+                                       bfmt, D2D1::RectF(calX, headerY, calX + gridW0, headerY + headerH),
+                                       AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                                              0.95f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    bfmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    bfmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
             }
         }
 
@@ -21258,19 +22287,21 @@ class Renderer {
         const float delW = 18.0f * scale;
         const float delPad = 4.0f * scale;     // breathing room right of the delete X
         const float cbInset = 12.0f * scale;   // room for the left accent bar
-        const float cbX = leftX + cbInset;
+        const float cbX = todoX + cbInset;
         const float textX = cbX + (CalendarLayout::kCheckboxSize + 8.0f) * scale;
-        const float textRight = leftRight - delW - 2.0f * scale - delPad;
+        const float textRight = todoRight - delW - 2.0f * scale - delPad;
 
         if (items.empty() && !g_todoInput.active) {
-            if (smallTextFormat_) {
-                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                ID2D1SolidColorBrush* eb = AcquireBrush(WithAlpha(material_.textTertiary, 0.7f * settingsOpacity_));
-                const std::wstring emptyMsg = Loc(L"No to-dos. Tap + to add one.");
-                target_->DrawTextW(emptyMsg.c_str(), static_cast<UINT32>(emptyMsg.size()), smallTextFormat_.Get(),
-                                   D2D1::RectF(leftX, rowsTop, leftRight, rowsTop + rowH * 2.0f), eb,
+            // Short empty hint, tucked right under the TO-DO header: semibold,
+            // white at 40%, vertically centred in the first row slot.
+            if (textFormat_) {
+                textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                ID2D1SolidColorBrush* eb = AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.40f * settingsOpacity_));
+                const std::wstring emptyMsg = Loc(L"Tap + to add one.");
+                target_->DrawTextW(emptyMsg.c_str(), static_cast<UINT32>(emptyMsg.size()), textFormat_.Get(),
+                                   D2D1::RectF(todoX, rowsTop, todoRight, rowsTop + rowH), eb,
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
         }
 
@@ -21282,28 +22313,39 @@ class Renderer {
             const bool editing = g_todoInput.active && g_todoInput.editKey == key &&
                                  g_todoInput.editIndex == idx;
             const float rowBottom = rowTop + rowH;
-            const D2D1_RECT_F rowCard = D2D1::RectF(leftX, rowTop + 1.5f * scale, leftRight, rowBottom - 1.5f * scale);
-            target_->FillRoundedRectangle(D2D1::RoundedRect(rowCard, 8.0f * scale, 8.0f * scale),
+            // Entrance ease-in: a just-added row fades and settles (no motion
+            // when animations are off -- BeginNewTodoRow stamps bornAt=-1 then).
+            float rowEase = 1.0f;
+            if (g_todoInput.active && !g_todoInput.editing && g_todoInput.bornAt >= 0.0) {
+                rowEase = Clamp(static_cast<float>((now - g_todoInput.bornAt) / 0.32), 0.0f, 1.0f);
+                if (rowEase < 1.0f) paintAnimUntil_ = now + 0.05;
+            }
+            const float rowAlpha = (0.25f + 0.75f * rowEase) * settingsOpacity_;
+            const float riseY = (1.0f - rowEase) * 6.0f * scale;
+            const float rowTopA = rowTop + riseY;
+            const float rowBottomA = rowBottom + riseY;
+            target_->PushAxisAlignedClip(D2D1::RectF(todoX, rowTop, todoRight, rowBottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(todoX, rowTopA + 1.5f * scale, todoRight, rowBottomA - 1.5f * scale), 8.0f * scale, 8.0f * scale),
                 AcquireBrush(WithAlpha(done ? material_.textTertiary : accentColor,
-                                       (done ? 0.06f : 0.10f) * settingsOpacity_)));
+                                       (done ? 0.06f : 0.10f) * rowAlpha)));
             const float barW = 3.0f * scale;
-            const D2D1_RECT_F bar = D2D1::RectF(leftX + 3.0f * scale, rowTop + 5.0f * scale,
-                                                leftX + 3.0f * scale + barW, rowBottom - 5.0f * scale);
+            const D2D1_RECT_F bar = D2D1::RectF(todoX + 3.0f * scale, rowTopA + 5.0f * scale,
+                                                todoX + 3.0f * scale + barW, rowBottomA - 5.0f * scale);
             target_->FillRoundedRectangle(D2D1::RoundedRect(bar, barW * 0.5f, barW * 0.5f),
                 AcquireBrush(WithAlpha(done ? material_.textTertiary : accentColor,
-                                       (done ? 0.5f : 0.9f) * settingsOpacity_)));
+                                       (done ? 0.5f : 0.9f) * rowAlpha)));
 
-            const float cbY = rowTop + (rowH - cb) * 0.5f;
+            const float cbY = rowTopA + (rowH - cb) * 0.5f;
             const D2D1_RECT_F cbRect = D2D1::RectF(cbX, cbY, cbX + cb, cbY + cb);
 
             // 50 % white in both states: the box is an outline, not a status light.
             ID2D1SolidColorBrush* boxStroke = AcquireBrush(
-                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.5f * settingsOpacity_));
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.5f * rowAlpha));
             target_->DrawRoundedRectangle(D2D1::RoundedRect(cbRect, 4.0f * scale, 4.0f * scale), boxStroke, 1.3f * scale);
             if (done) {
                 target_->FillRoundedRectangle(D2D1::RoundedRect(cbRect, 4.0f * scale, 4.0f * scale),
                                               AcquireBrush(WithAlpha(accentColor, 0.16f * settingsOpacity_)));
-                ID2D1SolidColorBrush* chk = AcquireBrush(WithAlpha(accentColor, 0.95f * settingsOpacity_));
+                ID2D1SolidColorBrush* chk = AcquireBrush(WithAlpha(accentColor, 0.95f * rowAlpha));
                 target_->DrawLine(D2D1::Point2F(cbX + cb * 0.27f, cbY + cb * 0.52f),
                                   D2D1::Point2F(cbX + cb * 0.43f, cbY + cb * 0.68f), chk, 1.5f * scale);
                 target_->DrawLine(D2D1::Point2F(cbX + cb * 0.43f, cbY + cb * 0.68f),
@@ -21324,8 +22366,8 @@ class Renderer {
                         const DWRITE_TEXT_RANGE fullRange{0, static_cast<UINT32>(label.size())};
                         rowLayout->SetStrikethrough(TRUE, fullRange);
                     }
-                    ID2D1SolidColorBrush* tb = AcquireBrush(WithAlpha(material_.textPrimary, (done ? 0.45f : 0.92f) * settingsOpacity_));
-                    target_->DrawTextLayout(D2D1::Point2F(textX, rowTop + 1.0f * scale), rowLayout.Get(), tb, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    ID2D1SolidColorBrush* tb = AcquireBrush(WithAlpha(material_.textPrimary, (done ? 0.45f : 0.92f) * rowAlpha));
+                    target_->DrawTextLayout(D2D1::Point2F(textX, rowTopA + 1.0f * scale), rowLayout.Get(), tb, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
                 textFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -21338,28 +22380,42 @@ class Renderer {
             // middle of a to-do meant retyping the whole row.
             if (editing && dwriteFactory_ && textFormat_) {
                 ComPtr<IDWriteTextLayout> layout;
-                if (SUCCEEDED(dwriteFactory_->CreateTextLayout(label.c_str(), static_cast<UINT32>(label.size()),
-                                                               textFormat_.Get(), textRight - textX, rowH - 2.0f * scale,
-                                                               &layout)) && layout) {
+                // Build the caret layout with the SAME wrapping/alignment the
+                // visible text used: layouts snapshot the format at creation,
+                // so toggling the format afterwards changes nothing and the
+                // caret drifted onto the wrong line.
+                textFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                const bool caretLayoutOk = SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                    label.c_str(), static_cast<UINT32>(label.size()),
+                    textFormat_.Get(), textRight - textX, rowH - 2.0f * scale, &layout));
+                textFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                if (caretLayoutOk && layout) {
                     const UINT32 caretIdx = static_cast<UINT32>(
                         std::min(g_todoInput.caret, g_todoInput.text.size()));
                     float caretX = 0.0f, caretY = 0.0f;
                     DWRITE_HIT_TEST_METRICS hm{};
+                    // The visible text is wrapped + centred; the caret layout
+                    // must be built the same way or line breaks (and therefore
+                    // the caret's row) drift from the painted text.
+                    textFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                     layout->HitTestTextPosition(caretIdx, FALSE, &caretX, &caretY, &hm);
+                    textFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                     if (g_todoInput.selectAll && !g_todoInput.text.empty()) {
-                        D2D1_RECT_F sel = D2D1::RectF(textX - 1.0f * scale, rowTop + 3.0f * scale,
+                        D2D1_RECT_F sel = D2D1::RectF(textX - 1.0f * scale, rowTopA + 3.0f * scale,
                                                      textX + std::min(textRight - textX,
                                                                       caretX + 2.0f * scale),
-                                                     rowTop + rowH - 3.0f * scale);
+                                                     rowTopA + rowH - 3.0f * scale);
                         target_->FillRoundedRectangle(
                             D2D1::RoundedRect(sel, 3.0f * scale, 3.0f * scale),
-                            AcquireBrush(WithAlpha(accentColor, 0.28f * settingsOpacity_)));
+                            AcquireBrush(WithAlpha(accentColor, 0.28f * rowAlpha)));
                     }
                     const bool caretOn = g_todoInput.selectAll ||
                                          std::fmod(std::max(0.0, now - g_todoInput.caretResetAt), 1.0) < 0.55;
                     if (caretOn) {
                         const float lineH = std::max(14.0f * scale, hm.height);
-                        const float cy = rowTop + 1.0f * scale + caretY;
+                        const float cy = rowTopA + 1.0f * scale + caretY;
                         ID2D1SolidColorBrush* caret = AcquireBrush(WithAlpha(material_.textPrimary, 0.9f * settingsOpacity_));
                         target_->DrawLine(D2D1::Point2F(textX + caretX, cy),
                                           D2D1::Point2F(textX + caretX, cy + lineH), caret, 1.3f * scale);
@@ -21368,12 +22424,13 @@ class Renderer {
             }
 
             // Delete affordance (x) in 50 % white, inset from the card's right edge.
-            const float delX = leftRight - delW - delPad;
-            const float dcx = delX + delW * 0.5f, dcy = rowTop + rowH * 0.5f, dr = delW * 0.22f;
+            const float delX = todoRight - delW - delPad;
+            const float dcx = delX + delW * 0.5f, dcy = rowTopA + rowH * 0.5f, dr = delW * 0.22f;
             ID2D1SolidColorBrush* db = AcquireBrush(
-                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.5f * settingsOpacity_));
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.5f * rowAlpha));
             target_->DrawLine(D2D1::Point2F(dcx - dr, dcy - dr), D2D1::Point2F(dcx + dr, dcy + dr), db, 1.3f * scale);
             target_->DrawLine(D2D1::Point2F(dcx - dr, dcy + dr), D2D1::Point2F(dcx + dr, dcy - dr), db, 1.3f * scale);
+            target_->PopAxisAlignedClip();
         }
 
         // ── Scroll affordance for the to-do column ────────────────────────────
@@ -21382,7 +22439,7 @@ class Renderer {
         if (maxScroll > 0) {
             // Lives in the gutter between the two columns: the row accent bar and
             // the delete X already own the edges of the to-do column.
-            const float trackX = leftRight + 6.0f * scale;
+            const float trackX = todoX - 8.0f * scale;
             const float trackW = 2.0f * scale;
             const float trackTop = rowsTop;
             const float trackH = rowsBottom - rowsTop;
@@ -21404,8 +22461,8 @@ class Renderer {
                 AcquireBrush(WithAlpha(material_.textSecondary, 0.55f * settingsOpacity_)));
         }
 
-        // ── Right column: month grid for the selected month ────────────────────
-        const float gridX = L + (CalendarLayout::kPadX + CalendarLayout::kLeftWidth + CalendarLayout::kColGap) * scale;
+        // ── Left column: month grid for the selected month ─────────────────────
+        const float gridX = calX;
         const float gridW = (CalendarLayout::kWidth - CalendarLayout::kPadX * 2 -
                              CalendarLayout::kLeftWidth - CalendarLayout::kColGap) * scale;
         const float colW = gridW / 7.0f;
@@ -21414,18 +22471,19 @@ class Renderer {
         GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &sel, L"MMM", monthBuf, ARRAYSIZE(monthBuf), nullptr);
         std::wstring monthUpper = monthBuf;
         for (auto& ch : monthUpper) ch = towupper(ch);
-        if (boldTextFormat_) {
-            boldTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        if (calHeaderFormat_) {
+            // DEC at the calendar group's top-left, same 14px bold header
+            // format as TUE 8, so both baselines share one centre line.
+            calHeaderFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            calHeaderFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             ID2D1SolidColorBrush* mb = AcquireBrush(WithAlpha(Ios::Color(Ios::kRed), 0.95f * settingsOpacity_));
-            target_->DrawTextW(monthUpper.c_str(), static_cast<UINT32>(monthUpper.size()), boldTextFormat_.Get(),
-                               D2D1::RectF(gridX, headerY, gridX + gridW, headerY + headerH), mb,
+            target_->DrawTextW(monthUpper.c_str(), static_cast<UINT32>(monthUpper.size()), calHeaderFormat_.Get(),
+                               D2D1::RectF(calX, headerY, calX + gridW, headerY + headerH), mb,
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            boldTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            calHeaderFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
-        const float wkY = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH) * scale;
+        const float wkY = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra) * scale;
         const float wkH = 16.0f * scale;
         if (smallTextFormat_) {
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -21444,7 +22502,7 @@ class Renderer {
             smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
-        const float datesTop = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra) * scale;
+        const float datesTop = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra + 18.0f) * scale;
         const float gridBottom = T + (CalendarLayout::kHeight - CalendarLayout::kPadY) * scale;
         const int startIdx = (CalDayOfWeek(sel.wYear, sel.wMonth, 1) - firstDay + 7) % 7;
         const int monthDays = CalDaysInMonth(sel.wYear, sel.wMonth);
@@ -23576,7 +24634,8 @@ class Renderer {
     }
 
     // Draws one named symbol, scaled about `c` to fit the `s` box.
-    void DrawSymbol(D2D1_POINT_2F c, float s, int sym, ID2D1Brush* brush) {
+    void DrawSymbol(D2D1_POINT_2F c, float s, int sym, ID2D1Brush* brush,
+                    float strokeW = 55.0f) {
         if (!brush || sym < 0 || sym >= kSymCount) return;
         if (!symsBuilt_) { BuildSymbolGeometries(); symsBuilt_ = true; }
         ID2D1Geometry* g = symGeom_[sym].Get();
@@ -23587,7 +24646,13 @@ class Renderer {
         const D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) *
             D2D1::Matrix3x2F::Translation(c.x - 480.0f * sc, c.y + 480.0f * sc);
         target_->SetTransform(m * old);
+        // Thick weight (user request): stroke the filled outline fat so the
+        // glyph genuinely reads bolder -- scaling a filled path up only makes
+        // it bigger, never thicker. strokeW = 0 skips the stroke: fill plus
+        // stroke at partial alpha double-blends the edge into a bright rim
+        // around a dimmer fill (the clipboard buttons' old look).
         target_->FillGeometry(g, brush);
+        if (strokeW > 0.0f) target_->DrawGeometry(g, brush, strokeW);
         target_->SetTransform(old);
     }
 
@@ -24896,8 +25961,8 @@ class Renderer {
             target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf,
                                D2D1::RectF(pill.left + 6.0f, pill.top, pill.right - 6.0f,
                                            pill.bottom),
-                               AcquireBrush(WithAlpha(material_.textSecondary,
-                                                      (0.86f + 0.14f * hover) * settingsOpacity_)),
+                               AcquireBrush(WithAlpha(material_.textPrimary,
+                                                      (0.80f + 0.20f * hover) * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -25104,11 +26169,48 @@ class Renderer {
         }
     }
 
+    // Wrapped layout for the composer draft. The shared format is flipped to
+    // WRAP for the build and restored to NO_WRAP right after (trap 7: formats
+    // carry state between surfaces).
+    ComPtr<IDWriteTextLayout> BuildComposerLayout(const std::wstring& text, IDWriteTextFormat* fmt,
+                                                  float width, DWRITE_TEXT_METRICS* metrics) {
+        ComPtr<IDWriteTextLayout> layout;
+        if (!fmt || !dwriteFactory_) return layout;
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        dwriteFactory_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt,
+                                         std::max(1.0f, width), 4096.0f, &layout);
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (!layout) return layout;
+        layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        if (metrics) layout->GetMetrics(metrics);
+        return layout;
+    }
+
+    // Composer height for the current draft: the base one-line height plus one
+    // line-height per extra wrapped line, capped at maxLines lines and maxH px.
+    float MeasureChatComposerHeight(float textW, float baseH, int maxLines, float maxH) {
+        IDWriteTextFormat* fmt = textFormat_.Get();
+        if (!fmt || !dwriteFactory_ || textW < 20.0f) return baseH;
+        DWRITE_TEXT_METRICS tm{};
+        auto layout = BuildComposerLayout(g_chatUi.draft, fmt, textW, &tm);
+        if (!layout || tm.lineCount <= 1) return baseH;
+        const float lineH = tm.height / static_cast<float>(tm.lineCount);
+        const int shown = std::min(static_cast<int>(tm.lineCount), maxLines);
+        const float h = baseH + static_cast<float>(shown - 1) * lineH;
+        return std::max(baseH, std::min(h, maxH));
+    }
+
     // The composer: raised card, accent sparkle at the left, key chip at the
     // right. Same field geometry language as DrawLookupField.
     void DrawChatField(D2D1_RECT_F field, double now, const wchar_t* placeholder,
                        bool compact) {
-        DrawCard(field, (field.bottom - field.top) * 0.5f, true);
+        // Cap the radius at the one-line pill value so a grown box keeps
+        // ordinary rounded corners instead of becoming a stadium capsule.
+        DrawCard(field, std::min((field.bottom - field.top) * 0.5f, compact ? 18.0f : 21.0f), true);
+        g_chatFieldLayout.Reset();  // republished below when a draft is drawn
         const float midY = (field.top + field.bottom) * 0.5f;
 
         // Alignment is inherited state on the shared DWrite formats, and other
@@ -25126,6 +26228,7 @@ class Renderer {
         // button you press is the button you see.
         (void)compact;
         const D2D1_RECT_F chip = ChatSendRect(field);
+        const float chipCy = (chip.top + chip.bottom) * 0.5f;
         const float discD = chip.right - chip.left;
         const float discR = discD * 0.5f;
         const bool sending = g_chatUi.streaming;
@@ -25133,14 +26236,14 @@ class Renderer {
                 WithAlpha(sending ? material_.textTertiary : kChatAccent,
                           (sending ? 0.20f : 0.95f) * settingsOpacity_))) {
             target_->FillEllipse(
-                D2D1::Ellipse(D2D1::Point2F((chip.left + chip.right) * 0.5f, midY), discR, discR),
+                D2D1::Ellipse(D2D1::Point2F((chip.left + chip.right) * 0.5f, chipCy), discR, discR),
                 disc);
         }
         if (ID2D1SolidColorBrush* ink = AcquireBrush(
                 WithAlpha(sending ? material_.textPrimary : kChatAccentInk,
                           0.96f * settingsOpacity_))) {
             const float ccx = (chip.left + chip.right) * 0.5f;
-            DrawSymbol(D2D1::Point2F(ccx, midY), discD * (sending ? 0.56f : 0.50f),
+            DrawSymbol(D2D1::Point2F(ccx, chipCy), discD * (sending ? 0.56f : 0.50f),
                        sending ? SymStopFill : SymArrowUp, ink);
         }
 
@@ -25170,35 +26273,49 @@ class Renderer {
                 if (hint) {
                     target_->DrawTextLayout(D2D1::Point2F(areaLeft + 4.0f, midY - tm.height * 0.5f),
                                             hint.Get(),
-                                            AcquireBrush(WithAlpha(material_.textTertiary,
-                                                                   0.55f * settingsOpacity_)),
+                                            AcquireBrush(WithAlpha(material_.textPrimary,
+                                                                   0.60f * settingsOpacity_)),
                                             D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
             }
         } else if (IDWriteTextFormat* tf = textFormat_.Get()) {
-            auto layout = MakeLineLayout(draft, tf, 4096.0f, &tm);
+            auto layout = BuildComposerLayout(draft, tf, areaW, &tm);
             if (layout) {
                 const UINT32 caretIdx = static_cast<UINT32>(std::min(g_chatUi.caret, draft.size()));
                 float caretX = 0.0f, caretY = 0.0f;
                 DWRITE_HIT_TEST_METRICS hm{};
                 layout->HitTestTextPosition(caretIdx, FALSE, &caretX, &caretY, &hm);
-                float scroll = 0.0f;
-                if (caretX > areaW - 4.0f) scroll = caretX - (areaW - 4.0f);   // keep the caret in view
-                const float ox = areaLeft - scroll;
+                const float lineH = hm.height > 0.5f ? hm.height
+                    : (tm.lineCount > 0 ? tm.height / static_cast<float>(tm.lineCount) : 17.0f);
+                // Centre the text while it fits; once capped lines overflow,
+                // follow the caret vertically (the multi-line version of the
+                // old sideways scroll).
+                const float viewH = std::max(1.0f, (field.bottom - field.top) - 8.0f);
+                float scrollY = 0.0f;
+                if (caretY + lineH > viewH) scrollY = caretY + lineH - viewH;
+                const float drawTop = tm.height <= viewH
+                    ? field.top + ((field.bottom - field.top) - tm.height) * 0.5f
+                    : field.top + 4.0f - scrollY;
+                const float ox = areaLeft;
+                const float caretTopY = drawTop + caretY;
+                g_chatFieldLayout = layout;
+                g_chatFieldOriginX = ox;
+                g_chatFieldOriginY = drawTop;
+                g_chatFieldLineH = lineH;
 
                 if (g_chatUi.selectAll) {
                     if (ID2D1SolidColorBrush* sel = AcquireBrush(
                             WithAlpha(kChatAccent, 0.32f * settingsOpacity_))) {
                         target_->FillRoundedRectangle(
                             D2D1::RoundedRect(
-                                D2D1::RectF(ox - 2.0f, midY - tm.height * 0.5f - 2.0f,
+                                D2D1::RectF(ox - 2.0f, drawTop - 2.0f,
                                             ox + tm.widthIncludingTrailingWhitespace + 2.0f,
-                                            midY + tm.height * 0.5f + 2.0f),
+                                            drawTop + tm.height + 2.0f),
                                 4.0f, 4.0f),
                             sel);
                     }
                 }
-                target_->DrawTextLayout(D2D1::Point2F(ox, midY - tm.height * 0.5f), layout.Get(),
+                target_->DrawTextLayout(D2D1::Point2F(ox, drawTop), layout.Get(),
                                         AcquireBrush(WithAlpha(material_.textPrimary,
                                                                0.98f * settingsOpacity_)),
                                         D2D1_DRAW_TEXT_OPTIONS_NONE);
@@ -25207,7 +26324,8 @@ class Renderer {
                     if (ID2D1SolidColorBrush* cb = AcquireBrush(
                             WithAlpha(kChatAccent, 0.95f * settingsOpacity_))) {
                         target_->FillRectangle(
-                            D2D1::RectF(ox + caretX, midY - 9.0f, ox + caretX + 1.5f, midY + 9.0f),
+                            D2D1::RectF(ox + caretX, caretTopY, ox + caretX + 1.5f,
+                                        caretTopY + lineH),
                             cb);
                     }
                 }
@@ -25482,12 +26600,89 @@ class Renderer {
     // ── Compact chat (Ctrl+Alt+Space) ───────────────────────────────────────
     // Input on top, transcript under it, one muted footer. No dock, no header:
     // the point is to type a question and read the answer without moving the eye.
+    // Provider-down state, shared by both chat surfaces: mark, title, the
+    // exact reason, Connect. Everything else -- header buttons, transcript,
+    // composer, chips -- is not painted, and its hit rects are cleared so
+    // the Connect button is the one clickable thing on the card.
+    void DrawChatProviderBlocked(D2D1_RECT_F rect, const std::wstring& detail) {
+        g_chatHistoryRect = {};
+        g_chatClearRect = {};
+        g_chatChipModelRect = {};
+        g_chatChipThinkRect = {};
+        g_chatJumpRect = {};
+        g_chatHistoryRowCount = 0;
+        for (int i = 0; i < 6; ++i) g_chatHistoryRows[i] = {};
+        g_chatConnectRect = {};
+
+        const float midX = (rect.left + rect.right) * 0.5f;
+        const float cy = (rect.top + rect.bottom) * 0.5f;
+        if (ID2D1SolidColorBrush* glyph = AcquireBrush(
+                WithAlpha(material_.textTertiary, 0.85f * settingsOpacity_))) {
+            DrawDockIcon(D2D1::Point2F(midX, cy - 56.0f), 22.0f, 6, glyph);
+        }
+        if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const std::wstring title = Loc(L"Connect a provider");
+            target_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), tf,
+                               D2D1::RectF(rect.left, cy - 16.0f, rect.right, cy + 8.0f),
+                               AcquireBrush(WithAlpha(material_.textPrimary,
+                                                      0.94f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        if (smallTextFormat_ && !detail.empty()) {
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(detail.c_str(), static_cast<UINT32>(detail.size()),
+                               smallTextFormat_.Get(),
+                               D2D1::RectF(rect.left, cy + 12.0f, rect.right, cy + 30.0f),
+                               AcquireBrush(WithAlpha(material_.textTertiary,
+                                                      0.85f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        const D2D1_RECT_F btnRect = D2D1::RectF(midX - 80.0f, cy + 42.0f,
+                                                midX + 80.0f, cy + 78.0f);
+        g_chatConnectRect = ChatHitRect(btnRect, rect);
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(btnRect, 18.0f, 18.0f),
+            AcquireBrush(WithAlpha(kChatAccent, 0.95f * settingsOpacity_)));
+        if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
+            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const std::wstring label = Loc(L"Connect");
+            target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf, btnRect,
+                               AcquireBrush(WithAlpha(kChatAccentInk,
+                                                      0.96f * settingsOpacity_)),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+    }
+
     void DrawAiDashboardMini(const SharedState& state, D2D1_RECT_F rect,
                              const Settings& settings, double now) {
         (void)state;
+        {
+            std::wstring providerDetail;
+            if (ChatProviderBlocked(settings, &providerDetail)) {
+                DrawChatProviderBlocked(rect, providerDetail);
+                return;
+            }
+        }
         const float L = rect.left, T = rect.top;
-        const ChatMini::Frame f =
-            ChatMini::MakeFrame(rect.right - rect.left, rect.bottom - rect.top);
+        const float miniCardW = rect.right - rect.left;
+        const float miniCardH = rect.bottom - rect.top;
+        const ChatMini::Frame f0 = ChatMini::MakeFrame(miniCardW, miniCardH);
+        const bool launcher = !g_chatMiniExpanded.load(std::memory_order_relaxed);
+        const float maxInputH = std::max(f0.inputH,
+            f0.hintTop - 4.0f - 40.0f - ChatMini::kGap - f0.inputTop);
+        const float measuredH = launcher ? f0.inputH
+            : MeasureChatComposerHeight(std::max(60.0f, miniCardW - f0.padX * 2.0f - 59.0f),
+                                        f0.inputH, 4, maxInputH);
+        g_chatMiniInputH = measuredH;
+        const ChatMini::Frame f = ChatMini::MakeFrame(miniCardW, miniCardH, measuredH);
         const float padX = f.padX;
 
         // The compact card is almost always still springing open while it is on
@@ -25735,9 +26930,23 @@ class Renderer {
             DrawAiDashboardMini(state, rect, settings, now);
             return;
         }
+        {
+            std::wstring providerDetail;
+            if (ChatProviderBlocked(settings, &providerDetail)) {
+                DrawChatProviderBlocked(rect, providerDetail);
+                return;
+            }
+        }
 
-        const ChatLayout::Frame f =
-            ChatLayout::MakeFrame(rect.right - rect.left, rect.bottom - rect.top);
+        const float tabCardW = rect.right - rect.left;
+        const float tabCardH = rect.bottom - rect.top;
+        const ChatLayout::Frame f0 = ChatLayout::MakeFrame(tabCardW, tabCardH);
+        const float maxComposerH = std::max(f0.composerH,
+            f0.hintTop - ChatLayout::kComposerGap * 2.0f - (f0.transcriptTop + 50.0f));
+        const float measuredH = MeasureChatComposerHeight(
+            std::max(60.0f, tabCardW - f0.padX * 2.0f - 59.0f), f0.composerH, 5, maxComposerH);
+        g_chatComposerH = measuredH;
+        const ChatLayout::Frame f = ChatLayout::MakeFrame(tabCardW, tabCardH, measuredH);
         const float L = rect.left, T = rect.top;
         const float padX = f.padX;
         const float rightEdge = rect.right - padX;
@@ -25835,6 +27044,54 @@ class Renderer {
             // few words, centred on the empty transcript.
             const float midX = (area.left + area.right) * 0.5f;
             const float cy = (area.top + area.bottom) * 0.5f;
+            g_chatConnectRect = {};
+            if (!ChatProviderConfigured(settings)) {
+                // No provider yet: one clear way out to Settings > Assistant.
+                if (ID2D1SolidColorBrush* glyph = AcquireBrush(
+                        WithAlpha(material_.textTertiary, 0.85f * settingsOpacity_))) {
+                    DrawDockIcon(D2D1::Point2F(midX, cy - 34.0f), 22.0f, 6, glyph);
+                }
+                if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    const std::wstring title = Loc(L"Connect a provider");
+                    target_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), tf,
+                                       D2D1::RectF(area.left, cy - 8.0f, area.right, cy + 16.0f),
+                                       AcquireBrush(WithAlpha(material_.textPrimary,
+                                                              0.94f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    const std::wstring sub = Loc(L"Add your AI provider in Settings to start chatting");
+                    target_->DrawTextW(sub.c_str(), static_cast<UINT32>(sub.size()), tf,
+                                       D2D1::RectF(area.left, cy + 20.0f, area.right, cy + 38.0f),
+                                       AcquireBrush(WithAlpha(material_.textTertiary,
+                                                              0.85f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+                const D2D1_RECT_F btnRect = D2D1::RectF(midX - 80.0f, cy + 50.0f,
+                                                        midX + 80.0f, cy + 86.0f);
+                g_chatConnectRect = ChatHitRect(btnRect, rect);
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(btnRect, 18.0f, 18.0f),
+                    AcquireBrush(WithAlpha(kChatAccent, 0.95f * settingsOpacity_)));
+                if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    const std::wstring label = Loc(L"Connect");
+                    target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf, btnRect,
+                                       AcquireBrush(WithAlpha(kChatAccentInk,
+                                                              0.96f * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+            } else {
             if (ID2D1SolidColorBrush* glyph = AcquireBrush(
                     WithAlpha(material_.textTertiary, 0.85f * settingsOpacity_))) {
                 DrawDockIcon(D2D1::Point2F(midX, cy - 12.0f), 22.0f, 6, glyph);
@@ -25851,7 +27108,9 @@ class Renderer {
                 tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
 
+            }
         } else {
+            g_chatConnectRect = {};
             DrawChatTranscript(area, now, 10.0f, 0.80f, padX);
         }
 
@@ -25995,7 +27254,7 @@ class Renderer {
         const float cardW = ClipboardLayout::kCardW;
         const float cardH = ClipboardLayout::kCardH;
         const float gap = ClipboardLayout::kCardGap;
-        const float cardsTop = T + ClipboardLayout::kPadY + ClipboardLayout::kHeaderH + 6.0f;
+        const float cardsTop = T + ClipboardLayout::kPadY + ClipboardLayout::kHeaderH + 9.0f;
 
         // Copy the history only when it changed. This used to duplicate every
         // stored clipboard string on every frame, which is what made a big
@@ -26010,20 +27269,94 @@ class Renderer {
         }
         const std::vector<ClipItem>& items = clipItems_;
         const int n = static_cast<int>(items.size());
+        const int clipFilter = g_clipFilter.load(std::memory_order_relaxed);
+        std::vector<int> visible;
+        for (int i = 0; i < n; ++i) {
+            if (clipFilter == 1 && !items[i].pin) continue;
+            if (clipFilter == 2 && !items[i].fav) continue;
+            visible.push_back(i);
+        }
+        const int vn = static_cast<int>(visible.size());
 
-        // Header: "Clipboard" on the left, count and a Clear pill on the right. No
-        // pill background and no clock glyph.
+        // Header: filter tags on the left where the title was, count and a
+        // Clear pill on the right.
         {
             const float hy = T + ClipboardLayout::kPadY;
             const float hh = ClipboardLayout::kHeaderH;
-            const std::wstring title = Loc(L"Clipboard");
-            if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : nullptr) {
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                target_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), tf,
-                                   D2D1::RectF(L + padX, hy, L + padX + 240.0f, hy + hh),
-                                   AcquireBrush(WithAlpha(material_.textPrimary, 0.95f * settingsOpacity_)),
-                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            // Filter tags: All / Pinned / Starred, each with its glyph. The
+            // active one carries the accent tint; the rest are quiet text.
+            // Icon + label are centred as one measured group, so the tighter
+            // fixed widths still look evenly padded.
+            {
+                static const wchar_t* kFilterLabels[3] = {L"All", L"Pinned", L"Starred"};
+                const float tagH = ClipboardLayout::kFilterH;
+                const float tagY = hy + (hh - tagH) * 0.5f;
+                const float tagCY = tagY + tagH * 0.5f;
+                const float iconS = 12.0f;
+                const float iconGap = 5.0f;
+                float tagX = L + padX;
+                for (int t = 0; t < 3; ++t) {
+                    const float tagW = t == 0 ? ClipboardLayout::kFilterW0
+                                              : (t == 1 ? ClipboardLayout::kFilterW1
+                                                        : ClipboardLayout::kFilterW2);
+                    const D2D1_RECT_F tag =
+                        D2D1::RectF(tagX, tagY, tagX + tagW, tagY + tagH);
+                    const bool sel = clipFilter == t;
+                    if (sel) {
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(tag, tagH * 0.5f, tagH * 0.5f),
+                            AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f,
+                                                      0.80f * settingsOpacity_)));
+                    }
+                    if (IDWriteTextFormat* tagFmt = chatMetaFormat_
+                                                        ? chatMetaFormat_.Get()
+                                                        : smallTextFormat_.Get()) {
+                        // One weight step up from smallTextFormat_ (same 11 px,
+                        // semibold): the labels read as controls, not captions.
+                        tagFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        tagFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        const std::wstring label = Loc(kFilterLabels[t]);
+                        const float labelW = MeasureAdvance(label, tagFmt);
+                        const float groupW = iconS + iconGap + labelW;
+                        const float groupX =
+                            (tag.left + tag.right) * 0.5f - groupW * 0.5f;
+                        const float iconCX = groupX + iconS * 0.5f;
+                        ID2D1SolidColorBrush* ink = AcquireBrush(
+                            sel ? D2D1::ColorF(0.05f, 0.05f, 0.08f,
+                                               0.95f * settingsOpacity_)
+                                : WithAlpha(material_.textSecondary,
+                                            0.55f * settingsOpacity_));
+                        if (ink) {
+                            if (t == 0) {
+                                // ALL: four mini squares (no grid glyph in the set).
+                                for (int gy = 0; gy < 2; ++gy) {
+                                    for (int gx = 0; gx < 2; ++gx) {
+                                        const D2D1_RECT_F sq = D2D1::RectF(
+                                            iconCX - 6.0f + gx * 7.0f,
+                                            tagCY - 6.0f + gy * 7.0f,
+                                            iconCX - 1.0f + gx * 7.0f,
+                                            tagCY - 1.0f + gy * 7.0f);
+                                        target_->FillRoundedRectangle(
+                                            D2D1::RoundedRect(sq, 1.5f, 1.5f), ink);
+                                    }
+                                }
+                            } else {
+                                DrawSymbol(D2D1::Point2F(iconCX, tagCY), 13.0f,
+                                           t == 1 ? SymPinFill : SymStarFill, ink, 0.0f);
+                            }
+                            target_->DrawTextW(
+                                label.c_str(), static_cast<UINT32>(label.size()),
+                                tagFmt,
+                                D2D1::RectF(groupX + iconS + iconGap, tagY,
+                                            groupX + iconS + iconGap + labelW + 2.0f,
+                                            tagY + tagH),
+                                ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                        tagFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        tagFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    }
+                    tagX += tagW + ClipboardLayout::kFilterGap;
+                }
             }
             if (boldTextFormat_) {
                 boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -26073,13 +27406,15 @@ class Renderer {
             }
         }
 
-        if (n == 0) {
+        if (vn == 0) {
             const float cy = cardsTop + cardH * 0.5f;
             if (smallTextFormat_) {
                 smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 ID2D1SolidColorBrush* tb = AcquireBrush(WithAlpha(material_.textTertiary, 0.75f * settingsOpacity_));
-                const std::wstring msg = Loc(L"Copy something to see it here");
+                const std::wstring msg = clipFilter == 1 ? Loc(L"Nothing pinned yet")
+                                      : clipFilter == 2 ? Loc(L"Nothing starred yet")
+                                                        : Loc(L"Copy something to see it here");
                 target_->DrawTextW(msg.c_str(), static_cast<UINT32>(msg.size()), smallTextFormat_.Get(),
                                    D2D1::RectF(rect.left, cy - 12.0f, rect.right, cy + 12.0f), tb,
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -26093,7 +27428,7 @@ class Renderer {
         // the strip never scrolls past its content. g_clipScrollTarget is what
         // the wheel / scrollbar set; g_clipScroll eases toward it.
         const float viewW = ClipboardLayout::kWidth - padX * 2.0f;
-        const float contentW = n * (cardW + gap) - gap;
+        const float contentW = vn * (cardW + gap) - gap;
         const float maxScrollPx = std::max(0.0f, contentW - viewW);
         const float maxScrollCards = maxScrollPx / (cardW + gap);
         g_clipScrollTarget = Clamp(g_clipScrollTarget, 0.0f, maxScrollCards);
@@ -26119,8 +27454,9 @@ class Renderer {
         const D2D1_COLOR_F favColor = WithAlpha(D2D1::ColorF(1.0f, 0.78f, 0.2f), 0.95f * settingsOpacity_);
 
         target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        for (int i = 0; i < n; ++i) {
-            const float cardLeft = L + padX + i * (cardW + gap) - scrollPx;
+        for (int vi = 0; vi < vn; ++vi) {
+            const int i = visible[vi];
+            const float cardLeft = L + padX + vi * (cardW + gap) - scrollPx;
             if (cardLeft > rect.right || cardLeft + cardW < rect.left) continue;
             const D2D1_RECT_F card = D2D1::RectF(cardLeft, cardsTop, cardLeft + cardW, cardsTop + cardH);
             const ClipItem& it = items[i];
@@ -26130,7 +27466,7 @@ class Renderer {
 
             // Divider between the pinned block and the rest, so the sort order is
             // visible instead of mysterious.
-            if (i > 0 && items[i - 1].pin && !it.pin) {
+            if (vi > 0 && items[visible[vi - 1]].pin && !it.pin) {
                 const float dx = cardLeft - gap * 0.5f;
                 target_->DrawLine(D2D1::Point2F(dx, cardsTop + 10.0f),
                                   D2D1::Point2F(dx, cardsTop + cardH - 10.0f),
@@ -26288,8 +27624,19 @@ class Renderer {
             // itself (so it sits behind every glyph and icon) with a long, eased
             // falloff instead of a hard band. It keeps pin / star / more readable
             // over photos and bright swatches without reading as an overlay.
-            if (imageCard && !colorCard) {
-                const D2D1_COLOR_F bg = material_.base;
+            if (imageCard || colorCard) {
+                // The surface colour as actually painted behind the cards:
+                // the pill base with the 12% album-art wash both dashboards
+                // paint over it. Raw sampledAccent overshot (bright yellow);
+                // the base alone was black. Nothing playing -> base alone.
+                D2D1_COLOR_F bg = material_.base;
+                if (frameArt_) {
+                    const D2D1_COLOR_F ac = frameArt_->sampledAccent;
+                    const float wa = 0.12f * settingsOpacity_;
+                    bg.r += (ac.r - bg.r) * wa;
+                    bg.g += (ac.g - bg.g) * wa;
+                    bg.b += (ac.b - bg.b) * wa;
+                }
                 const D2D1_GRADIENT_STOP scrimStops[6] = {
                     {0.00f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.90f)},
                     {0.22f, D2D1::ColorF(bg.r, bg.g, bg.b, 0.70f)},
@@ -26318,14 +27665,17 @@ class Renderer {
             const D2D1_COLOR_F footText = colorCard ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.7f * settingsOpacity_)
                                                     : WithAlpha(material_.textTertiary, 0.8f * settingsOpacity_);
 
-            const float bodyTop = cardsTop + 30.0f;
-            // Text/image cards lost their footer, so the body gets that space back.
+            // Below the button row (inset 8 + size 26 = +34) with air to
+            // spare: starting the text at +30 put its first line right under
+            // the icons, crowded. Text/image cards lost their footer, so the
+            // body gets that space back at the bottom.
+            const float bodyTop = cardsTop + 38.0f;
             const float bodyBottom = cardsTop + cardH -
                 ((ctype == kClipText || ctype == kClipImage) ? 12.0f : 26.0f);
             if (colorCard) {
                 // The swatch is the card, but the code is what you copied: print it
                 // in the middle, dark on a light colour and light on a dark one.
-                if (smallTextFormat_ && !hex.empty()) {
+                if (textFormat_ && !hex.empty()) {
                     const float lum = (0.299f * cr + 0.587f * cg + 0.114f * cb2) / 255.0f;
                     const D2D1_COLOR_F ink = lum > 0.55f
                                                  ? D2D1::ColorF(0.05f, 0.05f, 0.08f,
@@ -26335,10 +27685,12 @@ class Renderer {
                     // Bottom-left, like every other card's copy: the code was
                     // centred in the whole swatch before, which read as a label
                     // floating in the middle of the colour.
-                    smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                    smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    // 13px semibold (textFormat_): the code is the one thing
+                    // worth reading on a swatch, and 11px regular got lost.
+                    textFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                     target_->DrawTextW(hex.c_str(), static_cast<UINT32>(hex.size()),
-                                       smallTextFormat_.Get(),
+                                       textFormat_.Get(),
                                        D2D1::RectF(cardLeft + 12.0f, cardsTop + cardH - 30.0f,
                                                    cardLeft + cardW - 12.0f, cardsTop + cardH - 8.0f),
                                        AcquireBrush(ink), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -26403,16 +27755,54 @@ class Renderer {
                 }
             }
 
+            // 2 px white rim at 10% on every card, drawn fully inside the edge,
+            // so each tile reads as a tile on bright photos and swatches alike.
+            if (ID2D1SolidColorBrush* rimBrush = AcquireBrush(
+                    D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f * settingsOpacity_))) {
+                const D2D1_RECT_F rim = D2D1::RectF(card.left + 1.0f, card.top + 1.0f,
+                                                    card.right - 1.0f, card.bottom - 1.0f);
+                const float rimR = ClipboardLayout::kCardRadius - 1.0f;
+                target_->DrawRoundedRectangle(D2D1::RoundedRect(rim, rimR, rimR),
+                                              rimBrush, 2.0f);
+            }
+
+            // Item type at the top-left, opposite the pin/star/menu row: the
+            // one-glance answer to what was copied. On image/colour cards it
+            // sits on the scrim (soft white); elsewhere on the surface.
+            if (IDWriteTextFormat* typeFmt = chatMetaFormat_
+                                                ? chatMetaFormat_.Get()
+                                                : smallTextFormat_.Get()) {
+                const wchar_t* typeLabel =
+                    ctype == kClipImage ? L"Image"
+                    : ctype == kClipColor ? L"Color"
+                    : ctype == kClipLink ? L"Link"
+                                         : L"Text";
+                typeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                typeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                const std::wstring typeText = Loc(typeLabel);
+                target_->DrawTextW(
+                    typeText.c_str(), static_cast<UINT32>(typeText.size()), typeFmt,
+                    D2D1::RectF(cardLeft + 12.0f, cardsTop + 14.0f,
+                                cardLeft + cardW - 12.0f, cardsTop + 28.0f),
+                    AcquireBrush((imageCard || colorCard)
+                                     ? D2D1::ColorF(1.0f, 1.0f, 1.0f,
+                                                    0.65f * settingsOpacity_)
+                                     : WithAlpha(material_.textSecondary,
+                                                 0.70f * settingsOpacity_)),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                typeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+
             const float menuX = cardLeft + cardW - btn - ClipboardLayout::kBtnInset;
             const float favX = menuX - btn - btnGap;
             const float pinX = favX - btn - btnGap;
             // Quiet until hovered: the buttons stay hittable, they just stop
             // shouting over the content of every card in the strip.
-            const float btnAlpha = 0.55f + 0.45f * (hoveredCard ? 1.0f : 0.0f);
-            // Legibility (user request): pin / star / more are 80% white at rest on
-            // every card, colour and image cards included, instead of 55% grey.
+            const float btnAlpha = 0.60f + 0.40f * (hoveredCard ? 1.0f : 0.0f);
+            // Filled glyphs at 60% white at rest (full white on the hovered
+            // card): the outlined pin/star were illegible over photos.
             const D2D1_COLOR_F btnIdleColor =
-                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.80f * settingsOpacity_);
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), settingsOpacity_);
             auto drawBtn = [&](float x, int sym, const D2D1_COLOR_F& color, bool filled) {
                 const D2D1_RECT_F b = D2D1::RectF(x, btnY, x + btn, btnY + btn);
                 if (filled) {
@@ -26425,11 +27815,11 @@ class Renderer {
                 D2D1_COLOR_F c = color;
                 c.a *= btnAlpha;
                 if (ID2D1SolidColorBrush* gb = AcquireBrush(c)) {
-                    DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.60f, sym, gb);
+                    DrawSymbol(D2D1::Point2F(x + btn * 0.5f, btnY + btn * 0.5f), btn * 0.68f, sym, gb, 0.0f);
                 }
             };
-            drawBtn(pinX, it.pin ? SymPinFill : SymPin, it.pin ? pinColor : btnIdleColor, it.pin);
-            drawBtn(favX, it.fav ? SymStarFill : SymStar, it.fav ? favColor : btnIdleColor, it.fav);
+            drawBtn(pinX, SymPinFill, it.pin ? pinColor : btnIdleColor, it.pin);
+            drawBtn(favX, SymStarFill, it.fav ? favColor : btnIdleColor, it.fav);
             drawBtn(menuX, SymEllipsis, btnIdleColor, false);
         }
         target_->PopAxisAlignedClip();
@@ -27396,6 +28786,11 @@ class Renderer {
                 if (!L.layout || L.width <= 0.0f) continue;
                 const float focus = 1.0f - SmoothStep01(Clamp(ad, 0.0f, 1.0f));
                 float sc = 0.80f + 0.28f * focus;
+                // Far lines (the 1st/5th in view) step down further so the
+                // five-line stack reads as a ladder, not a crowd.
+                if (ad > 1.0f) {
+                    sc = 0.80f - 0.18f * SmoothStep01(Clamp(ad - 1.0f, 0.0f, 1.0f));
+                }
                 if (L.width * sc > availW) sc = std::max(availW / L.width, sc * 0.62f);
                 const float yc = cy + offsetFor(d);
                 const D2D1_POINT_2F origin = D2D1::Point2F(cx - L.width * 0.5f, yc - L.height * 0.5f);
@@ -27939,14 +29334,12 @@ class Renderer {
         if (swapPhase_ != kSwapNone) g_layoutDirty = true;
     }
 
-    // The title smoke, art flip, artist/album swap and spectrum ripple all key off "was
+    // The title smoke, art flip and artist/album swap all key off "was
     // this drawn a moment ago". Forget that so the new source simply appears.
     void CancelMediaChangeAnims() {
         artFlipStart_ = -1.0;
         artFlipOld_.Reset();
         artFlipLastDrawn_ = -1.0;
-        specStart_ = -1.0;
-        specLastDrawn_ = -1.0;
     }
 
     // Fades (and optionally shifts) everything drawn until EndSwapGroup.
@@ -29088,11 +30481,6 @@ class Renderer {
         }
     }
 
-    // ── Audio spectrum ──────────────────────────────────────────────────────
-    void DrawSpectrum(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, double now) {
-        DrawWaveform(state, rect);
-    }
-
     // ── Shared status-banner icon system ────────────────────────────────────
     // Every transient banner used to recompute `height - 16`, `0.35 * size`
     // and `+14` on its own. The result was a set of badges that shifted with
@@ -29521,9 +30909,9 @@ class Renderer {
         }
     }
 
-    // Five short coloured bars, like the iOS / Droppy pill visualiser. One bar
-    // per colour (orange, coral, pink, teal, blue) with a fast attack and a slow
-    // release so it dances on beats without flickering on every audio packet.
+    // Five short bars, like the iOS / Droppy pill visualiser. Frequency reactive
+    // while playing (see below), with a fast attack and a slow release so
+    // play/pause transitions do not flicker on every frame.
     void DrawMiniWaveform(const SharedState& state, D2D1_RECT_F rect, double now) {
         constexpr int kMiniBars = 5;
 
@@ -29541,16 +30929,22 @@ class Renderer {
         const float dt = recent ? Clamp(static_cast<float>(now - miniBarLast_), 0.001f, 0.05f) : 0.016f;
         miniBarLast_ = now;
 
-        const size_t n = state.waveform.size();
         for (int i = 0; i < kMiniBars; ++i) {
             float target = 0.16f;  // resting height while paused
-            if (n && state.media.playing) {
-                const size_t src = (state.waveformWrite + n - static_cast<size_t>(i + 1) * 5) % n;
-                target = 0.20f + 0.80f * Clamp(state.waveform[src], 0.0f, 1.0f);
-                // A gentle travelling wave so the bars flow instead of sitting flat.
-                target = Clamp(target + 0.10f * std::sin(static_cast<float>(now) * 3.0f -
-                                                         static_cast<float>(i) * 0.9f),
-                               0.12f, 1.0f);
+            if (state.media.playing) {
+                // Frequency spectrum (user request): bar i = band i from the
+                // capture-side Goertzel, per-band peak-normalized. A stale
+                // spectrum (silent/paused capture) falls back to the floor.
+                // Per-band bell curve: exponents and gains peak at the
+                // middle bar and fall off toward the edges (first bar
+                // lowest), so mids carry the dance while every band
+                // stays independent.
+                const bool fresh = state.specUpdatedAt >= 0.0 &&
+                                   (now - state.specUpdatedAt) < 0.25;
+                const float band = fresh ? Clamp(state.specBands[i], 0.0f, 1.0f) : 0.0f;
+                static constexpr float kBandExp[5] = {1.50f, 0.85f, 0.45f, 0.70f, 1.10f};
+                static constexpr float kBandGain[5] = {0.70f, 1.00f, 1.40f, 1.05f, 0.90f};
+                target = 0.15f + 0.80f * Clamp(kBandGain[i] * std::pow(band, kBandExp[i]), 0.0f, 1.0f);
             }
             if (!recent) {
                 miniBarLevel_[i] = target;
@@ -29571,56 +30965,6 @@ class Renderer {
         }
     }
 
-    void DrawWaveform(const SharedState& state, D2D1_RECT_F rect) {
-        const float gap = 2.5f;
-        const float minBarWidth = 2.0f;
-        const float availableW = rect.right - rect.left;
-        size_t count = std::max<size_t>(1, static_cast<size_t>((availableW + gap) / (minBarWidth + gap)));
-        count = std::min<size_t>(count, 32);
-
-        const float barWidth = (availableW - gap * (count - 1)) / count;
-        const float centerY = (rect.top + rect.bottom) * 0.5f;
-        const float maxH = (rect.bottom - rect.top) * 0.86f;
-
-        // Use a step size of 4 samples (approx 40ms) so bars aren't identical
-        const size_t step = 4;
-
-        const float t = specT_;
-        for (size_t i = 0; i < count; ++i) {
-            const size_t offset = (count - i) * step;
-            const size_t source = (state.waveformWrite + state.waveform.size() - offset) %
-                                  state.waveform.size();
-            const float amp = Clamp(state.waveform[source], 0.03f, 1.0f);
-            float h = std::max(3.0f, amp * maxH);
-            float glow = 0.0f;
-
-            // Track change: domino ripple. Each bar collapses to a dot, then springs
-            // back up with overshoot; the ripple runs with the skip direction.
-            if (t >= 0.0f && count > 1) {
-                float f = static_cast<float>(i) / static_cast<float>(count - 1);
-                if (specDir_ < 0.0f) f = 1.0f - f;
-                const float u = (t - 0.34f * f) / 0.66f;
-                float scale = 1.0f;
-                if (u < 0.0f) {
-                    scale = 1.0f;
-                } else if (u < 0.22f) {
-                    scale = 1.0f - SkipSmooth(u / 0.22f);
-                } else {
-                    const float v = Clamp((u - 0.22f) / 0.78f, 0.0f, 1.0f);
-                    scale = 1.0f - std::exp(-5.5f * v) * std::cos(9.5f * v);
-                    glow = std::exp(-6.0f * v);
-                }
-                h = std::max(2.0f, h * Clamp(scale, 0.0f, 1.5f));
-            }
-
-            const float x = rect.left + i * (barWidth + gap);
-            D2D1_RECT_F bar = D2D1::RectF(x, centerY - h * 0.5f, x + barWidth, centerY + h * 0.5f);
-            accentBrush_->SetOpacity(Clamp(0.45f + 0.5f * amp + 0.35f * glow, 0.0f, 1.0f));
-            target_->FillRoundedRectangle(D2D1::RoundedRect(bar, barWidth * 0.5f, barWidth * 0.5f),
-                                         accentBrush_.Get());
-        }
-        accentBrush_->SetOpacity(1.0f);
-    }
 
     void DrawCountdownProgress(float left, float right, float bottom, float progress) {
         if (!g_settings.statusCountdownProgress) return;
@@ -29632,9 +30976,11 @@ class Renderer {
         D2D1_RECT_F fill = D2D1::RectF(track.left, track.top,
                                        track.left + (track.right - track.left) * Clamp(progress, 0.0f, 1.0f),
                                        track.bottom);
-        accentBrush_->SetOpacity(0.70f);
-        target_->FillRoundedRectangle(D2D1::RoundedRect(fill, 1.25f, 1.25f), accentBrush_.Get());
-        accentBrush_->SetOpacity(1.0f);
+        // White, not the accent: the line only says how long is left.
+        if (ID2D1SolidColorBrush* fillBrush =
+                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f))) {
+            target_->FillRoundedRectangle(D2D1::RoundedRect(fill, 1.25f, 1.25f), fillBrush);
+        }
     }
 
     void DrawClipboard(const SharedState& state, D2D1_RECT_F rect) {
@@ -31006,13 +32352,9 @@ class Renderer {
     bool         pillArtInit_ = false;
     bool         expandedAnim_ = false;   // Settings::expandedMediaAnim, latched per frame
     bool         pillCoverAnim_ = false;  // Settings::pillCoverAnim, latched per frame
-    double       specLastDrawn_ = -1.0;
-    double       specStart_ = -1.0;     // -1 = no track-change animation running
-    float        specT_ = -1.0f;        // 0..1 animation progress, <0 when idle
-    float        specDir_ = 1.0f;
     float        progressAmp_ = 1.0f;   // wavy/squiggle bar: wave strength, eases to 0 while paused
     double       progressLastTime_ = -1.0;
-    float        miniBarLevel_[5] = {};  // collapsed / header waveform: 5 smoothed coloured bars
+    float        miniBarLevel_[5] = {};  // collapsed / header waveform: 5 bars, frequency bands while playing
     double       miniBarLast_ = -1.0;
 
     // ── Source switch + dock ────────────────────────────────────────────────
@@ -31485,6 +32827,7 @@ void BeginNewTodoRow(HWND hwnd) {
     g_todoInput.caret = 0;
     g_todoInput.selectAll = false;
     g_todoInput.caretResetAt = NowSeconds();
+    g_todoInput.bornAt = SystemAnimationsEnabled() ? NowSeconds() : -1.0;
     if (idx >= g_todoScroll + visible) g_todoScroll = idx - visible + 1;
     BeginTodoEdit(hwnd);
     g_layoutDirty = true;
@@ -31784,17 +33127,21 @@ bool HandleClipboardClick(HWND hwnd, int x, int y) {
     const ClipHit hit = ClipboardHitTest(x, y);
     if (hit.action == 0) return false;
     if (hit.action == 5) {
-        int count = 0;
-        {
-            std::lock_guard<std::mutex> lock(g_panelDataMutex);
-            count = static_cast<int>(g_clipHistory.size());
-        }
+        const int count = ClipVisibleCount();
         const float contentW = count * (ClipboardLayout::kCardW + ClipboardLayout::kCardGap) -
                                ClipboardLayout::kCardGap;
         const float viewW = ClipboardLayout::kWidth - ClipboardLayout::kPadX * 2.0f;
         const float maxCards = std::max(0.0f, contentW - viewW) /
                                (ClipboardLayout::kCardW + ClipboardLayout::kCardGap);
         g_clipScrollTarget = Clamp(hit.fraction * maxCards, 0.0f, maxCards);
+        g_layoutDirty = true;
+        return true;
+    }
+    if (hit.action >= 7 && hit.action <= 9) {
+        g_clipFilter.store(hit.action - 7, std::memory_order_relaxed);
+        g_clipScrollTarget = 0.0f;
+        g_clipScroll = 0.0f;
+        g_clipHover = 0;
         g_layoutDirty = true;
         return true;
     }
@@ -32497,16 +33844,23 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     return 0;
                 }
                 if (g_setDragging) {
-                    if (g_setDragRow >= 0 && g_setDragRow < g_setVRowCount) {
-                        const SetRowDef& def = kSetRows[g_setVRows[g_setDragRow].def];
+                    // g_setDragRow is the PUBLISHED row index; resolve it to
+                    // the virtual row before looking the def up, or a scrolled
+                    // list saved the drag into the wrong setting.
+                    const int virt = (g_setDragRow >= 0 && g_setDragRow < g_setRowCount)
+                                         ? g_setRowIds[g_setDragRow] : -1;
+                    if (virt >= 0 && virt < g_setVRowCount) {
+                        const SetRowDef& def = kSetRows[g_setVRows[virt].def];
                         const float v = def.lo + g_setDragFrac * (def.hi - def.lo);
                         if (def.scale == 0.0f) {
                             wchar_t buf[32] = {};
                             swprintf_s(buf, L"%.2f", v);
-                            Wh_SetStringValue(def.setKey, buf);
-                        } else {
-                            Wh_SetIntValue(def.setKey,
-                                           static_cast<int>(v * def.scale + 0.5f));
+                            if (!Wh_SetStringValue(def.setKey, buf)) {
+                                Wh_Log(L"Settings: failed to save %s", def.setKey);
+                            }
+                        } else if (!Wh_SetIntValue(def.setKey,
+                                            static_cast<int>(v * def.scale + 0.5f))) {
+                            Wh_Log(L"Settings: failed to save %s", def.setKey);
                         }
                         LoadSettings();
                     }
@@ -32887,6 +34241,18 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             static int s_wheelAccum = 0;
             static ULONGLONG s_lastWheelEvent = 0;
             static ULONGLONG s_lastWheelStep = 0;
+            static int s_wheelStepsInGesture = 0;
+            static int s_wheelStepDir = 0;
+            // Trackpads send many tiny precise deltas (plus inertia after
+            // lift-off), so one tab step needs about 2.5 notches of finger
+            // travel from them. A physical wheel notch still steps at once.
+            constexpr int kTrackpadStepDelta = 300;
+            // Holding a trackpad scroll down: later steps in the same gesture
+            // need double travel so tabs advance calmly, not at full stream rate.
+            constexpr int kTrackpadStepDeltaSustained = 600;
+            // Third step onwards in one held scroll: much more reluctant, so a
+            // long scroll cannot run all the way to the end of the tab list.
+            constexpr int kTrackpadStepDeltaDeep = 1200;
 
             const ULONGLONG wheelNow = GetTickCount64();
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
@@ -32956,25 +34322,39 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             // New gesture (pause, or direction change): forget the leftover.
             if (wheelNow - s_lastWheelEvent > 220 ||
-                (s_wheelAccum != 0 && ((delta > 0) != (s_wheelAccum > 0)))) {
+                (s_wheelAccum != 0 && ((delta > 0) != (s_wheelAccum > 0))) ||
+                (s_wheelStepDir != 0 && ((delta > 0) != (s_wheelStepDir > 0)))) {
                 s_wheelAccum = 0;
+                s_wheelStepsInGesture = 0;
+                s_wheelStepDir = 0;
             }
             s_lastWheelEvent = wheelNow;
             s_wheelAccum += delta;
 
-            if (abs(s_wheelAccum) < WHEEL_DELTA) return 0;
-
-            // Rate limit so a free-spinning wheel or touchpad inertia can't race
-            // through every tab. At most one notch is held pending, never a backlog.
             const bool precise = abs(delta) < WHEEL_DELTA;
-            const ULONGLONG cooldown = precise ? 200 : 85;
+            const int stepDelta = precise
+                ? (s_wheelStepsInGesture == 0 ? kTrackpadStepDelta
+                   : s_wheelStepsInGesture == 1 ? kTrackpadStepDeltaSustained
+                                                : kTrackpadStepDeltaDeep)
+                : WHEEL_DELTA;
+            if (abs(s_wheelAccum) < stepDelta) return 0;
+
+            // Rate limit so a free-spinning wheel or touchpad inertia cannot
+            // race through every tab. At most one step is held pending while
+            // cooling down: the accumulator is clamped, never force-armed,
+            // so inertia tail-off alone cannot keep stepping tabs.
+            const ULONGLONG cooldown = precise ? 450 : 85;
             if (wheelNow - s_lastWheelStep < cooldown) {
-                s_wheelAccum = s_wheelAccum > 0 ? WHEEL_DELTA : -WHEEL_DELTA;
+                s_wheelAccum = Clamp(s_wheelAccum, -stepDelta, stepDelta);
                 return 0;
             }
             s_lastWheelStep = wheelNow;
             StepIdleTab(s_wheelAccum > 0 ? -1 : 1);  // wheel up = previous tab
-            s_wheelAccum = 0;
+            s_wheelStepDir = s_wheelAccum > 0 ? 1 : -1;
+            if (precise) ++s_wheelStepsInGesture;
+            // Keep the overshoot remainder: a long deliberate scroll keeps
+            // stepping tab by tab instead of restarting from zero each time.
+            s_wheelAccum -= (s_wheelAccum > 0 ? stepDelta : -stepDelta);
             return 0;
         }
 
@@ -32988,11 +34368,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const int hTab = ExpandedTabIdAt(g_settings, NormalizedTabIndex(g_settings));
             if (hTab == 3) {
                 const int hDelta = GET_WHEEL_DELTA_WPARAM(wParam);
-                int hCount = 0;
-                {
-                    std::lock_guard<std::mutex> lock(g_panelDataMutex);
-                    hCount = static_cast<int>(g_clipHistory.size());
-                }
+                const int hCount = ClipVisibleCount();
                 const float hContentW = hCount * (ClipboardLayout::kCardW + ClipboardLayout::kCardGap) -
                                         ClipboardLayout::kCardGap;
                 const float hViewW = ClipboardLayout::kWidth - ClipboardLayout::kPadX * 2.0f;
@@ -33069,12 +34445,15 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_hotkeyUnhideUntil.store(NowSeconds() + (g_settings.autoHideIdleSeconds > 0
                                                               ? g_settings.autoHideIdleSeconds
                                                               : 6.0));
-                // Pinned, not click-expanded: click-expand is dropped on the next
-                // frame while the cursor is away from the island, which is exactly
-                // the state a hotkey press starts in, so the tab opened and then
-                // collapsed straight back to the pill. Pinned stays up.
+                // Temporary reveal, NOT the permanent pin: the pin latch would
+                // keep the island expanded forever. The reveal holds it open
+                // for 2s; if the mouse reaches the island in that window the
+                // render loop hands over to normal hover behaviour (stays up
+                // while hovered, collapses when the pointer leaves), and if
+                // the mouse never comes, the reveal simply expires.
                 g_clickExpanded = true;
-                g_pinnedExpanded = true;
+                g_clipboardRevealActive.store(true);
+                g_clipboardRevealUntil.store(NowSeconds() + 2.0);
                 g_chatMini.store(false);
                 SwitchToTabId(3);
                 g_layoutDirty = true;
@@ -33495,7 +34874,9 @@ DWORD WINAPI RenderThreadProc(void*) {
             primary.kind == IslandKind::Lookup;
         if (primaryIsTransient) secondary.reset();
 
-        const bool pinned = g_pinnedExpanded.load();
+        const bool clipboardReveal = g_clipboardRevealActive.load() &&
+                                     now < g_clipboardRevealUntil.load();
+        const bool pinned = g_pinnedExpanded.load() || clipboardReveal;
 
         POINT cursor = {};
         GetCursorPos(&cursor);
@@ -33696,6 +35077,20 @@ DWORD WINAPI RenderThreadProc(void*) {
             g_clickExpanded = false;
             needsRender = true;
         }
+        if (g_clipboardRevealActive.load() && hoverHeld) {
+            // The mouse reached the island inside the Alt+V reveal window:
+            // cancel the deadline and hand over to normal hover behaviour.
+            // (Re-arm clickExpanded: the drop above clears it on frames
+            // where the pointer is away, and with hover-expansion off a
+            // hovered pointer only holds the island up while it is set.)
+            g_clipboardRevealActive.store(false);
+            g_clickExpanded = true;
+            needsRender = true;
+        } else if (g_clipboardRevealActive.load() &&
+                   now >= g_clipboardRevealUntil.load()) {
+            g_clipboardRevealActive.store(false);  // expired unused: collapse to the pill
+            needsRender = true;
+        }
         if (!hover && g_hoveredMediaButton.load() != -1) {
             g_hoveredMediaButton = -1;
             needsRender = true;
@@ -33756,6 +35151,27 @@ DWORD WINAPI RenderThreadProc(void*) {
             lastInteractionTime = now;
         }
         prevGhostExpanded = isHoverExpanded;
+
+        // Opening on purpose dismisses a transient alert: hovering or pinning
+        // while the OSD is up must not wait out its expiry. Edge-triggered, so
+        // alerts arriving while already open still show. The lookup panel and
+        // the timer's finished alert are deliberately not in this list.
+        {
+            static bool prevOpenIntent = false;
+            const bool openIntent = isHoverExpanded || pinned;
+            if (openIntent && !prevOpenIntent) {
+                std::lock_guard lock(g_stateMutex);
+                g_state.volume.active = false;
+                g_state.brightness.active = false;
+                g_state.clipboard.active = false;
+                g_state.notification.active = false;
+                g_state.device.active = false;
+                g_state.bluetoothDevice.active = false;
+                g_state.doNotDisturb.active = false;
+                g_state.battery.active = false;
+            }
+            prevOpenIntent = openIntent;
+        }
 
         // The owns-surface latch only lives while the island is EXPANDED. Once the
         // card collapses (pointer away, auto-hide), a running timer falls back to
