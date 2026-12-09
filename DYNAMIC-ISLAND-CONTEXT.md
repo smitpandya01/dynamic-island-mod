@@ -1033,6 +1033,14 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### v1.5.1: header fork credit + repo links (compile 0/0)
+- @author now "Himanshu & Smit Pandya" (original author + fork),
+  @github and both UA homepages point at
+  smitpandya01/dynamic-island-mod, @description notes the enhanced
+  fork features, in-mod readme stub replaced with the fork blurb +
+  original-mod credit link. @version 1.5.0 -> 1.5.1. Metadata only.
+  Patch script `fix_header_fork_credit.py`.
+
 ### Round 8: oracle-first + edition expansion (compile 0/0, PASS)
 - Resolve order is now oracle-first on every song: iTunes song
   oracle (artist+clean title, all results, guards) -> resolver

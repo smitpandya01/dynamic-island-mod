@@ -1,10 +1,10 @@
 // ==WindhawkMod==
 // @id              dynamic-island-for-windows  
 // @name            Dynamic Island for Windows
-// @description     A glanceable status island for Windows: media, calendar, hardware, and more in one quiet black pill.
-// @version         1.5.0
-// @author          Himanshu
-// @github          https://github.com/devcode90
+// @description     A glanceable status island for Windows: media, calendar, hardware, and more in one quiet black pill. Enhanced fork: animated Apple artwork, live spectrum, focus timer.
+// @version         1.5.1
+// @author          Himanshu & Smit Pandya
+// @github          https://github.com/smitpandya01/dynamic-island-mod
 // @include         windhawk.exe
 // @compilerOptions -lole32 -loleaut32 -lshcore -ld2d1 -ldwrite -ldwmapi -lgdi32 -luser32 -lshell32 -lruntimeobject -lwindowscodecs -lsetupapi -lwinhttp -lpdh -lwinmm
 // @license         MIT
@@ -12,9 +12,16 @@
 
 // ==WindhawkModReadme==
 /*
-# Dynamic Island for Windows (dev build)
+# Dynamic Island for Windows
 
-Dev build: README trimmed so the Details tab loads instantly. Full text lives in README_full.md; paste it back before publishing.
+A glanceable status island for Windows: media, calendar, hardware, and more in one quiet black pill.
+
+Forked from Himanshu's original mod and pushed to the next level nobody imagined: animated Apple motion artwork resolved via Apple's own catalog naming, a true live 5-band frequency spectrum, focus timer with started-at line, synced lyrics, clipboard history, calendar + to-dos, chat and Quick Lookup — all tuned to run smooth on weak machines.
+
+Enhanced fork: https://github.com/smitpandya01/dynamic-island-mod
+Original mod: https://github.com/devcode90/Dynamic-Island-for-Windows
+
+Full feature list: README_full.md in the fork repo.
 */
 // ==/WindhawkModReadme==
 
@@ -7767,7 +7774,7 @@ HttpResult HttpGetEx(const wchar_t* host, const wchar_t* path, bool https, const
 // ── Lyrics (LRCLIB, https://lrclib.net) ──────────────────────────────────────
 // User-Agent sent to LRCLIB.
 constexpr wchar_t kLyricsUserAgent[] =
-    L"DynamicIslandForWindows/" WH_MOD_VERSION L" (https://github.com/devcode90/Dynamic-Island-for-Windows)";
+    L"DynamicIslandForWindows/" WH_MOD_VERSION L" (https://github.com/smitpandya01/dynamic-island-mod)";
 
 bool IsUrlSafeChar(unsigned char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
@@ -12667,7 +12674,7 @@ int LookupRowAtContentPoint(const MediaContentPoint& pt, int rowCount, bool head
 
 // Wikimedia asks API clients to send a descriptive User-Agent with contact info.
 constexpr wchar_t kLookupUserAgent[] =
-    L"DynamicIslandForWindows/" WH_MOD_VERSION L" (https://github.com/devcode90/Dynamic-Island-for-Windows) QuickLookup";
+    L"DynamicIslandForWindows/" WH_MOD_VERSION L" (https://github.com/smitpandya01/dynamic-island-mod) QuickLookup";
 
 // Bumped for every new request AND when the card is dismissed. A worker only
 // publishes if its id is still current, so a slow reply can never resurrect a card
