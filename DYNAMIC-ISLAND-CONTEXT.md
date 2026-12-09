@@ -1033,6 +1033,17 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### Store submission prep: new mod id (compile 0/0)
+- Windhawk submission research (official wiki + windhawk-mods
+  rules): updates only by the original submitter, so this fork
+  submits as a NEW mod. @id dynamic-island-for-windows ->
+  dynamic-island (verified free: 404 in collection; original at
+  dynamic-island-for-windows). Added @architecture x86-64.
+  Version stays 1.0.0 (user instruction). Readme images comply
+  (raw.githubusercontent.com allowed domain); settings use only
+  1.7.3-compatible annotations. Patch script
+  `fix_submission_metadata.py`.
+
 ### v1.0.0: version reset + repo cleanup (compile 0/0)
 - @version reset to 1.0.0; old v1.5.x tags/releases removed.
 - icons/ untracked (git rm --cached, files stay local): the 67

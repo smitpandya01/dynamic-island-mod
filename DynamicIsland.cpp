@@ -1,11 +1,12 @@
 // ==WindhawkMod==
-// @id              dynamic-island-for-windows  
+// @id              dynamic-island
 // @name            Dynamic Island for Windows
 // @description     A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
 // @version         1.0.0
 // @author          Smit Pandya
 // @github          https://github.com/smitpandya01
 // @include         windhawk.exe
+// @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -lshcore -ld2d1 -ldwrite -ldwmapi -lgdi32 -luser32 -lshell32 -lruntimeobject -lwindowscodecs -lsetupapi -lwinhttp -lpdh -lwinmm
 // @license         MIT
 // ==/WindhawkMod==
