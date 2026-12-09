@@ -136,6 +136,19 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - AnimatedBackdrop: true
     $name: Animated album art background
     $description: Play Apple's animated (motion) artwork behind the island at full frame rate when one exists for the current album, falling back to the static blurred cover. Resolved per album over the network and cached locally.
+  - AnimatedBackdropBlur: 6
+    $name: Animated backdrop blur
+    $description: 0 to 60 pixels. Blur for the animated artwork only, independent of the static backdrop blur above. 6 is the default.
+  - AnimatedBackdropQuality: 360p
+    $name: Animated backdrop quality
+    $description: Resolution cap for the animated artwork stream (360p keeps downloads tiny and decode cheap; the backdrop is blurred and faded anyway). The rendered backdrop scales with the preset, up to full card size at 720p.
+    $options:
+      - 360p: 360p (default)
+      - 480p: 480p
+      - 720p: 720p
+  - AlbumArtBackdropOtherTabs: true
+    $name: Album art on other tabs
+    $description: Also fill the Home, Calendar, Timer and other tabs with the blurred album art backdrop. Turn off to show the album backdrop only on the media tab.
   - MaterialDepth: false
     $name: Depth shading
     $description: Adds a soft downward shade to the surface. Off by default, because the iOS look is flat and relies on the shadow and hairline for depth.
@@ -1228,6 +1241,9 @@ struct Settings {
     float artBackdropBlur = 6.0f;      // blur radius, content px
     float artBackdropOpacity = 0.20f;  // 0..1
     bool animatedBackdrop = true;     // play Apple motion artwork at source fps when available
+    float animatedBackdropBlur = 6.0f;  // motion-art blur radius, independent of the static backdrop
+    int animatedBackdropQuality = 0;    // 0 low / 1 medium / 2 high (stream variant + render size)
+    bool artBackdropOtherTabs = true;   // album backdrop also fills non-media tabs
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
     bool showSeconds = false;
@@ -1389,6 +1405,7 @@ struct BluetoothDeviceSnapshot {
 struct SystemSnapshot {
     int volumePercent = 0;
     bool volumeMuted = false;
+    float volumeScalar = 1.0f;   // precise endpoint scalar (spectrum comp)
     int cpuPercent = 0;
     int memoryPercent = 0;
     float memoryUsedGB = 0.0f;
@@ -4482,6 +4499,18 @@ void LoadSettings() {
         Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 1.0f);
     next.animatedBackdrop = SetEffectiveInt(L"Set.Themes.AnimatedBackdrop",
                         Wh_GetIntSetting(L"Themes.AnimatedBackdrop")) != 0;
+    next.animatedBackdropBlur = Clamp(static_cast<float>(SetEffectiveInt(
+        L"Set.Themes.AnimatedBackdropBlur", Wh_GetIntSetting(L"Themes.AnimatedBackdropBlur"))), 0.0f, 60.0f);
+    next.artBackdropOtherTabs = SetEffectiveInt(L"Set.Themes.AlbumArtBackdropOtherTabs",
+                        Wh_GetIntSetting(L"Themes.AlbumArtBackdropOtherTabs")) != 0;
+    {
+        const std::wstring aq = SetEffectiveString(L"Set.Themes.AnimatedBackdropQuality",
+            GetStringSettingWithFallback(L"Themes.AnimatedBackdropQuality",
+                                         L"Themes.AnimatedBackdropQuality"));
+        next.animatedBackdropQuality =
+            (EqualsNoCase(aq, L"high") || EqualsNoCase(aq, L"720p")) ? 2
+            : (EqualsNoCase(aq, L"medium") || EqualsNoCase(aq, L"480p")) ? 1 : 0;
+    }
 
     next.materialDepth = SetEffectiveInt(L"Set.Themes.MaterialDepth",
                         Wh_GetIntSetting(L"Themes.MaterialDepth")) != 0;
@@ -7638,6 +7667,14 @@ void PushAudioChunks(BYTE* data, UINT32 frames, WAVEFORMATEX* format) {
         }
         std::lock_guard lock(g_stateMutex);
         const double nowT = NowSeconds();
+        // Divide out the endpoint volume first: loopback is post-volume,
+        // so captured level = source x master scalar. Compensating here
+        // makes the system knob invisible to the bars instantly; the slow
+        // AGC below then only tracks music-level changes. Near-zero volume
+        // publishes silence rather than amplifying noise by up to 50x.
+        const float vol = g_state.system.volumeScalar;
+        const float comp = (vol >= 0.02f) ? (1.0f / vol) : 0.0f;
+        for (int b = 0; b < 5; ++b) levels[b] *= comp;
         // One shared AGC reference for all bands (was: per-band instant
         // peaks). The loopback capture is post-master-volume, so per-band
         // peaks made the bars follow the system volume knob. A single slow
@@ -8543,11 +8580,14 @@ std::wstring AnimResolveAgainst(const std::wstring& baseUrl, const std::string& 
     return origin + (lastSlash == std::wstring::npos ? L"/" : path.substr(0, lastSlash + 1)) + r;
 }
 
-// Lowest-bandwidth H.264 variant of a master playlist (the backdrop is
-// blurred and faded, so 360p is plenty and downloads stay tiny).
+// H.264 variant of a master playlist picked by the quality preset
+// (0=lowest bandwidth, the historical default; 1=median; 2=highest).
+// The backdrop is blurred and faded, so the lowest tier is plenty and
+// downloads stay tiny.
 bool AnimChooseVariant(const std::string& masterText, const std::wstring& masterUrl,
-                       std::wstring& outUrl) {
-    struct Variant { long long bandwidth = -1; bool avc = false; std::string uri; };
+                       std::wstring& outUrl, int quality, int& outHeight,
+                       long long& outBandwidth) {
+    struct Variant { long long bandwidth = -1; int height = 0; bool avc = false; std::string uri; };
     std::vector<Variant> variants;
     bool pending = false;
     Variant cur;
@@ -8560,6 +8600,13 @@ bool AnimChooseVariant(const std::string& masterText, const std::wstring& master
                 const size_t ds = line.find_first_of("0123456789", at);
                 if (ds != std::string::npos) cur.bandwidth = std::atoll(line.c_str() + ds);
             }
+            const size_t ra = line.find("RESOLUTION=");
+            if (ra != std::string::npos) {
+                const char* rp = line.c_str() + ra + 11;  // strlen("RESOLUTION=")
+                const long rw = std::atol(rp);
+                const char* rx = std::strchr(rp, 'x');
+                if (rw > 0 && rx) cur.height = static_cast<int>(std::atol(rx + 1));
+            }
             cur.avc = line.find("avc1") != std::string::npos;
             pending = true;
         } else if (pending && !line.empty() && line[0] != '#') {
@@ -8569,17 +8616,72 @@ bool AnimChooseVariant(const std::string& masterText, const std::wstring& master
         }
     }
     if (variants.empty()) return false;
-    const Variant* best = nullptr;
+    std::vector<const Variant*> pool;
     for (const Variant& v : variants) {
-        if (!v.avc) continue;
-        if (!best || v.bandwidth < best->bandwidth) best = &v;
+        if (v.avc) pool.push_back(&v);
     }
-    if (!best) {
+    if (pool.empty()) {
+        for (const Variant& v : variants) pool.push_back(&v);
+    }
+    if (pool.empty()) return false;
+    {
+        std::string dump;
         for (const Variant& v : variants) {
-            if (!best || v.bandwidth < best->bandwidth) best = &v;
+            dump += std::to_string(v.height) + (v.avc ? "p(avc," : "p(other,") +
+                    std::to_string(v.bandwidth / 1000) + "k) ";
+        }
+        Wh_Log(L"Animated backdrop: playlist variants %s", AnimUtf8ToWide(dump).c_str());
+    }
+    // Bandwidth caps per preset (labels stay 360p/480p/720p): tiers are
+    // bitrate-starved at their nominal heights and same-height
+    // duplicates exist at several bitrates, so pick the highest
+    // bandwidth under the cap (cheapest overall if all are above it).
+    // Playlists without BANDWIDTH keep the nearest-height rule.
+    static const long long kQualityBitrateCaps[] = {1200000LL, 2500000LL, 5500000LL};
+    const long long bwCap = kQualityBitrateCaps[ClampInt(quality, 0, 2)];
+    const Variant* best = nullptr;
+    bool anyBandwidth = false;
+    for (const Variant* v : pool) {
+        if (v->bandwidth > 0) anyBandwidth = true;
+    }
+    if (anyBandwidth) {
+        for (const Variant* v : pool) {
+            if (v->bandwidth <= 0) continue;
+            if (!best) {
+                best = v;
+                continue;
+            }
+            const bool vUnder = v->bandwidth <= bwCap;
+            const bool bUnder = best->bandwidth <= bwCap;
+            if (vUnder != bUnder) {
+                if (vUnder) best = v;
+            } else if (vUnder ? (v->bandwidth > best->bandwidth)
+                              : (v->bandwidth < best->bandwidth)) {
+                best = v;
+            }
         }
     }
-    if (!best) return false;
+    if (!best) {
+        static const int kQualityHeights[] = {360, 480, 720};
+        const int targetH = kQualityHeights[ClampInt(quality, 0, 2)];
+        int bestDist = 0;
+        for (const Variant* v : pool) {
+            if (v->height <= 0) continue;
+            const int dist = std::abs(v->height - targetH);
+            if (!best || dist < bestDist ||
+                (dist == bestDist && v->height > best->height)) {
+                best = v;
+                bestDist = dist;
+            }
+        }
+    }
+    if (!best) best = pool[0];  // last resort: first pool entry
+    if (best->height > 0) {
+        Wh_Log(L"Animated backdrop: variant %dp bandwidth %lld", best->height,
+               static_cast<long long>(best->bandwidth));
+    }
+    outHeight = best->height;
+    outBandwidth = best->bandwidth;
     outUrl = AnimResolveAgainst(masterUrl, best->uri);
     return true;
 }
@@ -8588,27 +8690,114 @@ bool AnimChooseVariant(const std::string& masterText, const std::wstring& master
 // The returned artist/album are re-checked against the request so a wrong
 // album's clip is never used (their server already edition-matches, this is
 // the belt-and-braces pass).
+// "Album (Deluxe) [2024]" -> "Album": players (YT Music especially)
+// append edition groups the artwork catalog does not key on.
+std::wstring AnimStripAlbumGroups(const std::wstring& album) {
+    std::wstring s = album;
+    auto rtrim = [&]() {
+        while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+    };
+    for (int iter = 0; iter < 4; ++iter) {
+        rtrim();
+        if (s.empty()) break;
+        const wchar_t closeCh = s.back();
+        if (closeCh != L')' && closeCh != L']') break;
+        const wchar_t openCh = closeCh == L')' ? L'(' : L'[';
+        int depth = 0;
+        bool found = false;
+        for (size_t i = s.size(); i-- > 0;) {
+            if (s[i] == closeCh) {
+                ++depth;
+            } else if (s[i] == openCh) {
+                if (--depth == 0) {
+                    s.erase(i);
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) break;
+    }
+    rtrim();
+    return s;
+}
+
 bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
                           std::wstring& outUrl) {
-    const std::string pathNarrow = "/api/v1/artwork/search?artist=" + UrlEncodeComponent(artist) +
-                                   "&album=" + UrlEncodeComponent(album);
-    const std::wstring path = AnimUtf8ToWide(pathNarrow);
-    HttpResult r = HttpGetEx(L"artwork.m8tec.top", path.c_str(), true, kAnimArtUserAgent);
-    if (!r.ok || r.status != 200) return false;
-    const std::string url = AnimJsonStringField(r.body, "\"url\":");
-    if (url.empty() || url == "null") return false;
-    const std::string rArtist = AnimJsonStringField(r.body, "\"artist\":");
-    const std::string rAlbum = AnimJsonStringField(r.body, "\"album\":");
-    if (!rArtist.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(artist)),
-                                           AnimNormalizeKey(rArtist))) {
-        return false;
+    // One catalog query. Validation always runs against the track's real
+    // artist/album (never the query variant), so a fallback hit still has
+    // to match the playing track.
+    auto tryQuery = [&](const std::wstring& qArtist, const std::wstring& qAlbum) -> bool {
+        const std::string pathNarrow =
+            "/api/v1/artwork/search?artist=" + UrlEncodeComponent(qArtist) +
+            "&album=" + UrlEncodeComponent(qAlbum);
+        const std::wstring path = AnimUtf8ToWide(pathNarrow);
+        HttpResult r = HttpGetEx(L"artwork.m8tec.top", path.c_str(), true, kAnimArtUserAgent);
+        if (!r.ok || r.status != 200) {
+            Wh_Log(L"Animated backdrop: artwork search failed status=%lu", r.status);
+            return false;
+        }
+        const std::string url = AnimJsonStringField(r.body, "\"url\":");
+        if (url.empty() || url == "null") {
+            Wh_Log(L"Animated backdrop: artwork search returned no url");
+            return false;
+        }
+        const std::string rArtist = AnimJsonStringField(r.body, "\"artist\":");
+        const std::string rAlbum = AnimJsonStringField(r.body, "\"album\":");
+        if (!rArtist.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(artist)),
+                                               AnimNormalizeKey(rArtist))) {
+            Wh_Log(L"Animated backdrop: artist mismatch local='%s' catalog='%s'",
+                   AnimUtf8ToWide(AnimNormalizeKey(AnimWideToUtf8(artist))).c_str(),
+                   AnimUtf8ToWide(AnimNormalizeKey(rArtist)).c_str());
+            return false;
+        }
+        if (!rAlbum.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(album)),
+                                              AnimNormalizeKey(rAlbum))) {
+            Wh_Log(L"Animated backdrop: album mismatch local='%s' catalog='%s'",
+                   AnimUtf8ToWide(AnimNormalizeKey(AnimWideToUtf8(album))).c_str(),
+                   AnimUtf8ToWide(AnimNormalizeKey(rAlbum)).c_str());
+            return false;
+        }
+        Wh_Log(L"Animated backdrop: artwork matched query artist='%s' album='%s'",
+               qArtist.c_str(), qAlbum.c_str());
+        outUrl = AnimUtf8ToWide(url);
+        return true;
+    };
+
+    // Players stuff every featuring artist into one string
+    // ("Metro Boomin, A$AP Rocky, ..."); the catalog keys on the primary
+    // artist alone. First segment before the first comma.
+    std::wstring primaryArtist = artist.substr(0, artist.find(L','));
+    while (!primaryArtist.empty() &&
+           (primaryArtist.front() == L' ' || primaryArtist.front() == L'\t'))
+        primaryArtist.erase(primaryArtist.begin());
+    while (!primaryArtist.empty() &&
+           (primaryArtist.back() == L' ' || primaryArtist.back() == L'\t'))
+        primaryArtist.pop_back();
+    if (primaryArtist.empty()) primaryArtist = artist;
+
+    const std::wstring strippedAlbum = AnimStripAlbumGroups(album);
+
+    const std::pair<std::wstring, std::wstring> candidates[] = {
+        {artist, album},
+        {primaryArtist, album},
+        {primaryArtist, strippedAlbum},
+        {artist, strippedAlbum},
+    };
+    std::vector<std::pair<std::wstring, std::wstring>> tried;
+    for (const auto& cand : candidates) {
+        bool dup = false;
+        for (const auto& t : tried) {
+            if (t == cand) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        tried.push_back(cand);
+        if (tryQuery(cand.first, cand.second)) return true;
     }
-    if (!rAlbum.empty() && !AnimNormMatch(AnimNormalizeKey(AnimWideToUtf8(album)),
-                                          AnimNormalizeKey(rAlbum))) {
-        return false;
-    }
-    outUrl = AnimUtf8ToWide(url);
-    return true;
+    return false;
 }
 
 std::wstring AnimFnvHex(const std::string& text) {
@@ -8624,12 +8813,17 @@ std::wstring AnimFnvHex(const std::string& text) {
 // reused as-is; writes go to a .tmp sibling and are renamed on completion so
 // a killed download never leaves a half clip behind.
 bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
-                      const std::atomic<bool>& cancel, std::wstring& outFile) {
+                      const std::atomic<bool>& cancel, std::wstring& outFile, int quality) {
     std::string masterText;
     if (!AnimFetchText(masterUrl, masterText)) return false;
     std::wstring mediaUrl = masterUrl;
     std::wstring variantUrl;
-    if (AnimChooseVariant(masterText, masterUrl, variantUrl)) mediaUrl = variantUrl;
+    int chosenHeight = 0;
+    long long chosenBandwidth = -1;
+    if (AnimChooseVariant(masterText, masterUrl, variantUrl, quality, chosenHeight,
+                          chosenBandwidth)) {
+        mediaUrl = variantUrl;
+    }
 
     std::string mediaText;
     if (!AnimFetchText(mediaUrl, mediaText)) return false;
@@ -8653,7 +8847,10 @@ bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
     if (segments.empty()) return false;
 
     const bool hasInit = !initRef.empty();
-    const std::wstring fileName = L"animv2_" + AnimFnvHex(AnimWideToUtf8(masterUrl)) +
+    const std::string cacheKey = AnimWideToUtf8(masterUrl) + "|" +
+                                 std::to_string(chosenHeight) + "x" +
+                                 std::to_string(chosenBandwidth);
+    const std::wstring fileName = L"animv2_" + AnimFnvHex(cacheKey) +
                                   (hasInit ? L".mp4" : L".ts");
     outFile = dir + L"\\" + fileName;
     if (GetFileAttributesW(outFile.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
@@ -8661,7 +8858,7 @@ bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
     std::vector<uint8_t> all;
     const auto appendUrl = [&](const std::wstring& u) {
         std::vector<uint8_t> bytes;
-        if (!AnimFetchBytes(u, bytes, 16u * 1024u * 1024u)) return false;
+        if (!AnimFetchBytes(u, bytes, 64u * 1024u * 1024u)) return false;
         if (all.size() + bytes.size() > 64u * 1024u * 1024u) return false;
         all.insert(all.end(), bytes.begin(), bytes.end());
         return true;
@@ -8709,6 +8906,7 @@ constexpr GUID kAnimMtSubtype = {0xf7e34c9a, 0x42e8, 0x4714, {0xb7, 0x4b, 0xcb, 
 constexpr GUID kAnimMtMajorType = {0x48eba18e, 0xf8c9, 0x4687, {0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}};
 constexpr GUID kAnimEnableVideoProcessing = {0xfb394f3d, 0xccf1, 0x42ee, {0xbb, 0xb3, 0xf9, 0xb8, 0x45, 0xd5, 0x68, 0x1d}};
 constexpr GUID kAnimMtFrameSize = {0x1652c33d, 0xd6b2, 0x4012, {0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}};
+constexpr GUID kAnimMtDefaultStride = {0x644b4e48, 0x1e02, 0x4516, {0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6}};
 constexpr GUID kAnimSubtypeRgb32 = {0xe436eb7e, 0x524f, 0x11ce, {0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70}};
 constexpr GUID kAnimSubtypeNv12 = {0x3231564e, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 constexpr GUID kAnimSubtypeNv21 = {0x3132564e, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
@@ -8785,6 +8983,13 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
     }
 
     bool keepLooping = true;
+
+    // Winning output type from the previous loop iteration, reused to
+    // skip renegotiation (and its failure log spam) on playback repeats.
+    // Any cache miss falls through to the full negotiation below.
+    bool haveAnimCache = false;
+    GUID cachedAnimSubtype{};
+    ComPtr<IMFMediaType> cachedAnimType;
     while (keepLooping && !cancel.load()) {
         ComPtr<IMFSourceReader> reader;
         ComPtr<IMFAttributes> readerAttrs;
@@ -8847,10 +9052,33 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
                        static_cast<unsigned long>(hr2));
                 return false;
             };
-            if (tryCompleteType(kAnimSubtypeRgb32, AnimOutFmt::Rgb32)) {
-                outFmt = AnimOutFmt::Rgb32;
-            } else if (tryCompleteType(kAnimSubtypeNv12, AnimOutFmt::Nv12)) {
-                outFmt = AnimOutFmt::Nv12;
+            bool animWonViaEnum = false;
+            if (haveAnimCache) {
+                AnimOutFmt cachedFmt = AnimOutFmt::None;
+                if (IsEqualGUID(cachedAnimSubtype, kAnimSubtypeRgb32)) cachedFmt = AnimOutFmt::Rgb32;
+                else if (IsEqualGUID(cachedAnimSubtype, kAnimSubtypeNv12)) cachedFmt = AnimOutFmt::Nv12;
+                else if (IsEqualGUID(cachedAnimSubtype, kAnimSubtypeNv21)) cachedFmt = AnimOutFmt::Nv21;
+                else if (IsEqualGUID(cachedAnimSubtype, kAnimSubtypeYv12)) cachedFmt = AnimOutFmt::Yv12;
+                else if (IsEqualGUID(cachedAnimSubtype, kAnimSubtypeI420) ||
+                         IsEqualGUID(cachedAnimSubtype, kAnimSubtypeIyuv)) cachedFmt = AnimOutFmt::I420;
+                else if (IsEqualGUID(cachedAnimSubtype, kAnimSubtypeYuy2)) cachedFmt = AnimOutFmt::Yuy2;
+                if (cachedFmt != AnimOutFmt::None) {
+                    if (cachedAnimType) {
+                        if (SUCCEEDED(reader->SetCurrentMediaType(
+                                MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, cachedAnimType.Get()))) {
+                            outFmt = cachedFmt;
+                        }
+                    } else if (tryCompleteType(cachedAnimSubtype, cachedFmt)) {
+                        outFmt = cachedFmt;
+                    }
+                }
+            }
+            if (outFmt == AnimOutFmt::None) {
+                if (tryCompleteType(kAnimSubtypeRgb32, AnimOutFmt::Rgb32)) {
+                    outFmt = AnimOutFmt::Rgb32;
+                } else if (tryCompleteType(kAnimSubtypeNv12, AnimOutFmt::Nv12)) {
+                    outFmt = AnimOutFmt::Nv12;
+                }
             }
             if (outFmt == AnimOutFmt::None && mf.enumEx) {
                 MFT_REGISTER_TYPE_INFO inputType{kAnimMediaTypeVideo, kAnimSubtypeH264};
@@ -8906,6 +9134,8 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
                                     MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, o.type.Get());
                                 if (SUCCEEDED(setHr)) {
                                     outFmt = pref.fmt;
+                                    animWonViaEnum = true;
+                                    cachedAnimType = o.type;
                                 } else {
                                     Wh_Log(L"Animated backdrop: decoder-offered type rejected 0x%08lx",
                                            static_cast<unsigned long>(setHr));
@@ -8937,6 +9167,16 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
                     else if (IsEqualGUID(nowSubtype, kAnimSubtypeYuy2)) outFmt = AnimOutFmt::Yuy2;
                 }
             }
+            if (outFmt != AnimOutFmt::None) {
+                cachedAnimSubtype = outFmt == AnimOutFmt::Rgb32 ? kAnimSubtypeRgb32
+                                  : outFmt == AnimOutFmt::Nv12 ? kAnimSubtypeNv12
+                                  : outFmt == AnimOutFmt::Nv21 ? kAnimSubtypeNv21
+                                  : outFmt == AnimOutFmt::Yv12 ? kAnimSubtypeYv12
+                                  : outFmt == AnimOutFmt::I420 ? kAnimSubtypeI420
+                                                               : kAnimSubtypeYuy2;
+                haveAnimCache = true;
+                if (!animWonViaEnum) cachedAnimType.Reset();
+            }
         }
         if (outFmt == AnimOutFmt::None) {
             Wh_Log(L"Animated backdrop: unsupported output format (none we can convert)");
@@ -8949,6 +9189,21 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
                : outFmt == AnimOutFmt::Yv12 ? L"YV12"
                : outFmt == AnimOutFmt::I420 ? L"I420"
                                               : L"YUY2");
+
+        // Real row stride from the negotiated type. The conversion must
+        // not guess pitch from the frame width: alignment padding (or a
+        // bottom-up pitch) shifts chroma planes relative to luma.
+        LONG animStride = 0;
+        {
+            ComPtr<IMFMediaType> curType;
+            if (SUCCEEDED(reader->GetCurrentMediaType(
+                    MF_SOURCE_READER_FIRST_VIDEO_STREAM, &curType)) && curType) {
+                UINT32 strideU = 0;
+                if (SUCCEEDED(curType->GetUINT32(kAnimMtDefaultStride, &strideU))) {
+                    animStride = static_cast<LONG>(strideU);
+                }
+            }
+        }
 
         // RGB32 output from the reader is tightly packed DIB rows (pitch is
         // always frameW*4), top-down.
@@ -8992,11 +9247,16 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
 
             ComPtr<IMFMediaBuffer> buf;
             if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) continue;
+            DWORD bufLen = 0;
+            buf->GetCurrentLength(&bufLen);
             // Prefer the 2D buffer's real stride; fall back to packed rows.
             BYTE* data = nullptr;
-            LONG pitchSigned = static_cast<LONG>(pitch);
-            if (outFmt == AnimOutFmt::Yuy2) pitchSigned = static_cast<LONG>(frameW) * 2;
-            else if (outFmt != AnimOutFmt::Rgb32) pitchSigned = static_cast<LONG>(frameW);
+            LONG pitchSigned = animStride;
+            if (pitchSigned == 0) {
+                pitchSigned = static_cast<LONG>(pitch);
+                if (outFmt == AnimOutFmt::Yuy2) pitchSigned = static_cast<LONG>(frameW) * 2;
+                else if (outFmt != AnimOutFmt::Rgb32) pitchSigned = static_cast<LONG>(frameW);
+            }
             ComPtr<IMF2DBuffer> buf2d;
             bool locked2d = false;
             if (SUCCEEDED(buf->QueryInterface(IID_PPV_ARGS(&buf2d))) && buf2d) {
@@ -9011,6 +9271,24 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
             const bool bottomUp = pitchSigned < 0;
             const size_t rowPitch = bottomUp ? static_cast<size_t>(-pitchSigned)
                                              : static_cast<size_t>(pitchSigned);
+            // Allocated plane height may exceed frameH (pitch-aligned
+            // allocation): chroma planes start after pitch*pitchHeight
+            // bytes, not pitch*frameH. Derive it from the buffer length
+            // (NV12/planar total = pitch*pitchHeight*3/2).
+            size_t pitchHeight = frameH;
+            if (bufLen > 0 && rowPitch > 0 &&
+                outFmt != AnimOutFmt::Rgb32 && outFmt != AnimOutFmt::Yuy2) {
+                const size_t derived = (static_cast<size_t>(bufLen) * 2) / (rowPitch * 3);
+                if (derived >= frameH && derived <= static_cast<size_t>(frameH) * 2) {
+                    pitchHeight = derived;
+                }
+            }
+            if (!readyEver) {
+                Wh_Log(L"Animated backdrop: frame %ux%u strideAttr=%ld pitch=%ld locked2d=%d len=%lu pitchH=%u",
+                       frameW, frameH, animStride, pitchSigned, locked2d ? 1 : 0,
+                       static_cast<unsigned long>(bufLen),
+                       static_cast<unsigned>(pitchHeight));
+            }
             const auto writePx = [](BYTE* px, int yy, int u, int v) {
                 const int c = yy - 16, d = u - 128, e = v - 128;
                 px[0] = static_cast<BYTE>(std::clamp((298 * c + 516 * d + 128) >> 8, 0, 255));
@@ -9037,7 +9315,7 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
                 // for NV21), same row pitch for both planes.
                 if (rowPitch >= frameW) {
                     const BYTE* yPlane = data;
-                    const BYTE* uvPlane = data + rowPitch * frameH;
+                    const BYTE* uvPlane = data + rowPitch * pitchHeight;
                     for (UINT y = 0; y < frameH; ++y) {
                         const UINT srcY = bottomUp ? (frameH - 1 - y) : y;
                         const BYTE* yRow = yPlane + static_cast<size_t>(srcY) * rowPitch;
@@ -9059,8 +9337,8 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
                 const size_t chromaPitch = rowPitch / 2;
                 if (rowPitch >= frameW && chromaPitch >= frameW / 2) {
                     const BYTE* yPlane = data;
-                    const BYTE* chroma1 = data + rowPitch * frameH;
-                    const BYTE* chroma2 = chroma1 + chromaPitch * (frameH / 2);
+                    const BYTE* chroma1 = data + rowPitch * pitchHeight;
+                    const BYTE* chroma2 = chroma1 + chromaPitch * (pitchHeight / 2);
                     for (UINT y = 0; y < frameH; ++y) {
                         const UINT srcY = bottomUp ? (frameH - 1 - y) : y;
                         const BYTE* yRow = yPlane + static_cast<size_t>(srcY) * rowPitch;
@@ -9109,7 +9387,7 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
     return readyEver;
 }
 
-void AnimArtWorkerMain(std::wstring artist, std::wstring album, AnimatedArtSharedPtr shared) {
+void AnimArtWorkerMain(std::wstring artist, std::wstring album, AnimatedArtSharedPtr shared, int quality) {
     const auto markFailed = [&]() {
         std::lock_guard lock(shared->mutex);
         shared->failed = true;
@@ -9121,7 +9399,7 @@ void AnimArtWorkerMain(std::wstring artist, std::wstring album, AnimatedArtShare
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring filePath;
     if (shared->cancel->load() ||
-        !AnimDownloadClip(masterUrl, dir, *shared->cancel, filePath)) {
+        !AnimDownloadClip(masterUrl, dir, *shared->cancel, filePath, quality)) {
         markFailed();
         return;
     }
@@ -11087,6 +11365,7 @@ void ApplyVolumeReading(float level, bool muted, bool canSurface) {
                              muted != g_state.system.volumeMuted;
         g_state.system.volumePercent = percent;
         g_state.system.volumeMuted = muted;
+        g_state.system.volumeScalar = Clamp(level, 0.0f, 1.0f);
         g_state.muted = muted;
 
         if (canSurface && changed && flyoutEnabled) {
@@ -11357,6 +11636,7 @@ void UpdateSystemSnapshot(bool includeGpuStats, bool includeNetStats,
     // Volume is owned by ApplyVolumeReading and may have moved since `next` was copied.
     next.volumePercent = g_state.system.volumePercent;
     next.volumeMuted = g_state.system.volumeMuted;
+    next.volumeScalar = g_state.system.volumeScalar;
     g_state.system = next;
     g_state.muted = next.volumeMuted;
 }
@@ -16735,7 +17015,7 @@ enum SetDd {
     SET_DD_LANGUAGE, SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
     SET_DD_LOOKUPMODS, SET_DD_LOOKUPKEY, SET_DD_CLIPMODS, SET_DD_CLIPKEY,
     SET_DD_MODEL, SET_DD_LOOKUPSOURCE, SET_DD_ANIMSPEED, SET_DD_ANIMSTYLE,
-    SET_DD_CHATTHINK,
+    SET_DD_CHATTHINK, SET_DD_ANIMQUALITY,
 };
 
 struct SetRowDef {
@@ -16768,17 +17048,10 @@ const SetRowDef kSetRows[] = {
     // ── Theme ───────────────────────────────────────────────────────────
     {L"Calendar accent", SET_SEGMENTED, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Text size", SET_SLIDER, L"Set.Themes.TextScale", 0, nullptr, nullptr, &Settings::textScale, nullptr, false, 0.7f, 1.6f, 0, 100, L"%"},
-    {L"Album art backdrop", SET_TOGGLE, L"Set.Themes.AlbumArtBackdrop", 0, &Settings::artBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Animated backdrop", SET_TOGGLE, L"Set.Themes.AnimatedBackdrop", 0, &Settings::animatedBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
-    {L"Backdrop blur", SET_SLIDER, L"Set.Themes.AlbumArtBlur", 0, nullptr, nullptr, &Settings::artBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
     {L"Material depth", SET_TOGGLE, L"Set.Themes.MaterialDepth", 0, &Settings::materialDepth, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Drop shadow", SET_TOGGLE, L"Set.Themes.DropShadow", 0, &Settings::dropShadow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Contour border", SET_SEGMENTED, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Modules ─────────────────────────────────────────────────────────
-    {L"MEDIA", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Music app (play button)", SET_APPLIST, L"Set.Modules.LaunchCommand", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"STATUS INDICATORS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Quick Lookup", SET_TOGGLE, L"Set.Modules.QuickLookup", 0, &Settings::quickLookup, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"PRIVACY", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -16787,7 +17060,18 @@ const SetRowDef kSetRows[] = {
     {L"Camera dot", SET_TOGGLE, L"Set.Indicators.PrivacyDotsCam", 0, &Settings::privacyDotsCam, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Pulse dots", SET_TOGGLE, L"Set.Indicators.PrivacyDotsPulse", 0, &Settings::privacyDotsPulse, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Media & Lyrics ──────────────────────────────────────────────────
+    {L"Album art backdrop", SET_TOGGLE, L"Set.Themes.AlbumArtBackdrop", 0, &Settings::artBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Animated backdrop", SET_TOGGLE, L"Set.Themes.AnimatedBackdrop", 0, &Settings::animatedBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
+    {L"Backdrop blur", SET_SLIDER, L"Set.Themes.AlbumArtBlur", 0, nullptr, nullptr, &Settings::artBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
+    {L"Animated backdrop blur", SET_SLIDER, L"Set.Themes.AnimatedBackdropBlur", 0, nullptr, nullptr, &Settings::animatedBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
+    {L"Animated backdrop quality", SET_SEGMENTED, L"Set.Themes.AnimatedBackdropQuality", SET_DD_ANIMQUALITY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Album art on other tabs", SET_TOGGLE, L"Set.Themes.AlbumArtBackdropOtherTabs", 0, &Settings::artBackdropOtherTabs, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Music app (play button)", SET_APPLIST, L"Set.Modules.LaunchCommand", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Lyrics in the collapsed pill", SET_TOGGLE, L"CollapsedLyrics", 0, &Settings::collapsedLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Expanded media transitions", SET_TOGGLE, L"Set.Animations.ExpandedMediaTransitions", 0, &Settings::expandedMediaAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Collapsed pill cover spin", SET_TOGGLE, L"Set.Animations.PillCoverSpin", 0, &Settings::pillCoverAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Clock & Date ────────────────────────────────────────────────────
     {L"Clock format", SET_SEGMENTED, L"Set.Modules.ClockFormat", SET_DD_CLOCKFORMAT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Date format", SET_FIELD, L"Set.Modules.DateFormat", 0, nullptr, nullptr, nullptr, &Settings::dateFormat, false, 0, 0, 0, 0, L""},
@@ -16818,8 +17102,6 @@ const SetRowDef kSetRows[] = {
     {L"Expand on hover", SET_TOGGLE, L"ExpandOnHoverOverride", 0, &Settings::expandOnHover, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Hide when idle after", SET_SLIDER, L"Set.Behavior.AutoHideIdleSeconds", 0, nullptr, &Settings::autoHideIdleSeconds, nullptr, nullptr, false, 0.0f, 120.0f, 5.0f, 1, L"s"},
     // ── Animations ──────────────────────────────────────────────────────
-    {L"Expanded media transitions", SET_TOGGLE, L"Set.Animations.ExpandedMediaTransitions", 0, &Settings::expandedMediaAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Collapsed pill cover spin", SET_TOGGLE, L"Set.Animations.PillCoverSpin", 0, &Settings::pillCoverAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Animation speed", SET_CHOICE, L"Set.Animations.AnimationSpeed", SET_DD_ANIMSPEED, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Animation style", SET_SEGMENTED, L"Set.Animations.AnimationStyle", SET_DD_ANIMSTYLE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Language ────────────────────────────────────────────────────────
@@ -16830,17 +17112,17 @@ const SetRowDef kSetRows[] = {
 
 struct SetCategorySpec { int firstRow; int rowCount; };
 const SetCategorySpec kSetCategories[SettingsUiLayout::kCategoryCount] = {
-    {0, 7},     // Appearance
-    {7, 8},     // Theme (accent bloom / tint / adaptive text removed: dead)
-    {15, 10},   // Modules
-    {25, 1},    // Media & Lyrics
-    {26, 5},    // Clock & Date
-    {31, 7},    // Assistant
-    {38, 8},    // Hotkeys
-    {46, 5},    // Behavior
-    {51, 4},    // Animations
-    {55, 1},    // Language
-    {56, 1},    // Tabs
+    {0, 7},              // Appearance
+    {7, 5},              // Theme
+    {12, 7},             // Modules
+    {19, 12},            // Media & Lyrics
+    {31, 5},             // Clock & Date
+    {36, 7},             // Assistant
+    {43, 8},             // Hotkeys
+    {51, 5},             // Behavior
+    {56, 2},             // Animations
+    {58, 1},             // Language
+    {59, 1},             // Tabs
 };
 
 // Dropdown options. `tag` is the stored token for string overrides; int-only
@@ -16851,6 +17133,9 @@ bool SetRowEnabled(const SetRowDef& def, const Settings& st) {
     if (!def.setKey) return true;
     if (wcscmp(def.setKey, L"Set.Themes.AlbumArtBackdropOpacity") == 0 ||
         wcscmp(def.setKey, L"Set.Themes.AlbumArtBlur") == 0) return st.artBackdrop;
+    if (wcscmp(def.setKey, L"Set.Themes.AlbumArtBackdropOtherTabs") == 0) return st.artBackdrop;
+    if (wcscmp(def.setKey, L"Set.Themes.AnimatedBackdropBlur") == 0 ||
+        wcscmp(def.setKey, L"Set.Themes.AnimatedBackdropQuality") == 0) return st.animatedBackdrop;
     if (wcscmp(def.setKey, L"Set.Appearance.OffsetYExpanded") == 0) {
         return st.separateExpandedOffsetY;
     }
@@ -16988,6 +17273,9 @@ const SetChoice kChoicesChatThink[] = {
     {L"Instant", L"instant"}, {L"Fast", L"fast"},
     {L"Think", L"think"}, {L"Deep", L"deep"},
 };
+const SetChoice kChoicesAnimQuality[] = {
+    {L"360p", L"360p"}, {L"480p", L"480p"}, {L"720p", L"720p"},
+};
 
 struct SetDdSpec { const SetChoice* items; int count; };
 const SetDdSpec kSetDds[] = {
@@ -17003,6 +17291,7 @@ const SetDdSpec kSetDds[] = {
     {kChoicesAnimSpeed, 7},    // SET_DD_ANIMSPEED
     {kChoicesAnimStyle, 4},    // SET_DD_ANIMSTYLE
     {kChoicesChatThink, 4},    // SET_DD_CHATTHINK
+    {kChoicesAnimQuality, 3},  // SET_DD_ANIMQUALITY
 };
 
 // The selected item of a dropdown, in kChoices index units.
@@ -17075,6 +17364,8 @@ int SetDdCurrent(int dd) {
                  : st.animationStyle == AnimationStyle::Snappy ? 3 : 1;
         case SET_DD_CHATTHINK:
             return ClampInt(st.chatThinkingLevel, 0, 3);
+        case SET_DD_ANIMQUALITY:
+            return ClampInt(st.animatedBackdropQuality, 0, 2);
         default: return 0;
     }
 }
@@ -17099,6 +17390,7 @@ void SetDdApply(int dd, int idx) {
         case SET_DD_ANIMSPEED: Wh_SetStringValue(L"Set.Animations.AnimationSpeed", kChoicesAnimSpeed[idx].tag); break;
         case SET_DD_ANIMSTYLE: Wh_SetStringValue(L"Set.Animations.AnimationStyle", kChoicesAnimStyle[idx].tag); break;
         case SET_DD_CHATTHINK: Wh_SetStringValue(L"Set.Modules.ChatThinking", kChoicesChatThink[idx].tag); break;
+        case SET_DD_ANIMQUALITY: Wh_SetStringValue(L"Set.Themes.AnimatedBackdropQuality", kChoicesAnimQuality[idx].tag); break;
         case SET_DD_MODEL:
             if (idx >= 0 && idx < static_cast<int>(g_setMenuModelIds.size())) {
                 Wh_SetStringValue(L"Set.Modules.LookupModel", g_setMenuModelIds[idx].c_str());
@@ -23282,17 +23574,21 @@ class Renderer {
             return nullptr;
         }
         const std::string key = AnimNormalizeKey(AnimWideToUtf8(animSrcArtist_)) + "|" +
-                                AnimNormalizeKey(AnimWideToUtf8(animSrcAlbum_));
+                                AnimNormalizeKey(AnimWideToUtf8(animSrcAlbum_)) + "|" +
+                                std::to_string(settings.animatedBackdropQuality);
         if (key != animArtKey_) {
             StopAnimatedArt();
             animArtKey_ = key;
+            Wh_Log(L"Animated backdrop: track artist='%s' album='%s'",
+                   animSrcArtist_.c_str(), animSrcAlbum_.c_str());
             if (animSrcArtist_.empty() || animSrcAlbum_.empty()) return nullptr;
             auto shared = std::make_shared<AnimatedArtShared>();
             animArt_ = shared;
             const std::wstring artist = animSrcArtist_;
             const std::wstring album = animSrcAlbum_;
-            RunDetached([shared, artist, album]() {
-                AnimArtWorkerMain(artist, album, shared);
+            const int animQuality = settings.animatedBackdropQuality;
+            RunDetached([shared, artist, album, animQuality]() {
+                AnimArtWorkerMain(artist, album, shared, animQuality);
             });
         }
         if (!animArt_) return nullptr;
@@ -23320,21 +23616,30 @@ class Renderer {
             frame.width = fw;
             frame.height = fh;
             std::vector<uint8_t> work;
-            if (BuildArtBgPixels(frame, work)) {
+            // Rendered backdrop size: at blur <= 3 there is no fog to
+            // hide low internal resolution, so render full card size;
+            // above that the preset sizes apply (360p 0.5x / 480p 0.75x
+            // / 720p 1x) and the blur hides the detail.
+            const int animQ = ClampInt(settings.animatedBackdropQuality, 0, 2);
+            const bool sharpRender = settings.animatedBackdropBlur <= 3.0f;
+            const UINT animW = sharpRender ? 380u : animQ == 0 ? kArtBgW : animQ == 2 ? 380u : 285u;
+            const UINT animH = sharpRender ? 184u : animQ == 0 ? kArtBgH : animQ == 2 ? 184u : 138u;
+            const float animScale = static_cast<float>(animW) / 380.0f;
+            if (BuildArtBgPixels(frame, work, animW, animH)) {
                 const int r = static_cast<int>(std::lround(
-                    Clamp(settings.artBackdropBlur, 0.0f, 60.0f) * kArtBgScale));
+                    Clamp(settings.animatedBackdropBlur, 0.0f, 60.0f) * animScale));
                 if (r > 0) {
                     std::vector<uint8_t> tmp(work.size());
                     for (int pass = 0; pass < 3; ++pass) {
-                        ArtBgBoxBlur(work, kArtBgW, kArtBgH, r, true, tmp);
-                        ArtBgBoxBlur(work, kArtBgW, kArtBgH, r, false, tmp);
+                        ArtBgBoxBlur(work, animW, animH, r, true, tmp);
+                        ArtBgBoxBlur(work, animW, animH, r, false, tmp);
                     }
                 }
                 D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
                 ComPtr<ID2D1Bitmap> bmp;
-                if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(kArtBgW, kArtBgH), work.data(),
-                                                    kArtBgW * 4, &props, &bmp)) && bmp) {
+                if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(animW, animH), work.data(),
+                                                    animW * 4, &props, &bmp)) && bmp) {
                     animArtBitmap_ = bmp;
                     animArtDrawnSeq_ = seq;
                 }
@@ -23368,8 +23673,9 @@ class Renderer {
         }
         const float rw = rect.right - rect.left, rh = rect.bottom - rect.top;
         if (rw <= 1.0f || rh <= 1.0f) return;
-        const float sc = std::max(rw / static_cast<float>(kArtBgW), rh / static_cast<float>(kArtBgH));
-        const float dw = kArtBgW * sc, dh = kArtBgH * sc;
+        const D2D1_SIZE_F bmpSize = bmp->GetSize();
+        const float sc = std::max(rw / bmpSize.width, rh / bmpSize.height);
+        const float dw = bmpSize.width * sc, dh = bmpSize.height * sc;
         const float cx = (rect.left + rect.right) * 0.5f, cy = (rect.top + rect.bottom) * 0.5f;
         const D2D1_RECT_F dst = D2D1::RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f);
         // Published for DrawDock: only the strength. The dock paints the cover's
@@ -23410,7 +23716,14 @@ class Renderer {
         if (ID2D1SolidColorBrush* fillBrush = AcquireBrush(bg)) {
             FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, fillBrush, notchFlare_);
         }
-        DrawArtBackdrop(rect, radius, settings);
+        // Album backdrop on non-media tabs is opt-out (user setting):
+        // off means the backdrop shows only on the media tab itself
+        // (same tab-index check the media surface uses).
+        if (settings.artBackdropOtherTabs ||
+            (MediaTabIndex(settings) >= 0 &&
+             NormalizedTabIndex(settings) == MediaTabIndex(settings))) {
+            DrawArtBackdrop(rect, radius, settings);
+        }
 
         if (settings.materialDepth) {
             FillSurfaceDepth(rect, radius, kind == IslandKind::Media || kind == IslandKind::Idle,

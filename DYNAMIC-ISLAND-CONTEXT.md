@@ -709,6 +709,14 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 
 ## 14. Changelog (newest first)
 
+### Spectrum bars: endpoint-volume compensation (compile 0/0, pending PASS)
+- Round 2 of the volume fix: the slow AGC alone still showed the knob for
+  ~1-2 s. Band levels are now divided by the precise endpoint scalar
+  (tracked event-driven in ApplyVolumeReading, preserved by the poll
+  writer) at publish time, cancelling system volume instantly; the AGC
+  only tracks music loudness now. Near-zero volume publishes silence.
+- Patch script `fix_spectrum_volcomp.py`.
+
 ### Spectrum bars: shared slow AGC, volume-independent (compile 0/0, PASS)
 - The 5 classic bars were per-band instant-peak normalized, so the system
   volume knob (loopback capture is post-volume) drove them. Replaced with
@@ -1024,6 +1032,136 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
   the real insertion point on the correct line.
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
+
+### Chroma pitchHeight fix (compile 0/0, pending PASS)
+- Color layer shifted below luma on padded tiers only (486p pitch 512,
+  1080p pitch 1088; 768/960 exact → clean): decoder allocates planes
+  pitch-aligned in height too, so chroma starts at pitch*pitchHeight,
+  not pitch*frameH. pitchHeight is now derived from the sample buffer
+  length (len*2/(pitch*3), NV12/planar) and used for UV/chroma offsets;
+  falls back to frameH when implausible. pitchH added to the one-time
+  frame log. Explains album-variance: each album's ladder picks
+  different heights with different padding. Patch script
+  `fix_anim_pitchheight.py`.
+
+### Cache identity + chroma stride fix (compile 0/0, PASS)
+- Stale cache: clip filenames keyed only by preset tier (q0/q1/q2), so
+  after picker-rule changes the OLD encode kept playing while logs
+  showed the new pick (1ms pick->playing timestamps). Filename now
+  hashes master URL + chosen height x bandwidth; old q-files orphaned.
+- Chroma shift (color layer displaced below luma, e.g. After Hours
+  face): conversion guessed Lock2D pitch from frame width. Now reads
+  MF_MT_DEFAULT_STRIDE (GUID verified in mfapi.h) from the negotiated
+  media type and prefers it as pitch input; one pitch log line per
+  decode session (frame size / stride attr / pitch / locked2d).
+  Patch script `fix_anim_cache_stride.py`.
+
+### Picker by bandwidth caps + sharp render at low blur (compile 0/0, PASS)
+- Data (SZA SOS playlist): tiers are bitrate-starved and duplicated
+  heights exist at several bitrates; nearest-height picked the lowest
+  encode (486p@821k of 821/1195/1635k). Presets now cap bandwidth
+  (360p<=1.2M, 480p<=2.5M, 720p<=5.5M) and take the highest under the
+  cap (cheapest if all above; nearest-height fallback when no
+  BANDWIDTH). Animated blur <=3 renders full card 380x184 regardless
+  of preset (no fog to hide low internal res); above that preset
+  sizes apply. Single-fetch cap 16MB -> 64MB (top tiers ~13-25MB).
+  Patch script `fix_anim_bandwidth_caps.py`.
+
+### Variant bandwidth dump (compile 0/0, PASS)
+- Diagnostic only: playlist dump now includes each variant's bandwidth
+  (kbps). At blur 0 every tier looks blocky (360p worst, "144p"):
+  sources are bitrate-starved (360p@293k, 768p@2.5M) and the render
+  bitmap upscales. 960/1080 AVC tier bitrates unknown — this log
+  settles the picker redesign (likely bandwidth-based top pick +
+  full-card render at blur 0). Patch script
+  `fix_anim_variant_bitrates.py`.
+
+### Variant pick by nearest height (compile 0/0, PASS)
+- Tiers are sparse (360/408/456/486/768/...): largest-at-or-under the
+  720p cap landed on 486p and skipped the real 768 tier. Selection is
+  now nearest height to target (tie goes higher). Also logs the full
+  playlist variant list (height + codec class) once per resolve: if a
+  high tier is HEVC-only it is outside the AVC pool and the log shows
+  it (`p(other)`) for the follow-up round. Patch script
+  `fix_anim_variant_nearest.py`.
+
+### Animated-art quality by resolution (compile 0/0, PASS)
+- Presets are now real caps: **360p / 480p / 720p** (default 360p).
+  `AnimChooseVariant` parses each variant's `RESOLUTION` height and
+  picks the largest at/under the cap (smallest if all above; bandwidth
+  rank fallback when no RESOLUTION). Chosen height is logged.
+- Rendered backdrop auto-stretches with the preset: 0.5x (190x92,
+  today's size) / 0.75x (285x138) / 1x (380x184). Old low/medium/high
+  stored tags still load (map to 360/480/720). Patch script
+  `fix_anim_quality_res.py`.
+
+### Animated-art settings + Media & Lyrics regrouping (compile 0/0, PASS)
+- Independent **Animated backdrop blur** slider (animated frames no
+  longer follow the static backdrop blur) and **Animated backdrop
+  quality** Low/Medium/High preset: stream variant by bandwidth
+  (lowest/median/highest AVC; Low = previous behavior) plus rendered
+  backdrop size 0.33x/0.5x/1x. Cache filename carries the tier; track
+  key includes quality so switching relaunches the worker.
+- **Album art on other tabs** toggle (default on): off shows the album
+  backdrop only on the media tab (same tab-index check DrawMedia
+  uses), gated in DrawPillSurface.
+- Media rows regrouped under Media & Lyrics (backdrop toggles/sliders,
+  new rows, auto-expand, music app, collapsed-pill lyrics, media
+  transitions, cover spin). Storage keys unchanged (zero settings
+  loss); kSetCategories ranges recomputed from the physical table
+  (they had drifted, which also misfiled rows). Patch scripts
+  `fix_anim_settings1a.py`, `fix_anim_settings1b.py`,
+  `fix_media_regroup.py`.
+
+### Animated-art fallback search (compile 0/0, PASS)
+- Round A logs proved the failure fork: YT Music sends a multi-artist
+  string (`Metro Boomin, A$AP Rocky, Roisee`) and an album with
+  `(...)` / `[...]` edition groups; the artwork catalog keys on the
+  primary artist + short album name, so the literal query 404s.
+- `AnimResolveMasterUrl` now tries deduped candidates (full, primary
+  artist before first comma, album stripped of trailing bracket groups
+  via `AnimStripAlbumGroups`, both combos). Validation unchanged and
+  always against the track's real artist/album, so a variant hit
+  cannot accept a wrong album. Extra requests happen only on misses,
+  background worker only. Patch script `fix_anim_fallback_search.py`.
+
+### Animated-art diagnostic logging (compile 0/0, PASS)
+- Round A for albums whose animated art never shows (e.g. Metro Boomin /
+  Spider-Verse from YT Music): log-only, zero behavior change. Track
+  change logs received artist/album; resolver logs its exact failure
+  reason (HTTP status / no url / artist or album mismatch with both
+  normalized strings). Suspects: YT Music reports empty albumTitle
+  (bails at the empty check in `UpdateAnimatedArt`), long album name
+  vs short catalog name, ASCII-only normalization rejecting non-Latin
+  names, permanent failure on transient errors. Patch script
+  `fix_anim_diag_log.py`.
+
+### Perf fix 1: animated backdrop format cache (compile 0/0, PASS)
+- `AnimDecodeLoop` re-negotiated its output type every playback loop
+  (~23s): complete-type attempts failed (log spam), then MFT enumeration
+  re-ran. The winner (subtype GUID, plus the offered `IMFMediaType` for
+  enumeration wins) is now cached across loop iterations and tried
+  first; any miss falls through to the unchanged negotiation path.
+  Worker-thread only: no render/pacing/visual change. Patch script
+  `fix_perf_anim_cache.py`.
+
+### Performance audit, whole island (static trace, no code change)
+- Threads mostly sane: mouse hook-driven (1s backstop), privacy 2s poll,
+  media 1.5s poll (thumbnail decode only in 3s settle window), lyrics 1s
+  idle poll with 4/10/30/60s retry backoff (gives up after 3 fails),
+  bluetooth/watchers event-driven, audio capture only when a waveform is
+  shown (250ms idle atomic check). Springs substeps and Goertzel (5 bands,
+  ~47 publishes/s) ruled out as costs. Caches bounded (lyrics MRU 30).
+- Main costs: (1) music playing forces continuous 60fps full redraws
+  (whole surface + wash + 7-step soft shadow + backdrop blit) even in
+  quiet passages; (2) render idle poll wakes every 16ms forever;
+  (3) animated backdrop re-negotiates its output type every loop
+  (~23s: complete-type attempt fails, falls back, log spam) plus
+  continuous MF decode while a track plays.
+- Fix queue (one per round, PASS each): cache winning anim output type
+  across loops; reduce continuous redraw rate when nothing visibly
+  changes; adaptive idle poll backoff; shadow bitmap cache. Runtime
+  CPU numbers per state still to be measured by user (Task Manager).
 
 ### Exit absorb animation on collapse (compile 0/0, PASS)
 - While the pill collapses, tab content is pulled toward the pill centre
