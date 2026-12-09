@@ -6,7 +6,6 @@
 // @author          Smit Pandya
 // @github          https://github.com/smitpandya01
 // @include         windhawk.exe
-// @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -lshcore -ld2d1 -ldwrite -ldwmapi -lgdi32 -luser32 -lshell32 -lruntimeobject -lwindowscodecs -lsetupapi -lwinhttp -lpdh -lwinmm
 // @license         MIT
 // ==/WindhawkMod==
@@ -194,7 +193,7 @@ License: MIT. Full documentation: README.md in the source repository.
   - ExpandedMediaTransitions: false
     $name: Expanded player transitions
     $description: Animate the hover player when the song changes or you press a control - title, artist and album text, the cover flip, and the previous / next / play-pause buttons. Turn off to make them change instantly.
-  - PillCoverSpin: false
+  - PillCoverSpin: true
     $name: Pill cover spin
     $description: Spin the album cover in the collapsed pill when the song changes. Turn off to swap the cover instantly.
   $name: Animations & Performance
@@ -205,21 +204,21 @@ License: MIT. Full documentation: README.md in the source repository.
   - AlbumArtBlur: 6
     $name: Album art background blur
     $description: 0 to 60 pixels. How soft the album art background is. 6 is the designed default; 0 shows the cover almost sharp.
-  - AlbumArtBackdropOpacity: 20
+  - AlbumArtBackdropOpacity: 40
     $name: Album art background opacity
-    $description: 0 to 100. How strongly the blurred cover shows through. 20 is the designed default; 0 hides it completely.
+    $description: 0 to 60. How strongly the blurred cover shows through. 40 is the default; 0 hides it completely.
   - AnimatedBackdrop: true
     $name: Animated album art background
     $description: Play Apple's animated (motion) artwork behind the island at full frame rate when one exists for the current album, falling back to the static blurred cover. Resolved per album over the network and cached locally.
-  - AnimatedBackdropBlur: 6
+  - AnimatedBackdropBlur: 3
     $name: Animated backdrop blur
-    $description: 0 to 60 pixels. Blur for the animated artwork only, independent of the static backdrop blur above. 6 is the default.
-  - AnimatedBackdropQuality: 360p
+    $description: 0 to 60 pixels. Blur for the animated artwork only, independent of the static backdrop blur above. 3 is the default.
+  - AnimatedBackdropQuality: 480p
     $name: Animated backdrop quality
     $description: Resolution cap for the animated artwork stream (360p keeps downloads tiny and decode cheap; the backdrop is blurred and faded anyway). The rendered backdrop scales with the preset, up to full card size at 720p.
     $options:
-      - 360p: 360p (default)
-      - 480p: 480p
+      - 360p: 360p
+      - 480p: 480p (default)
       - 720p: 720p
   - AlbumArtBackdropOtherTabs: true
     $name: Album art on other tabs
@@ -227,9 +226,6 @@ License: MIT. Full documentation: README.md in the source repository.
   - MaterialDepth: false
     $name: Depth shading
     $description: Adds a soft downward shade to the surface. Off by default, because the iOS look is flat and relies on the shadow and hairline for depth.
-  - DropShadow: true
-    $name: Soft drop shadow
-    $description: Casts a soft neutral shadow beneath the island to lift it off the desktop.
   - TextScale: 100
     $name: Text size
     $description: 70 to 160. Scales all island text independently of the overall Size scale, so you can keep the island compact while making the clock and labels easier to read.
@@ -243,7 +239,7 @@ License: MIT. Full documentation: README.md in the source repository.
   - FontFamily: ""
     $name: Font family
     $description: Custom font family for island text (e.g. Segoe UI, Arial, Aptos, Consolas). Leave empty for system default.
-  - ContourBorderMode: default
+  - ContourBorderMode: borderless
     $name: Contour border
     $description: Choose the island's border. Default uses the theme's hairline, Auto uses a slightly brighter neutral hairline, and Borderless removes the outer stroke.
     $options:
@@ -304,23 +300,6 @@ License: MIT. Full documentation: README.md in the source repository.
       - fast: Fast
       - think: Think
       - deep: Deep
-  - Language: auto
-    $name: Language
-    $description: Language for the island's own text labels. Auto follows your Windows display language.
-    $options:
-      - auto: Auto (Follow Windows)
-      - en: English
-      - fr: Français (French)
-      - es: Español (Spanish)
-      - de: Deutsch (German)
-      - pt: Português (Portuguese)
-      - it: Italiano (Italian)
-      - ru: Русский (Russian)
-      - tr: Türkçe (Turkish)
-      - hi: हिन्दी (Hindi)
-      - zh: 简体中文 (Simplified Chinese)
-      - ja: 日本語 (Japanese)
-      - ko: 한국어 (Korean)
   - ClockFormat: system
     $name: Clock format
     $description: Choose 12-hour or 24-hour time, or follow your Windows locale setting.
@@ -1228,7 +1207,7 @@ struct Settings {
     AnimationStyle animationStyle = AnimationStyle::Default;
     ProgressStyle progressStyle = ProgressStyle::Slim;
     bool expandedMediaAnim = false;   // hover player: text/cover flip/controls transitions
-    bool pillCoverAnim = false;      // collapsed pill: cover spin/drop
+    bool pillCoverAnim = true;      // collapsed pill: cover spin/drop
     float animationSpeed = 0.85f;
     bool media = true;
     std::wstring tabLayout = L"home;music;calendar;clipboard;stats;timer;ask";
@@ -1297,8 +1276,8 @@ struct Settings {
     D2D1_COLOR_F pillBgColor = Ios::Color(0x000000);       // systemBackground, dark
     D2D1_COLOR_F textPrimaryColor = Ios::Color(Ios::kLabel);
     D2D1_COLOR_F textSecondaryColor = Ios::Color(Ios::kSecondaryLabel);
-    ContourBorderMode contourBorderMode = ContourBorderMode::Default;
-    bool contourBorderEnabled = true;
+    ContourBorderMode contourBorderMode = ContourBorderMode::Borderless;
+    bool contourBorderEnabled = false;
     D2D1_COLOR_F contourBorderColor = Ios::Color(Ios::kSeparator);
     bool privacyDotsEnabled = true;
     bool privacyDotPulsing = false;
@@ -1310,14 +1289,13 @@ struct Settings {
 
     // ── Premium material / redesign ──────────────────────────────────────────
     bool materialDepth = false;     // flat iOS surface; depth comes from the shadow
-    bool dropShadow = true;         // soft neutral shadow under the island
     float textScale = 1.0f;         // independent typography scale (#41)
     bool artBackdrop = true;           // blurred album art fills the expanded island
     float artBackdropBlur = 6.0f;      // blur radius, content px
-    float artBackdropOpacity = 0.20f;  // 0..1
+    float artBackdropOpacity = 0.40f;  // 0..1
     bool animatedBackdrop = true;     // play Apple motion artwork at source fps when available
-    float animatedBackdropBlur = 6.0f;  // motion-art blur radius, independent of the static backdrop
-    int animatedBackdropQuality = 0;    // 0 low / 1 medium / 2 high (stream variant + render size)
+    float animatedBackdropBlur = 3.0f;  // motion-art blur radius, independent of the static backdrop
+    int animatedBackdropQuality = 1;    // 0 low / 1 medium / 2 high (stream variant + render size)
     bool artBackdropOtherTabs = true;   // album backdrop also fills non-media tabs
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
@@ -1328,9 +1306,6 @@ struct Settings {
     bool mediaPillClock = false;    // show the clock inside the collapsed media pill
     bool dateFirst = false;
     int firstDayOfWeek = -1;        // 0 = Sunday .. 6 = Saturday, -1 = follow Windows
-
-    // ── Localization (#35) ───────────────────────────────────────────────────
-    std::wstring language = L"auto";
 
     // ── Media auto-expand exclusions (#62) ───────────────────────────────────
     std::vector<std::wstring> mediaExpandBlocklist;
@@ -2472,7 +2447,7 @@ namespace SettingsUiLayout {
     constexpr float kRowH = 44.0f;
     constexpr float kRowGap = 6.0f;
     constexpr float kCtlInset = 12.0f;   // control right-edge inset (one token, all controls)
-    constexpr int kCategoryCount = 11;
+    constexpr int kCategoryCount = 10;
 
     struct Frame {
         float padX, sidebarL, sidebarR, contentL, contentR, titleTop, listTop, listBottom;
@@ -2724,59 +2699,7 @@ void SwitchToTabId(int tabId) {
 }
 
 // ── Localization (#35) ───────────────────────────────────────────────────────
-// Every user-visible string in the island goes through Loc(). The English text
-// doubles as the lookup key, so an untranslated string degrades to readable
-// English rather than to a raw identifier, and adding a language means adding
-// one column -- no key bookkeeping.
-enum class UiLanguage {
-    English,
-    French,
-    Spanish,
-    German,
-    Portuguese,
-    Italian,
-    Russian,
-    Turkish,
-    Hindi,
-    ChineseSimplified,
-    Japanese,
-    Korean,
-    Count,
-};
-
-std::atomic<int> g_uiLanguage{static_cast<int>(UiLanguage::English)};
-
-UiLanguage LanguageFromTag(std::wstring_view tag) {
-    struct Entry { const wchar_t* tag; UiLanguage lang; };
-    static constexpr Entry kTags[] = {
-        {L"en", UiLanguage::English},   {L"fr", UiLanguage::French},
-        {L"es", UiLanguage::Spanish},   {L"de", UiLanguage::German},
-        {L"pt", UiLanguage::Portuguese},{L"it", UiLanguage::Italian},
-        {L"ru", UiLanguage::Russian},   {L"tr", UiLanguage::Turkish},
-        {L"hi", UiLanguage::Hindi},     {L"zh", UiLanguage::ChineseSimplified},
-        {L"ja", UiLanguage::Japanese},  {L"ko", UiLanguage::Korean},
-    };
-    if (tag.size() < 2) {
-        return UiLanguage::English;
-    }
-    for (const Entry& e : kTags) {
-        // Prefix match so "pt-BR" / "zh-Hans-CN" resolve to their base language.
-        if (_wcsnicmp(tag.data(), e.tag, 2) == 0) {
-            return e.lang;
-        }
-    }
-    return UiLanguage::English;
-}
-
-// Resolves the "auto" language setting from the user's Windows UI language.
-UiLanguage DetectSystemLanguage() {
-    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
-    if (GetUserDefaultLocaleName(name, ARRAYSIZE(name)) > 0) {
-        return LanguageFromTag(name);
-    }
-    return UiLanguage::English;
-}
-
+// English-only UI: Loc() below is the identity function.
 // ── Clock / date presentation (#61) ──────────────────────────────────────────
 
 // Formats the time honouring the 12h/24h override and the seconds toggle.
@@ -2829,62 +2752,6 @@ std::wstring FormatIslandDate(const SYSTEMTIME& local, const std::wstring& custo
 }
 
 const wchar_t* Loc(const wchar_t* english) {
-    struct Row {
-        const wchar_t* key;
-        // Indexed by UiLanguage; nullptr falls back to the English key.
-        const wchar_t* text[static_cast<size_t>(UiLanguage::Count)];
-    };
-
-    // Order: en, fr, es, de, pt, it, ru, tr, hi, zh, ja, ko
-    static const Row kRows[] = {
-        {L"Media", {nullptr, L"Média", L"Multimedia", L"Medien", L"Mídia", L"Media", L"Медиа", L"Medya", L"मीडिया", L"媒体", L"メディア", L"미디어"}},
-        {L"Calendar", {nullptr, L"Calendrier", L"Calendario", L"Kalender", L"Calendário", L"Calendario", L"Календарь", L"Takvim", L"कैलेंडर", L"日历", L"カレンダー", L"캘린더"}},
-        {L"Hardware Monitor", {nullptr, L"Moniteur matériel", L"Monitor de hardware", L"Hardware-Monitor", L"Monitor de hardware", L"Monitor hardware", L"Монитор системы", L"Donanım İzleme", L"हार्डवेयर मॉनिटर", L"硬件监视器", L"ハードウェア モニター", L"하드웨어 모니터"}},
-        {L"Bluetooth", {nullptr, L"Bluetooth", L"Bluetooth", L"Bluetooth", L"Bluetooth", L"Bluetooth", L"Bluetooth", L"Bluetooth", L"ब्लूटूथ", L"蓝牙", L"Bluetooth", L"블루투스"}},
-        {L"Copied", {nullptr, L"Copié", L"Copiado", L"Kopiert", L"Copiado", L"Copiato", L"Скопировано", L"Kopyalandı", L"कॉपी किया गया", L"已复制", L"コピーしました", L"복사됨"}},
-        {L"Volume", {nullptr, L"Volume", L"Volumen", L"Lautstärke", L"Volume", L"Volume", L"Громкость", L"Ses", L"वॉल्यूम", L"音量", L"音量", L"볼륨"}},
-        {L"Brightness", {nullptr, L"Luminosité", L"Brillo", L"Helligkeit", L"Brilho", L"Luminosità", L"Яркость", L"Parlaklık", L"चमक", L"亮度", L"明るさ", L"밝기"}},
-        {L"Muted", {nullptr, L"Muet", L"Silenciado", L"Stumm", L"Sem som", L"Muto", L"Без звука", L"Sessiz", L"म्यूट", L"已静音", L"ミュート", L"음소거"}},
-        {L"Low Battery", {nullptr, L"Batterie faible", L"Batería baja", L"Akku schwach", L"Bateria fraca", L"Batteria scarica", L"Батарея разряжена", L"Pil Az", L"बैटरी कम", L"电量低", L"バッテリー残量低下", L"배터리 부족"}},
-        {L"Charging", {nullptr, L"En charge", L"Cargando", L"Wird geladen", L"Carregando", L"In carica", L"Зарядка", L"Şarj oluyor", L"चार्ज हो रहा है", L"正在充电", L"充電中", L"충전 중"}},
-        {L"Connected", {nullptr, L"Connecté", L"Conectado", L"Verbunden", L"Conectado", L"Connesso", L"Подключено", L"Bağlandı", L"कनेक्ट किया गया", L"已连接", L"接続済み", L"연결됨"}},
-        {L"Disconnected", {nullptr, L"Déconnecté", L"Desconectado", L"Getrennt", L"Desconectado", L"Disconnesso", L"Отключено", L"Bağlantı kesildi", L"डिस्कनेक्ट किया गया", L"已断开", L"切断されました", L"연결 끊김"}},
-        {L"On", {nullptr, L"Activé", L"Activado", L"Ein", L"Ligado", L"Attivo", L"Вкл", L"Açık", L"चालू", L"开", L"オン", L"켜짐"}},
-        {L"Off", {nullptr, L"Désactivé", L"Desactivado", L"Aus", L"Desligado", L"Disattivo", L"Выкл", L"Kapalı", L"बंद", L"关", L"オフ", L"꺼짐"}},
-        {L"Do Not Disturb", {nullptr, L"Ne pas déranger", L"No molestar", L"Nicht stören", L"Não perturbe", L"Non disturbare", L"Не беспокоить", L"Rahatsız Etme", L"परेशान न करें", L"专注助手", L"応答不可", L"방해 금지"}},
-        {L"Unknown", {nullptr, L"Inconnu", L"Desconocido", L"Unbekannt", L"Desconhecido", L"Sconosciuto", L"Неизвестно", L"Bilinmiyor", L"अज्ञात", L"未知", L"不明", L"알 수 없음"}},
-        {L"No devices", {nullptr, L"Aucun appareil", L"Sin dispositivos", L"Keine Geräte", L"Nenhum dispositivo", L"Nessun dispositivo", L"Нет устройств", L"Cihaz yok", L"कोई डिवाइस नहीं", L"无设备", L"デバイスなし", L"장치 없음"}},
-        {L"Media source", {nullptr, L"Source multimédia", L"Fuente multimedia", L"Medienquelle", L"Fonte de mídia", L"Sorgente multimediale", L"Источник медиа", L"Medya kaynağı", L"मीडिया स्रोत", L"媒体来源", L"メディア ソース", L"미디어 소스"}},
-        {L"Auto", {nullptr, L"Auto", L"Automático", L"Automatisch", L"Automático", L"Automatico", L"Авто", L"Otomatik", L"स्वचालित", L"自动", L"自動", L"자동"}},
-        {L"Playing from %s", {nullptr, L"Lecture depuis %s", L"Reproduciendo desde %s", L"Wiedergabe über %s", L"Reproduzindo em %s", L"In riproduzione da %s", L"Воспроизводится в %s", L"%s üzerinden oynatılıyor", L"%s से चल रहा है", L"正在 %s 中播放", L"%s で再生中", L"%s에서 재생 중"}},
-        {L"Paused in %s", {nullptr, L"En pause dans %s", L"En pausa en %s", L"Pausiert in %s", L"Pausado em %s", L"In pausa in %s", L"Приостановлено в %s", L"%s içinde duraklatıldı", L"%s में रोका गया", L"已在 %s 中暂停", L"%s で一時停止中", L"%s에서 일시 중지됨"}},
-        // Calendar / clipboard panel strings (these were hard-coded English).
-        {L"Today", {nullptr, L"Aujourd'hui", L"Hoy", L"Heute", L"Hoje", L"Oggi", L"Сегодня", L"Bugün", L"आज", L"今天", L"今日", L"오늘"}},
-        {L"Clear", {nullptr, L"Effacer", L"Borrar", L"Leeren", L"Limpar", L"Cancella", L"Очистить", L"Temizle", L"साफ़ करें", L"清除", L"クリア", L"지우기"}},
-        {L"%d saved", {nullptr, L"%d enregistrés", L"%d guardados", L"%d gespeichert", L"%d salvos", L"%d salvati", L"%d сохранено", L"%d kayıtlı", L"%d सहेजे गए", L"已保存 %d", L"%d 件", L"%d개 저장됨"}},
-        {L"Tap + to add one.", {nullptr, L"Appuyez sur + pour en ajouter.", L"Pulsa + para añadir una.", L"+ zum Hinzufügen tippen.", L"Toque em + para adicionar.", L"Tocca + per aggiungere.", L"Нажмите + , чтобы добавить.", L"+ eklemek için dokunun.", L"+ जोड़ने के लिए टैप करें।", L"点击 + 添加。", L"+ をタップして追加。", L"+ 를 눌러 추가하세요."}},
-    {L"No to-dos. Tap + to add one.", {nullptr, L"Aucune tâche. Appuyez sur + pour en ajouter.", L"Sin tareas. Pulsa + para añadir una.", L"Keine Aufgaben. + zum Hinzufügen tippen.", L"Sem tarefas. Toque em + para adicionar.", L"Nessuna attività. Tocca + per aggiungerne una.", L"Задач нет. Нажмите +, чтобы добавить.", L"Yapılacak yok. Eklemek için + tuşuna basın.", L"कोई कार्य नहीं। जोड़ने के लिए + दबाएँ।", L"没有待办。点按 + 添加。", L"ToDo はありません。+ で追加。", L"할 일이 없습니다. +를 눌러 추가하세요."}},
-        {L"Image copied", {nullptr, L"Image copiée", L"Imagen copiada", L"Bild kopiert", L"Imagem copiada", L"Immagine copiata", L"Изображение скопировано", L"Görsel kopyalandı", L"छवि कॉपी की गई", L"已复制图像", L"画像をコピーしました", L"이미지를 복사함"}},
-        {L"%zu files copied", {nullptr, L"%zu fichiers copiés", L"%zu archivos copiados", L"%zu Dateien kopiert", L"%zu arquivos copiados", L"%zu file copiati", L"Скопировано файлов: %zu", L"%zu dosya kopyalandı", L"%zu फ़ाइलें कॉपी हुईं", L"已复制 %zu 个文件", L"%zu 個のファイルをコピーしました", L"파일 %zu개를 복사함"}},
-        {L"now", {nullptr, L"à l'instant", L"ahora", L"gerade eben", L"agora", L"adesso", L"только что", L"şimdi", L"अभी", L"刚刚", L"たった今", L"방금"}},
-        {L"%lld min. ago", {nullptr, L"il y a %lld min", L"hace %lld min", L"vor %lld Min.", L"há %lld min", L"%lld min fa", L"%lld мин назад", L"%lld dk önce", L"%lld मिनट पहले", L"%lld 分钟前", L"%lld 分前", L"%lld분 전"}},
-        {L"%lld hr. ago", {nullptr, L"il y a %lld h", L"hace %lld h", L"vor %lld Std.", L"há %lld h", L"%lld h fa", L"%lld ч назад", L"%lld sa önce", L"%lld घंटे पहले", L"%lld 小时前", L"%lld 時間前", L"%lld시간 전"}},
-        {L"%lld d ago", {nullptr, L"il y a %lld j", L"hace %lld d", L"vor %lld T.", L"há %lld d", L"%lld g fa", L"%lld дн назад", L"%lld gün önce", L"%lld दिन पहले", L"%lld 天前", L"%lld 日前", L"%lld일 전"}},
-        {L"%lld w ago", {nullptr, L"il y a %lld sem", L"hace %lld sem", L"vor %lld Wo.", L"há %lld sem", L"%lld sett fa", L"%lld нед назад", L"%lld hafta önce", L"%lld सप्ताह पहले", L"%lld 周前", L"%lld 週間前", L"%lld주 전"}},
-    };
-
-    const int langIndex = g_uiLanguage.load(std::memory_order_relaxed);
-    if (langIndex <= static_cast<int>(UiLanguage::English) ||
-        langIndex >= static_cast<int>(UiLanguage::Count)) {
-        return english;
-    }
-
-    for (const Row& row : kRows) {
-        if (wcscmp(row.key, english) == 0) {
-            const wchar_t* translated = row.text[static_cast<size_t>(langIndex)];
-            return translated ? translated : english;
-        }
-    }
     return english;
 }
 
@@ -4589,7 +4456,7 @@ void LoadSettings() {
     next.artBackdropBlur = Clamp(static_cast<float>(SetEffectiveInt(
         L"Set.Themes.AlbumArtBlur", Wh_GetIntSetting(L"Themes.AlbumArtBlur"))), 0.0f, 60.0f);
     next.artBackdropOpacity = Clamp(SetEffectiveInt(L"Set.Themes.AlbumArtBackdropOpacity",
-        Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 1.0f);
+        Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 0.6f);
     next.animatedBackdrop = SetEffectiveInt(L"Set.Themes.AnimatedBackdrop",
                         Wh_GetIntSetting(L"Themes.AnimatedBackdrop")) != 0;
     next.animatedBackdropBlur = Clamp(static_cast<float>(SetEffectiveInt(
@@ -4607,8 +4474,6 @@ void LoadSettings() {
 
     next.materialDepth = SetEffectiveInt(L"Set.Themes.MaterialDepth",
                         Wh_GetIntSetting(L"Themes.MaterialDepth")) != 0;
-    next.dropShadow = SetEffectiveInt(L"Set.Themes.DropShadow",
-                        Wh_GetIntSetting(L"Themes.DropShadow")) != 0;
     next.textScale = Clamp(SetEffectiveInt(L"Set.Themes.TextScale",
         Wh_GetIntSetting(L"Themes.TextScale")) / 100.0f, 0.7f, 1.6f);
 
@@ -4633,19 +4498,6 @@ void LoadSettings() {
         next.firstDayOfWeek = -1;
     }
     next.mediaPillClock = false;  // off by design: the collapsed pill stays clean
-
-    // ── Localization (#35) ───────────────────────────────────────────────────
-    {
-        std::wstring langTag = SetEffectiveString(L"Set.Modules.Language",
-                                    GetStringSettingCopy(L"Modules.Language"));
-        if (langTag.empty()) {
-            langTag = L"auto";
-        }
-        next.language = langTag;
-        const UiLanguage resolved = EqualsNoCase(langTag, L"auto") ? DetectSystemLanguage()
-                                                                  : LanguageFromTag(langTag);
-        g_uiLanguage.store(static_cast<int>(resolved), std::memory_order_relaxed);
-    }
 
     // ── Media auto-expand exclusions (#62) ───────────────────────────────────
     next.mediaExpandBlocklist.clear();
@@ -4809,6 +4661,50 @@ void LoadSettings() {
     } else {
         next.contourBorderEnabled = true;  // no such setting; the mode dropdown drives this
         next.contourBorderMode = next.contourBorderEnabled ? ContourBorderMode::Default : ContourBorderMode::Borderless;
+    }
+
+    // One-time default migration: installs that never touched these
+    // keys still carry the old defaults in stored settings, which
+    // shadow the YAML defaults. When the stored base value is
+    // still the old default and no popup override exists, rewrite
+    // it once to the new default. Explicit choices stay untouched.
+    {
+        if (Wh_GetIntSetting(L"Animations.PillCoverSpin") == 0 &&
+            Wh_GetIntValue(L"Set.Animations.PillCoverSpin", kSetUnset) == kSetUnset) {
+            Wh_SetIntValue(L"Animations.PillCoverSpin", 1);
+            next.pillCoverAnim = true;
+        }
+        wchar_t contourBuf[64] = {};
+        const bool contourOverridden =
+            Wh_GetStringValue(L"Set.Themes.ContourBorderMode", contourBuf, 64) > 0 &&
+            contourBuf[0] != L'\0';
+        if (!contourOverridden &&
+            EqualsNoCase(GetStringSettingCopy(L"Themes.ContourBorderMode"), L"default")) {
+            Wh_SetStringValue(L"Themes.ContourBorderMode", L"borderless");
+            next.contourBorderMode = ContourBorderMode::Borderless;
+            next.contourBorderEnabled = false;
+        }
+        if (Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity") == 20 &&
+            Wh_GetIntValue(L"Set.Themes.AlbumArtBackdropOpacity", kSetUnset) == kSetUnset) {
+            Wh_SetIntValue(L"Themes.AlbumArtBackdropOpacity", 40);
+            next.artBackdropOpacity = 0.40f;
+        }
+        if (Wh_GetIntSetting(L"Themes.AnimatedBackdropBlur") == 6 &&
+            Wh_GetIntValue(L"Set.Themes.AnimatedBackdropBlur", kSetUnset) == kSetUnset) {
+            Wh_SetIntValue(L"Themes.AnimatedBackdropBlur", 3);
+            next.animatedBackdropBlur = 3.0f;
+        }
+        wchar_t qualityBuf[64] = {};
+        const bool qualityOverridden =
+            Wh_GetStringValue(L"Set.Themes.AnimatedBackdropQuality", qualityBuf, 64) > 0 &&
+            qualityBuf[0] != L'\0';
+        const std::wstring baseQ = GetStringSettingWithFallback(
+            L"Themes.AnimatedBackdropQuality", L"Themes.AnimatedBackdropQuality");
+        if (!qualityOverridden &&
+            (EqualsNoCase(baseQ, L"360p") || EqualsNoCase(baseQ, L"low"))) {
+            Wh_SetStringValue(L"Themes.AnimatedBackdropQuality", L"480p");
+            next.animatedBackdropQuality = 1;
+        }
     }
     bool settingsChangedWhileHidden = (g_autoHiddenParked.load() || g_manuallyHidden.load());
     bool unhideRequested = (next.autoHideIdleSeconds == 0) ||
@@ -10718,12 +10614,10 @@ using LyricsCache::SaveTodos;
 using LyricsCache::LoadTodos;
 using LyricsCache::SortClipHistory;
 using LyricsCache::FindClipIndexById;
-using LyricsCache::SaveClipHistory;
 using LyricsCache::StopClipHistoryWriter;
 using LyricsCache::LoadClipHistory;
 using LyricsCache::AddClipHistory;
 using LyricsCache::ClipHistoryChanged;
-using LyricsCache::UnixNow;
 
 // ── Lyrics lookup helpers ────────────────────────────────────────────────────
 std::wstring TrimLyricsText(const std::wstring& s) {
@@ -17226,7 +17120,6 @@ struct MaterialTokens {
     D2D1_COLOR_F raisedStrong{};  // pressed / active chips
     D2D1_COLOR_F hairline{};      // 1px separators between content
     D2D1_COLOR_F stroke{};        // outer contour
-    D2D1_COLOR_F shadow{};        // drop shadow tint
     D2D1_COLOR_F textPrimary{};
     D2D1_COLOR_F textSecondary{};
     D2D1_COLOR_F textTertiary{};
@@ -17325,7 +17218,7 @@ enum SetRowKind {
 enum SetDd {
     SET_DD_TARGETMONITOR = 0,
     SET_DD_CALENDARACCENT, SET_DD_CONTOUR, SET_DD_CLOCKFORMAT, SET_DD_FIRSTDAY,
-    SET_DD_LANGUAGE, SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
+    SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
     SET_DD_LOOKUPMODS, SET_DD_LOOKUPKEY, SET_DD_CLIPMODS, SET_DD_CLIPKEY,
     SET_DD_MODEL, SET_DD_LOOKUPSOURCE, SET_DD_ANIMSPEED, SET_DD_ANIMSTYLE,
     SET_DD_CHATTHINK, SET_DD_ANIMQUALITY,
@@ -17362,7 +17255,6 @@ const SetRowDef kSetRows[] = {
     {L"Calendar accent", SET_SEGMENTED, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Text size", SET_SLIDER, L"Set.Themes.TextScale", 0, nullptr, nullptr, &Settings::textScale, nullptr, false, 0.7f, 1.6f, 0, 100, L"%"},
     {L"Material depth", SET_TOGGLE, L"Set.Themes.MaterialDepth", 0, &Settings::materialDepth, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Drop shadow", SET_TOGGLE, L"Set.Themes.DropShadow", 0, &Settings::dropShadow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Contour border", SET_SEGMENTED, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Modules ─────────────────────────────────────────────────────────
     {L"STATUS INDICATORS", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -17375,7 +17267,7 @@ const SetRowDef kSetRows[] = {
     // ── Media & Lyrics ──────────────────────────────────────────────────
     {L"Album art backdrop", SET_TOGGLE, L"Set.Themes.AlbumArtBackdrop", 0, &Settings::artBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Animated backdrop", SET_TOGGLE, L"Set.Themes.AnimatedBackdrop", 0, &Settings::animatedBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
+    {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 0.6f, 0, 100, L"%"},
     {L"Backdrop blur", SET_SLIDER, L"Set.Themes.AlbumArtBlur", 0, nullptr, nullptr, &Settings::artBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
     {L"Animated backdrop blur", SET_SLIDER, L"Set.Themes.AnimatedBackdropBlur", 0, nullptr, nullptr, &Settings::animatedBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
     {L"Animated backdrop quality", SET_SEGMENTED, L"Set.Themes.AnimatedBackdropQuality", SET_DD_ANIMQUALITY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -17418,7 +17310,6 @@ const SetRowDef kSetRows[] = {
     {L"Animation speed", SET_CHOICE, L"Set.Animations.AnimationSpeed", SET_DD_ANIMSPEED, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Animation style", SET_SEGMENTED, L"Set.Animations.AnimationStyle", SET_DD_ANIMSTYLE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Language ────────────────────────────────────────────────────────
-    {L"Language", SET_CHOICE, L"Set.Modules.Language", SET_DD_LANGUAGE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Tabs ─────────────────────────────────────────────────────────────────
     {L"Tabs (add / remove / drag)", SET_TABLIST, L"Set.Modules.TabLayout", 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
 };
@@ -17434,8 +17325,7 @@ const SetCategorySpec kSetCategories[SettingsUiLayout::kCategoryCount] = {
     {43, 8},             // Hotkeys
     {51, 5},             // Behavior
     {56, 2},             // Animations
-    {58, 1},             // Language
-    {59, 1},             // Tabs
+    {58, 1},             // Tabs
 };
 
 // Dropdown options. `tag` is the stored token for string overrides; int-only
@@ -17536,14 +17426,6 @@ const SetChoice kChoicesClockFormat[] = {
 const SetChoice kChoicesFirstDay[] = {
     {L"Follow Windows", L"system"}, {L"Monday", L"monday"}, {L"Sunday", L"sunday"},
 };
-const SetChoice kChoicesLanguage[] = {
-    {L"Auto", L"auto"}, {L"English", L"en"}, {L"Fran\u00e7ais", L"fr"},
-    {L"Espa\u00f1ol", L"es"}, {L"Deutsch", L"de"}, {L"Portugu\u00eas", L"pt"},
-    {L"Italiano", L"it"}, {L"\u0420\u0443\u0441\u0441\u043a\u0438\u0439", L"ru"},
-    {L"T\u00fcrk\u00e7e", L"tr"}, {L"\u0939\u093f\u0928\u094d\u0926\u0940", L"hi"},
-    {L"\u4e2d\u6587", L"zh"}, {L"\u65e5\u672c\u8a9e", L"ja"},
-    {L"\ud55c\uad6d\uc5b4", L"ko"},
-};
 const SetChoice kChoicesHotkeyMods[] = {
     {L"Ctrl + Alt", L"ctrl_alt"}, {L"Ctrl + Shift", L"ctrl_shift"},
     {L"Alt + Shift", L"alt_shift"}, {L"Win + Alt", L"win_alt"},
@@ -17566,7 +17448,6 @@ const SetChoice kChoicesKeys[] = {
     {L"Space", L"Space"},
 };
 
-constexpr int kChoicesLanguage_count = 13;
 std::vector<std::wstring> g_setMenuModelIds;   // model dd: label->id at draw time
 
 const SetChoice kChoicesLookupSource[] = {
@@ -17595,7 +17476,6 @@ const SetDdSpec kSetDds[] = {
     {kChoicesMonitor, 7},
     {kChoicesCalendarAccent, 3}, {kChoicesContour, 3},
     {kChoicesClockFormat, 3}, {kChoicesFirstDay, 3},
-    {kChoicesLanguage, 13},
     {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
     {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
     {kChoicesClipMods, 5}, {kChoicesKeys, 37},
@@ -17625,12 +17505,6 @@ int SetDdCurrent(int dd) {
             return st.clockFollowSystem ? 0 : (st.use24HourClock ? 1 : 2);
         case SET_DD_FIRSTDAY:
             return st.firstDayOfWeek == 1 ? 1 : (st.firstDayOfWeek == 0 ? 2 : 0);
-        case SET_DD_LANGUAGE: {
-            for (int i = 1; i < kChoicesLanguage_count; ++i) {
-                if (EqualsNoCase(st.language.c_str(), kChoicesLanguage[i].tag)) return i;
-            }
-            return 0;
-        }
         case SET_DD_HIDESHOWMODS:
         case SET_DD_LOOKUPMODS:
         case SET_DD_CLIPMODS: {
@@ -17692,7 +17566,6 @@ void SetDdApply(int dd, int idx) {
         case SET_DD_CONTOUR: Wh_SetStringValue(L"Set.Themes.ContourBorderMode", kChoicesContour[idx].tag); break;
         case SET_DD_CLOCKFORMAT: Wh_SetStringValue(L"Set.Modules.ClockFormat", kChoicesClockFormat[idx].tag); break;
         case SET_DD_FIRSTDAY: Wh_SetStringValue(L"Set.Modules.FirstDayOfWeek", kChoicesFirstDay[idx].tag); break;
-        case SET_DD_LANGUAGE: Wh_SetStringValue(L"Set.Modules.Language", kChoicesLanguage[idx].tag); break;
         case SET_DD_HIDESHOWMODS: Wh_SetStringValue(L"Set.Shortcuts.HideShowModifiers", kChoicesHotkeyMods[idx].tag); break;
         case SET_DD_LOOKUPMODS: Wh_SetStringValue(L"Set.Shortcuts.LookupModifiers", kChoicesHotkeyMods[idx].tag); break;
         case SET_DD_CLIPMODS: Wh_SetStringValue(L"Set.Shortcuts.ClipboardModifiers", kChoicesClipMods[idx].tag); break;
@@ -19404,9 +19277,7 @@ class SettingsWindow {
             "M326.83 -837.82Q359.36 -837.82 387.92 -825.53Q416.48 -813.23 438.12 -791.59Q459.77 -769.95 472.06 -741.39Q484.35 -712.83 484.35 -680.04Q484.35 -677.23 484.35 -675.18Q484.35 -673.13 484.1 -671.59Q483.59 -663.91 477.82 -659.42Q472.06 -654.94 464.89 -654.94Q458.23 -654.94 452.59 -659.42Q446.96 -663.91 446.7 -673.38Q446.7 -675.69 446.7 -677.1Q446.7 -678.51 446.7 -680.04Q446.7 -713.34 430.57 -740.62Q414.43 -767.9 387.15 -784.03Q359.87 -800.17 326.83 -800.17Q293.28 -800.17 266 -784.03Q238.72 -767.9 222.45 -740.62Q206.19 -713.34 206.19 -680.04Q206.19 -658.01 213.49 -638.29Q220.79 -618.57 234.11 -602.95Q240 -595.77 238.98 -588.73Q237.95 -581.69 232.44 -576.95Q226.94 -572.21 220.02 -572.21Q215.67 -572.21 211.44 -574.13Q207.21 -576.05 203.63 -580.41Q186.98 -601.15 177.76 -626.64Q168.54 -652.12 168.54 -680.04Q168.54 -712.83 180.83 -741.39Q193.13 -769.95 214.9 -791.59Q236.67 -813.23 265.36 -825.53Q294.04 -837.82 326.83 -837.82ZM640.6 -139.85Q591.93 -122.18 543.14 -125.25Q494.34 -128.32 447.6 -154.83Q400.85 -181.34 358.85 -234.36L252.81 -367.81Q250.25 -371.4 247.68 -375.37Q245.12 -379.34 243.33 -384.46Q238.46 -397.78 244.1 -410.59Q249.73 -423.39 265.87 -429.28Q275.86 -432.87 285.59 -430.44Q295.33 -428 304.8 -417.76L389.07 -328.11Q393.94 -322.99 398.04 -321.58Q402.13 -320.17 405.72 -321.71Q409.82 -322.99 412 -327.34Q414.17 -331.7 411.87 -337.84L289.95 -672.61Q283.8 -690.03 289.82 -703.74Q295.84 -717.44 311.21 -723.07Q325.81 -728.45 339.25 -721.79Q352.7 -715.13 359.1 -697.72L443.63 -465.66Q446.7 -457.2 451.95 -454.39Q457.2 -451.57 462.84 -453.62Q467.96 -455.41 470.14 -461.05Q472.32 -466.68 469.24 -474.88L443.12 -546.6Q440.3 -554.28 443.5 -560.04Q446.7 -565.81 455.67 -569.14Q475.9 -576.31 494.47 -568.37Q513.04 -560.43 522.77 -533.28L535.33 -499.21Q538.4 -490.76 543.78 -487.81Q549.16 -484.87 554.54 -486.92Q559.66 -488.96 561.84 -494.47Q564.01 -499.98 560.94 -508.43L547.36 -545.57Q541.73 -561.45 559.91 -567.85Q580.66 -575.54 599.74 -566.06Q618.83 -556.58 627.53 -532.51L634.45 -514.07Q637.27 -505.61 642.65 -502.8Q648.03 -499.98 653.4 -501.77Q658.53 -503.82 660.7 -509.33Q662.88 -514.83 659.81 -523.29L649.82 -550.95Q646.23 -560.68 656.48 -564.53Q671.33 -569.9 687.98 -564.01Q704.63 -558.12 719.49 -541.47Q734.34 -524.82 744.33 -497.67L765.08 -440.81Q791.46 -368.32 785.83 -309.16Q780.19 -249.99 743.56 -207.09Q706.94 -164.18 640.6 -139.85Z",
             // animations
             "M 278.83 -442.99 Q 278.83 -447.53 280.76 -451.50 Q 282.69 -455.48 285.87 -459.79 L 550.84 -791.30 Q 557.20 -799.47 564.69 -801.29 Q 572.19 -803.10 578.20 -800.04 Q 584.22 -796.97 586.49 -789.82 Q 588.76 -782.67 585.13 -772.68 L 496.80 -533.81 L 663.46 -533.81 Q 671.41 -533.81 676.29 -528.93 Q 681.17 -524.05 681.17 -517.01 Q 681.17 -512.70 679.36 -508.61 Q 677.54 -504.52 674.36 -500.21 L 409.39 -168.70 Q 403.03 -160.76 395.53 -158.83 Q 388.04 -156.90 382.02 -160.08 Q 376.01 -163.25 373.62 -170.29 Q 371.24 -177.33 375.10 -187.32 L 463.20 -426.41 L 296.76 -426.41 Q 288.59 -426.41 283.71 -431.18 Q 278.83 -435.95 278.83 -442.99 Z",
-            // language
             // tabs
-            "M201.57 -512.39Q168 -512.39 150.92 -529.18Q133.84 -545.96 133.84 -581.01L133.84 -757.4Q133.84 -792.44 150.92 -809.23Q168 -826.01 201.57 -826.01L380.02 -826.01Q413.6 -826.01 430.67 -809.23Q447.75 -792.44 447.75 -757.4L447.75 -581.01Q447.75 -545.96 430.67 -529.18Q413.6 -512.39 380.02 -512.39ZM579.98 -512.39Q546.11 -512.39 529.18 -529.18Q512.25 -545.96 512.25 -581.01L512.25 -757.4Q512.25 -792.44 529.18 -809.23Q546.11 -826.01 579.98 -826.01L758.43 -826.01Q792 -826.01 809.08 -809.23Q826.16 -792.44 826.16 -757.4L826.16 -581.01Q826.16 -545.96 809.08 -529.18Q792 -512.39 758.43 -512.39ZM201.57 -133.99Q168 -133.99 150.92 -150.77Q133.84 -167.56 133.84 -202.6L133.84 -378.99Q133.84 -414.04 150.92 -430.97Q168 -447.9 201.57 -447.9L380.02 -447.9Q413.6 -447.9 430.67 -430.97Q447.75 -414.04 447.75 -378.99L447.75 -202.6Q447.75 -167.56 430.67 -150.77Q413.6 -133.99 380.02 -133.99ZM579.98 -133.99Q546.11 -133.99 529.18 -150.77Q512.25 -167.56 512.25 -202.6L512.25 -378.99Q512.25 -414.04 529.18 -430.97Q546.11 -447.9 579.98 -447.9L758.43 -447.9Q792 -447.9 809.08 -430.97Q826.16 -414.04 826.16 -378.99L826.16 -202.6Q826.16 -167.56 809.08 -150.77Q792 -133.99 758.43 -133.99Z",
             "M493.39 -229.99Q482.93 -229.99 472.86 -235.73Q462.79 -241.47 456.03 -250.14Q449.27 -258.8 449.27 -267.73Q449.27 -282.77 455.78 -296.29Q462.28 -309.8 461.77 -326.12Q461.77 -332.49 456.03 -338.36Q450.29 -344.22 435.89 -354.68Q421.48 -365.13 395.47 -384.51Q370.49 -403.12 370.49 -427.6Q370.49 -436.78 374.06 -443.92Q377.63 -451.06 381.32 -457.31Q385.02 -463.55 385.02 -470.18Q385.02 -476.3 378.77 -482.17Q372.53 -488.03 361.31 -497.72L312.35 -540.56Q276.14 -572.18 258.42 -602.65Q240.7 -633.12 245.55 -660.91Q252.43 -684.37 274.1 -706.68Q295.78 -728.99 328.03 -746.96Q360.29 -764.94 399.17 -775.52Q438.06 -786.1 479.36 -786.1Q515.82 -786.1 548.59 -778.58Q581.35 -771.06 607.11 -757.29Q632.86 -743.52 647.9 -724.91Q640 -707.06 624.45 -691.38Q608.89 -675.7 590.02 -662.69Q571.16 -649.69 552.92 -639.75Q534.69 -629.8 521.94 -623.43Q529.08 -612.21 533.29 -603.67Q537.5 -595.12 537.5 -587.22Q537.5 -570.65 528.83 -560.45Q520.16 -550.25 503.84 -550.25Q494.66 -550.25 485.35 -554.45Q476.05 -558.66 467.38 -564.14Q458.71 -569.63 451.06 -573.83Q443.41 -578.04 437.55 -578.04Q430.66 -578.04 425.05 -573.83Q419.44 -569.63 419.44 -562.74Q419.44 -556.37 426.33 -547.44Q433.21 -538.52 443.41 -529.72Q453.61 -520.92 464.06 -514.93Q474.52 -508.94 481.66 -508.94Q490.84 -508.94 501.93 -514.8Q513.02 -520.67 523.73 -526.53Q534.44 -532.4 542.6 -532.4Q553.56 -532.4 567.84 -525.77Q582.12 -519.14 596.65 -508.43Q611.19 -497.72 623.43 -485.1Q635.67 -472.48 643.31 -460.11Q650.96 -447.75 650.96 -438.31Q650.96 -424.03 642.29 -403.38Q633.63 -382.73 619.35 -359.27Q605.07 -335.81 587.73 -312.86Q570.39 -289.91 552.67 -271.17Q534.95 -252.43 519.39 -241.21Q503.84 -229.99 493.39 -229.99ZM479.87 -147.89Q425.05 -147.89 375.2 -164.59Q325.35 -181.29 283.92 -211.89Q242.49 -242.49 211.89 -283.92Q181.29 -325.35 164.59 -375.2Q147.89 -425.05 147.89 -479.87Q147.89 -534.95 164.59 -584.67Q181.29 -634.39 211.89 -675.95Q242.49 -717.51 283.92 -747.98Q325.35 -778.45 375.2 -795.28Q425.05 -812.11 479.87 -812.11Q534.95 -812.11 584.67 -795.28Q634.39 -778.45 675.95 -747.98Q717.51 -717.51 747.98 -675.95Q778.45 -634.39 795.28 -584.67Q812.11 -534.95 812.11 -479.87Q812.11 -425.05 795.28 -375.2Q778.45 -325.35 747.98 -283.92Q717.51 -242.49 675.95 -211.89Q634.39 -181.29 584.67 -164.59Q534.95 -147.89 479.87 -147.89ZM479.87 -186.65Q528.57 -186.65 572.56 -201.43Q616.54 -216.22 653.13 -243.12Q689.72 -270.02 716.75 -306.74Q743.78 -343.46 758.57 -387.44Q773.35 -431.43 773.35 -479.87Q773.35 -528.57 758.57 -572.56Q743.78 -616.54 716.75 -653.13Q689.72 -689.72 653.13 -716.75Q616.54 -743.78 572.56 -758.57Q528.57 -773.35 479.87 -773.35Q431.43 -773.35 387.44 -758.57Q343.46 -743.78 306.74 -716.75Q270.02 -689.72 243.12 -653.13Q216.22 -616.54 201.43 -572.56Q186.65 -528.57 186.65 -479.87Q186.65 -431.43 201.43 -387.44Q216.22 -343.46 243.12 -306.74Q270.02 -270.02 306.74 -243.12Q343.46 -216.22 387.44 -201.43Q431.43 -186.65 479.87 -186.65Z",
         };
         if (!d2dFactory_) return;
@@ -19729,7 +19600,7 @@ class SettingsWindow {
         if (!setCatBuilt_) { BuildSettingsIconGeometries(); setCatBuilt_ = true; }
         static const wchar_t* const kCatLabels[kCategoryCount] = {
             L"Appearance", L"Theme", L"Modules", L"Media & Lyrics", L"Clock & Date",
-            L"Assistant", L"Hotkeys", L"Behavior", L"Animations", L"Language",
+            L"Assistant", L"Hotkeys", L"Behavior", L"Animations",
             L"Tabs",
         };
 
@@ -23138,8 +23009,8 @@ class Renderer {
 
     // Rounded-rect or notch geometry, cached by rect + radius. Returns a ref-counted
     // pointer, so a caller holding it is safe even if the entry is evicted meanwhile.
-    // `flare` is passed explicitly by the surface stack (DrawPillSurface,
-    // DrawSoftShadow) and by the full-bleed wash + tab masks in DrawMedia /
+    // `flare` is passed explicitly by the surface stack (DrawPillSurface)
+    // and by the full-bleed wash + tab masks in DrawMedia /
     // DrawIdleDashboard, whose rects are widened by the flare first (content
     // space, notchFlare_ / sizeScale). The shoulder curve needs a rect that was
     // widened for it: applying flare to a plain rect insets the shape by the
@@ -23279,9 +23150,6 @@ class Renderer {
         t.raised = WithAlpha(lift, onDark ? 0.085f : 0.062f);
         t.raisedStrong = WithAlpha(lift, onDark ? 0.150f : 0.105f);
         t.hairline = WithAlpha(lift, onDark ? 0.100f : 0.085f);
-        // A light surface needs a much lighter shadow; 0.55 black under a
-        // near-white pill reads as a dirty band, not elevation.
-        t.shadow = WithAlpha(black, onDark ? 0.55f : 0.18f);
 
         t.stroke = settings.contourBorderColor;
         t.accent = currentAccent_;
@@ -23352,7 +23220,6 @@ class Renderer {
             surfaceRect.left -= notchFlare_;
             surfaceRect.right += notchFlare_;
         }
-        DrawSoftShadow(surfaceRect, cardRadius, settings);
         DrawPillSurface(surfaceRect, cardRadius, activity.kind, settings);
 
         if (activity.kind == IslandKind::Progress) {
@@ -23460,45 +23327,6 @@ class Renderer {
         DrawPrivacyDots(state, settings, unscaledRect, now);
 
         target_->SetTransform(oldTransform);
-    }
-
-    // A real soft shadow, approximated by stacking concentric rounded shapes
-    // with a quadratic alpha falloff. There is no GPU device here (this renders
-    // to a DC-bound target for UpdateLayeredWindow), so a Gaussian blur effect
-    // is not available -- but the render padding around the pill leaves room to
-    // fake it convincingly and cheaply.
-    void DrawSoftShadow(D2D1_RECT_F rect, float radius, const Settings& settings) {
-        // The island sits on top of the backdrop, so a shadow here would darken the blur.
-        if (!settings.dropShadow) {
-            return;
-        }
-
-        const float spread = Clamp(14.0f * settings.sizeScale, 6.0f, kRenderPadY - 4.0f);
-        const float yOffset = spread * 0.35f;
-        constexpr int kSteps = 7;
-
-        ID2D1SolidColorBrush* brush = AcquireBrush(material_.shadow);
-        if (!brush) {
-            return;
-        }
-
-        for (int i = kSteps; i >= 1; --i) {
-            const float t = static_cast<float>(i) / static_cast<float>(kSteps);
-            const float grow = spread * t;
-            // Quadratic falloff keeps the core dense and the outer edge feathered.
-            const float alpha = material_.shadow.a * (1.0f - t) * (1.0f - t) * 0.55f * settingsOpacity_;
-            if (alpha <= 0.002f) {
-                continue;
-            }
-            brush->SetOpacity(alpha);
-
-            const D2D1_RECT_F shadowRect = D2D1::RectF(
-                rect.left - grow, rect.top - grow * 0.55f + yOffset,
-                rect.right + grow, rect.bottom + grow + yOffset);
-            FillIslandShape(shadowRect, radius + grow, settings.w11Style,
-                            settings.notchStyle, brush, notchFlare_);
-        }
-        brush->SetOpacity(1.0f);
     }
 
     // Vertical depth shading. This used to open with a white sheen across the
@@ -24503,21 +24331,21 @@ class Renderer {
 
         const float wkY = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra) * scale;
         const float wkH = 16.0f * scale;
-        if (smallTextFormat_) {
-            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            ID2D1SolidColorBrush* wkDim = AcquireBrush(WithAlpha(material_.textTertiary, 0.7f * settingsOpacity_));
-            ID2D1SolidColorBrush* wkRed = AcquireBrush(WithAlpha(Ios::Color(Ios::kRed), 0.9f * settingsOpacity_));
+        if (IDWriteTextFormat* wkFmt = boldTextFormat_ ? boldTextFormat_.Get() : smallTextFormat_.Get()) {
+            wkFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            wkFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            ID2D1SolidColorBrush* wkB =
+                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.70f * settingsOpacity_));
             for (int i = 0; i < 7; ++i) {
                 const int weekday = (firstDay + i) % 7;
                 const std::wstring& initial = calendarCachedInitials_[weekday];
-                target_->DrawTextW(initial.c_str(), static_cast<UINT32>(initial.size()), smallTextFormat_.Get(),
+                target_->DrawTextW(initial.c_str(), static_cast<UINT32>(initial.size()), wkFmt,
                                    D2D1::RectF(gridX + i * colW, wkY, gridX + (i + 1) * colW, wkY + wkH),
-                                   (weekday == 0 || weekday == 6) ? wkRed : wkDim,
+                                   wkB,
                                    D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
-            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            wkFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            wkFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
         const float datesTop = T + (CalendarLayout::kPadY + CalendarLayout::kHeaderH + CalendarLayout::kDatesTopExtra + 18.0f) * scale;
@@ -24527,9 +24355,15 @@ class Renderer {
         const int rowCount = (startIdx + monthDays + 6) / 7;
         const float gridRowH = (gridBottom - datesTop) / static_cast<float>(rowCount > 0 ? rowCount : 1);
         IDWriteTextFormat* gridFmt = calGridFormat_ ? calGridFormat_.Get() : boldTextFormat_.Get();
+        // Weekend numbers get one more weight step (bold) than weekdays.
+        IDWriteTextFormat* weekendFmt = calHeaderFormat_ ? calHeaderFormat_.Get() : gridFmt;
         if (gridFmt) {
             gridFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             gridFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        if (weekendFmt && weekendFmt != gridFmt) {
+            weekendFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            weekendFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         const float markerR = std::min(colW, gridRowH) * 0.5f - 1.5f * scale;
 
@@ -24577,12 +24411,14 @@ class Renderer {
             if (isToday) {
                 numBrush = AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), settingsOpacity_));
             } else if (weekday == 0 || weekday == 6) {
-                numBrush = AcquireBrush(WithAlpha(material_.textTertiary, 0.75f * settingsOpacity_));
+                numBrush = AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.70f * settingsOpacity_));
             } else {
                 numBrush = AcquireBrush(WithAlpha(material_.textPrimary, 0.88f * settingsOpacity_));
             }
-            if (gridFmt && numBrush) {
-                target_->DrawTextW(dayText.c_str(), static_cast<UINT32>(dayText.size()), gridFmt, cell, numBrush,
+            IDWriteTextFormat* const dayFmt =
+                (!isToday && (weekday == 0 || weekday == 6)) ? weekendFmt : gridFmt;
+            if (dayFmt && numBrush) {
+                target_->DrawTextW(dayText.c_str(), static_cast<UINT32>(dayText.size()), dayFmt, cell, numBrush,
                                    D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
             if (dayHasTodo[d]) {
@@ -24598,6 +24434,10 @@ class Renderer {
         if (gridFmt) {
             gridFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             gridFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        if (weekendFmt && weekendFmt != gridFmt) {
+            weekendFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            weekendFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
     }
 
@@ -24830,7 +24670,7 @@ class Renderer {
             const bool hasBar = m.fraction >= 0.0f;
             const D2D1_COLOR_F tint = hasBar ? LoadStateColor(m.fraction) : material_.accent;
 
-            if (ID2D1SolidColorBrush* glyphBrush = AcquireBrush(WithAlpha(tint, 0.85f * settingsOpacity_))) {
+            if (ID2D1SolidColorBrush* glyphBrush = AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.85f * settingsOpacity_))) {
                 const float iconCx = card.left +
                     (HardwareLayout::kIconPad + HardwareLayout::kIconSize * 0.5f) * scale;
                 const float iconCy = card.top + (rowH - HardwareLayout::kIconSize) * 0.5f;
@@ -29897,8 +29737,6 @@ class Renderer {
 
             const D2D1_COLOR_F bodyText = colorCard ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.95f * settingsOpacity_)
                                                     : WithAlpha(material_.textPrimary, 0.9f * settingsOpacity_);
-            const D2D1_COLOR_F footText = colorCard ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.7f * settingsOpacity_)
-                                                    : WithAlpha(material_.textTertiary, 0.8f * settingsOpacity_);
 
             // Below the button row (inset 8 + size 26 = +34) with air to
             // spare: starting the text at +30 put its first line right under
@@ -29932,24 +29770,26 @@ class Renderer {
                 }
             } else if (ctype == kClipLink) {
                 const float bcx = cardLeft + cardW * 0.5f, bcy = (bodyTop + bodyBottom) * 0.5f, br = 18.0f;
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bcx, bcy), br, br),
-                    AcquireBrush(WithAlpha(D2D1::ColorF(0.2f, 0.5f, 1.0f), 0.9f * settingsOpacity_)));
                 if (ID2D1SolidColorBrush* lb =
                         AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * settingsOpacity_))) {
-                    DrawSymbol(D2D1::Point2F(bcx, bcy), br * 1.05f, SymLink, lb);
+                    DrawSymbol(D2D1::Point2F(bcx, bcy), br * 1.45f, SymLink, lb);
                 }
-                if (smallTextFormat_) {
-                    smallTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                    smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                if (IDWriteTextFormat* linkFmt = idleTextFormat_ ? idleTextFormat_.Get() : smallTextFormat_.Get()) {
+                    linkFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    linkFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    linkFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-                    smallTextFormat_->SetTrimming(&trim, nullptr);
-                    target_->DrawTextW(it.text.c_str(), static_cast<UINT32>(it.text.size()), smallTextFormat_.Get(),
-                        D2D1::RectF(cardLeft + 12.0f, cardsTop + cardH - 40.0f, cardLeft + cardW - 12.0f, cardsTop + cardH - 8.0f),
-                        AcquireBrush(footText), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    smallTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                    smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    linkFmt->SetTrimming(&trim, nullptr);
+                    target_->DrawTextW(it.text.c_str(), static_cast<UINT32>(it.text.size()), linkFmt,
+                        D2D1::RectF(cardLeft + 12.0f, cardsTop + cardH - 46.0f, cardLeft + cardW - 12.0f, cardsTop + cardH - 8.0f),
+                        AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.80f * settingsOpacity_)), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    linkFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    if (linkFmt == idleTextFormat_.Get()) {
+                        linkFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    }
+                    linkFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                     DWRITE_TRIMMING none{DWRITE_TRIMMING_GRANULARITY_NONE, 0, 0};
-                    smallTextFormat_->SetTrimming(&none, nullptr);
+                    linkFmt->SetTrimming(&none, nullptr);
                 }
             } else if (smallTextFormat_ && !imageCard) {
                 smallTextFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -29976,17 +29816,17 @@ class Renderer {
                     D2D1::RectF(cardLeft + cardW * 0.5f - 36.0f, cardsTop + cardH * 0.5f - 11.0f,
                                 cardLeft + cardW * 0.5f + 36.0f, cardsTop + cardH * 0.5f + 11.0f);
                 target_->FillRoundedRectangle(D2D1::RoundedRect(flash, 11.0f, 11.0f),
-                    AcquireBrush(WithAlpha(material_.accent, 0.92f * settingsOpacity_)));
-                if (smallTextFormat_) {
-                    smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.92f * settingsOpacity_)));
+                if (IDWriteTextFormat* copiedFmt = idleTextFormat_ ? idleTextFormat_.Get() : smallTextFormat_.Get()) {
+                    copiedFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    copiedFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     const std::wstring copied = Loc(L"Copied");
                     target_->DrawTextW(copied.c_str(), static_cast<UINT32>(copied.size()),
-                                       smallTextFormat_.Get(), flash,
-                                       AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.98f * settingsOpacity_)),
+                                       copiedFmt, flash,
+                                       AcquireBrush(WithAlpha(D2D1::ColorF(0.08f, 0.08f, 0.09f), 0.98f * settingsOpacity_)),
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                    smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    copiedFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    copiedFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
             }
 
@@ -31735,9 +31575,11 @@ class Renderer {
         if (SUCCEEDED(target_->CreateSolidColorBrush(material_.raisedStrong, &indFill)) && indFill) {
             target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(indCx, cy), indR, indR), indFill.Get());
         }
-        accentBrush_->SetOpacity(1.0f);
-        target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(indCx, cy), indR - 0.75f, indR - 0.75f),
-                             accentBrush_.Get(), 1.5f);
+        if (ID2D1SolidColorBrush* indRing =
+                AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), settingsOpacity_))) {
+            target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(indCx, cy), indR - 0.75f, indR - 0.75f),
+                                 indRing, 1.5f);
+        }
 
         for (int i = 0; i < slots.count; ++i) {
             const D2D1_POINT_2F c = D2D1::Point2F(
@@ -31775,13 +31617,13 @@ class Renderer {
                     textBrush_->SetOpacity(0.96f);
                 }
 
-                if (src.playing) {  // 7px green dot, bottom-right, 1.5px ring in the pill colour
+                if (src.playing) {  // 7px white dot, bottom-right, ring in the pill colour
                     const D2D1_POINT_2F d = D2D1::Point2F(c.x + 9.5f, c.y + 9.5f);
                     ComPtr<ID2D1SolidColorBrush> ring, dot;
                     if (SUCCEEDED(target_->CreateSolidColorBrush(pillBg, &ring)) && ring) {
                         target_->FillEllipse(D2D1::Ellipse(d, 5.0f, 5.0f), ring.Get());
                     }
-                    if (SUCCEEDED(target_->CreateSolidColorBrush(D2D1::ColorF(0.19f, 0.83f, 0.38f, 1.0f), &dot)) && dot) {
+                    if (SUCCEEDED(target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &dot)) && dot) {
                         target_->FillEllipse(D2D1::Ellipse(d, 3.5f, 3.5f), dot.Get());
                     }
                 }

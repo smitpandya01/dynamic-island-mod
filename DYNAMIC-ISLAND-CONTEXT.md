@@ -1033,6 +1033,25 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### Defaults migration + white accents (compile 0/0, pending PASS)
+- Stored settings shadow YAML defaults on existing installs, so
+  the new defaults (spin on, borderless contour, 480p, blur 3,
+  opacity 40%) did not apply. One-time migration in LoadSettings
+  after the contour parse: when the stored base value still
+  equals the OLD default and no Set.* popup override exists,
+  rewrite it to the new default (panel and Wind_windhawk editor
+  both read effective values, so they stay in sync). Explicit
+  choices untouched.
+- Source dock active ring + playing dot: accent/green -> white.
+  Hardware Monitor glyphs: per-metric tint -> white (bars keep
+  their load colors).
+- @architecture x86-64 removed (tool-mod spawn killer on
+  Windhawk 1.6.1, verified live). Two unused using-decls
+  removed (clang-tidy hints).
+- OPEN: settings-panel Tabs category crash (msvcrt faults
+  23:51/23:55). Static trace bounds-checked; needs log repro.
+  Patch scripts `fix_defaults_migration.py`.
+
 ### FPS 60 in action + chat text selection (compile 0/0, pending PASS)
 - Settled continuous cap 30 -> 60fps; change-gate band buckets
   64 -> 255 (bars no longer step). Gate retained for quiet parts.
