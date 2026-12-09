@@ -667,7 +667,92 @@ writers remain because the DIWLIVE 1 save format carries it.
 
 ---
 
+## 15. Settings panel design system
+
+One system for the popup only (820x560). Every row is: [info/dot gutter 32px]
+label ...... control zone (right-aligned, right inset 4) ...... row 40px.
+
+### Tokens
+- Row 44px (+6 gap), control height 26px, header band 38px, content title 32px.
+  Window 860x600, page pads 18/16, control right inset 12px (kCtlInset).
+- Radius: control 8, chip/track 9, segment 7, menu 10, window 14.
+- Type: idle format = labels + control values; small format = section
+  headers + hints. Colors only from MaterialTokens; white = "on/selected",
+  tertiary = track/idle, accent = modified dot only.
+- States every component must support: rest, hover, editing (DrawCard
+  editing=true), modified (dot), disabled (45% opacity, clicks swallowed).
+
+### Component catalog (pick by value shape, never by habit)
+| Value shape | Component | Rows |
+|---|---|---|
+| Binary | Switch (SET_TOGGLE) | 23 toggles |
+| 2-4 short options | Segmented (SET_SEGMENTED) | calendar accent, contour, clock format, first day, lookup source, anim style, chat thinking |
+| 5+ options / long labels / dynamic | Select (SET_CHOICE dropdown) | monitor, language, model, anim speed, hotkey mods/keys (x3) |
+| Approximate continuous | SliderField (drag + click value to type exact) | island size, text size, backdrop opacity/blur, idle-seconds |
+| Exact integer | NumberField (SET_NUMBER): typed field + -/+ nudge circles | offset X/Y, expanded offset Y |
+| Short text | TextField (SET_FIELD) | date format, base URL (URLField: invalid state when not http(s)) |
+| Secret text | PasswordField (SET_FIELD masked + eye reveal at rest) | API key |
+| Long text | MultilineField (TARGET, deferred: variable row heights) | system prompt, extra headers |
+| List of strings | AppListEditor (field per entry + explicit x delete + add row) | music apps |
+| Reorderable set | TabListEditor (grip + switch per row) | tabs |
+| Group label | SectionHeader (label column, small dim) | MEDIA / STATUS / PRIVACY |
+
+Retired: SET_STEPPER (enum kept, unused). Dependent rows disable via
+SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
+<- separate-offset toggle; privacy sub-dots <- privacy master).
+
+### Deferred (Phase 5, own careful round)
+- MultilineField: variable row heights touch scroll/hit/tab-drag math.
+- Lookup-hotkey enable switch (needs a new YAML key; the other two
+  hotkeys have one, Lookup does not -- inconsistency).
+- 1-row pages (Media & Lyrics, Language, Tabs) kept as-is for now.
+
 ## 14. Changelog (newest first)
+
+### Timer started-at epoch uses __time64_t explicitly (compile 0/0)
+- The Windhawk editor's parser evaluates mingw `time_t` as 32-bit `long`, so
+  `_localtime64_s(&stm, &startEpoch)` (wanting `__time64_t*`) failed there
+  while real x64 builds (time_t = 64-bit) passed. Declared as __time64_t:
+  correct in both. Only such call site in the file.
+
+### Detached-worker registry moved out of the Bluetooth #if (compile 0/0)
+- `RunDetached`/`StopDetachedThreads`/`g_detachedShutdown` were defined
+  inside `#if DYNAMIC_ISLAND_HAS_BLUETOOTH_WATCHER` (6982-7523). Real builds
+  set it via __has_include(winrt Bluetooth) = 1 so it worked, but the
+  Windhawk editor's parser evaluated it 0 and reported undeclared identifiers
+  at the shutdown call sites. Block moved above the #if (unconditional).
+  Verified: normal compile 0/0 AND a forced =0 copy compiles clean.
+  Patch script `fix_detached_registry.py`.
+
+### Dead settings removed + SliderField + spacing tokens (compile 0/0, pending PASS)
+- Removed Accent bloom, Tint intensity, Adaptive text (audit: bloom display
+  broken + default off; tint = alpha of near-black under opaque bg, invisible;
+  adaptive's active flag was hard-false everywhere). Theme rows 11 -> 8,
+  later category firstRows shift -3; tint paint sites keep the 0.72 constant.
+- % slider labels fixed (formatter now multiplies by scale: 72% no longer
+  reads "1%").
+- SliderField: click any slider's value box to type an exact value (display
+  units; % fields type percent), drag still works; Tab reaches values too.
+- Spacing: window 860x600, pads 18/16, title row 32, rows 44+6; every
+  hard-coded control right-edge (row.right-4) swept to kCtlInset (12px).
+- clang `-fsyntax-only` 0/0 per stage; CRLF = 0. Patch scripts
+  `fix_settings_deadremove.py`, `fix_settings_sliderfield.py`,
+  `fix_settings_spacing.py`.
+
+### Settings design system Stages 1-3: Segmented, NumberField, states (compile 0/0, pending PASS)
+- Stage 1 SegmentedControl (SET_SEGMENTED = 8): 2-4 option choices are now
+  visible one-click segments reusing the dropdown tables + SetDdApply
+  (calendar accent w/ color dots, contour, clock format, first day, lookup
+  source, anim style, chat thinking). 5+ options stay Select dropdowns.
+- Stage 2 NumberField (SET_NUMBER = 9): offsets are typed exact integers
+  (strict parse + clamp on commit) with -/+ nudge circles; hide-when-idle
+  became a Slider. SET_STEPPER draw/click deleted (enum retained unused).
+- Stage 3 states: dependent rows dim to 45% and swallow clicks when their
+  master toggle is off (SetRowEnabled); app-list entries get explicit (x)
+  delete buttons; masked API key gets an eye reveal at rest.
+- Spec: section 15 above. clang `-fsyntax-only` 0/0 per stage; CRLF = 0.
+  Patch scripts `fix_settings_segmented.py`, `fix_settings_numberfield.py`,
+  `fix_settings_numberdraw.py`, `fix_settings_states.py`.
 
 ### Right-click context menu rework (compile 0/0, PASS)
 - `ShowContextMenu` rebuilt in groups: Hide Island / "Collapse & clear alerts"
@@ -841,6 +926,19 @@ writers remain because the DIWLIVE 1 save format carries it.
   the real insertion point on the correct line.
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
+
+### Timer tab started-at line (compile 0/0, pending PASS)
+- Small centred line above the hero while a session exists, e.g.
+  "12:36 PM | 25:00": start clock (existing `FormatIslandTime`, so it
+  follows the user's clock settings) pipe total length in hero format.
+- `TimerSnapshot.startedAtWall` set once in `StartFocusTimer`
+  (`WallSeconds()`), kept across pause/resume, cleared in `StopFocusTimer`.
+  Drawn at white `0.70 * sessionMix * settingsOpacity_` in an 18px band
+  (`kMetaH`) under the header; the session hero box shifts down by the
+  band. Hidden at rest and when finished. Rest hero box untouched, so
+  idle tap-to-type hit areas are unchanged (locked sessions return before
+  hero hits). Patch scripts `fix_timer_started_line.py`,
+  `fix_timer_started_line_fix1.py`.
 
 ### Home media pill widened 8px a side (compile 0/0, pending PASS)
 - Symptom: the home-tab media pill's "Play" carried the marquee right-edge

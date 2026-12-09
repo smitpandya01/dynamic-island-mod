@@ -124,9 +124,6 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
     $description: Spin the album cover in the collapsed pill when the song changes. Turn off to swap the cover instantly.
   $name: Animations & Performance
 - Themes:
-  - TintIntensity: 72
-    $name: Background tint intensity
-    $description: 0 to 100. Controls how dark the background tint behind the island is.
   - AlbumArtBackdrop: true
     $name: Album art background (expanded)
     $description: Fills the expanded island with a blurred, full-size copy of the current album art behind the text and controls. Strength is set by the two sliders below. Turn off for a plain flat background.
@@ -136,18 +133,12 @@ Dev build: README trimmed so the Details tab loads instantly. Full text lives in
   - AlbumArtBackdropOpacity: 20
     $name: Album art background opacity
     $description: 0 to 100. How strongly the blurred cover shows through. 20 is the designed default; 0 hides it completely.
-  - AdaptiveText: true
-    $name: Adaptive text colour
-    $description: Automatically flips the island's text and controls between light and dark based on how bright the blurred album-art background is, so titles stay readable on bright covers. Only active while the album art background is showing.
   - MaterialDepth: false
     $name: Depth shading
     $description: Adds a soft downward shade to the surface. Off by default, because the iOS look is flat and relies on the shadow and hairline for depth.
   - DropShadow: true
     $name: Soft drop shadow
     $description: Casts a soft neutral shadow beneath the island to lift it off the desktop.
-  - AccentBloom: 0
-    $name: Accent bloom intensity
-    $description: 0 to 200. A soft accent-coloured wash bleeding in from the top of the island. Off by default; the iOS surface has no coloured glow. Raise it only if you want the older look.
   - TextScale: 100
     $name: Text size
     $description: 70 to 160. Scales all island text independently of the overall Size scale, so you can keep the island compact while making the clock and labels easier to read.
@@ -1187,7 +1178,6 @@ struct Settings {
     bool bluetoothShowBattery = true;
     D2D1_COLOR_F privacyDotsMicHex = Ios::Color(Ios::kOrange);  // #FF9F0A
     D2D1_COLOR_F privacyDotsCamHex = Ios::Color(Ios::kGreen);   // #30D158
-    float tintOpacity = 0.72f;
     float pillOpacity = 0.96f;
     bool karaokeLyrics = true;
     bool karaokeLetterGlow = false;  // steady karaoke wipe by default
@@ -1225,12 +1215,10 @@ struct Settings {
     // ── Premium material / redesign ──────────────────────────────────────────
     bool materialDepth = false;     // flat iOS surface; depth comes from the shadow
     bool dropShadow = true;         // soft neutral shadow under the island
-    float accentBloom = 0.0f;       // 0..2 multiplier; off by default (no colour wash)
     float textScale = 1.0f;         // independent typography scale (#41)
     bool artBackdrop = true;           // blurred album art fills the expanded island
     float artBackdropBlur = 6.0f;      // blur radius, content px
     float artBackdropOpacity = 0.20f;  // 0..1
-    bool adaptiveText = true;          // flip text light/dark over bright art backdrops
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
     bool showSeconds = false;
@@ -1360,6 +1348,7 @@ struct TimerSnapshot {
     bool active = false;          // a session exists (running or paused)
     bool running = false;         // currently counting down
     int totalSeconds = 0;
+    double startedAtWall = 0.0;   // epoch seconds when the session started
     double endsAt = 0.0;          // NowSeconds() at completion, while running
     double remainingAtPause = 0.0;
     bool justFinished = false;
@@ -2351,18 +2340,19 @@ std::vector<int> BuildExpandedTabs(const Settings& settings) {
 // publishes card-relative hit rects (ChatHitRect against the rect it painted)
 // and PanelContentFromClient(x, y, 8) hands the click handler the same space.
 namespace SettingsUiLayout {
-    constexpr float kWidth = 820.0f;
-    constexpr float kHeight = 560.0f;
-    constexpr float kPadX = 14.0f;
-    constexpr float kPadY = 12.0f;
+    constexpr float kWidth = 860.0f;
+    constexpr float kHeight = 600.0f;
+    constexpr float kPadX = 18.0f;
+    constexpr float kPadY = 16.0f;
     constexpr float kHeaderH = 38.0f;   // drag band + title + close X
     constexpr float kCloseBtn = 28.0f;
     constexpr float kSidebarW = 190.0f;
     constexpr float kCatRowH = 36.0f;
     constexpr float kCatGap = 2.0f;
-    constexpr float kTitleH = 28.0f;
-    constexpr float kRowH = 40.0f;
-    constexpr float kRowGap = 2.0f;
+    constexpr float kTitleH = 32.0f;
+    constexpr float kRowH = 44.0f;
+    constexpr float kRowGap = 6.0f;
+    constexpr float kCtlInset = 12.0f;   // control right-edge inset (one token, all controls)
     constexpr int kCategoryCount = 11;
 
     struct Frame {
@@ -2404,6 +2394,7 @@ namespace TimerTabLayout {
     constexpr float kTitleH = 22.0f;
     constexpr float kTimeY = 40.0f;
     constexpr float kTimeH = 58.0f;
+    constexpr float kMetaH = 18.0f;      // started-at line band above the session hero
     constexpr float kRulerY = 118.0f;
     constexpr float kRulerBtn = 32.0f;      // round - / + buttons
     constexpr float kRulerInset = 14.0f;    // gap between a button and the ticks
@@ -4480,15 +4471,11 @@ void LoadSettings() {
         L"Set.Themes.AlbumArtBlur", Wh_GetIntSetting(L"Themes.AlbumArtBlur"))), 0.0f, 60.0f);
     next.artBackdropOpacity = Clamp(SetEffectiveInt(L"Set.Themes.AlbumArtBackdropOpacity",
         Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity")) / 100.0f, 0.0f, 1.0f);
-    next.adaptiveText = SetEffectiveInt(L"Set.Themes.AdaptiveText",
-                        Wh_GetIntSetting(L"Themes.AdaptiveText")) != 0;
 
     next.materialDepth = SetEffectiveInt(L"Set.Themes.MaterialDepth",
                         Wh_GetIntSetting(L"Themes.MaterialDepth")) != 0;
     next.dropShadow = SetEffectiveInt(L"Set.Themes.DropShadow",
                         Wh_GetIntSetting(L"Themes.DropShadow")) != 0;
-    next.accentBloom = Clamp(SetEffectiveInt(L"Set.Themes.AccentBloom",
-        Wh_GetIntSetting(L"Themes.AccentBloom")) / 100.0f, 0.0f, 2.0f);
     next.textScale = Clamp(SetEffectiveInt(L"Set.Themes.TextScale",
         Wh_GetIntSetting(L"Themes.TextScale")) / 100.0f, 0.7f, 1.6f);
 
@@ -4553,8 +4540,6 @@ void LoadSettings() {
         }
     }
 
-    next.tintOpacity = Clamp(SetEffectiveInt(L"Set.Themes.TintIntensity",
-        Wh_GetIntSetting(L"Themes.TintIntensity")) / 100.0f, 0.0f, 1.0f);
     // Fully opaque, always: the pill-opacity customization is gone.
     g_pillOpacityOverride.store(100);
     g_pinnedExpanded.store(Wh_GetIntValue(L"PinnedExpanded", 0) != 0);
@@ -6988,6 +6973,81 @@ DWORD WINAPI NotificationThreadProc(void*) {
 }
 #endif
 
+// ── Tracked fire-and-forget workers ──────────────────────────────────────────
+// A `.detach()`ed std::thread keeps executing mod-DLL code after
+// WhTool_ModUninit returns and Windhawk unloads the DLL — use-after-free. The
+// registry below lets shutdown wait for the stragglers instead (the longest is
+// the Bluetooth battery retry at ~9 s; the HTTP ones finish on their timeouts).
+std::mutex g_detachedMutex;
+std::vector<HANDLE> g_detachedThreads;
+bool g_detachedShutdown = false;
+
+template <typename F>
+struct DetachedTask {
+    F fn;
+};
+
+template <typename F>
+DWORD WINAPI DetachedTrampoline(void* raw) {
+    DetachedTask<F>* task = static_cast<DetachedTask<F>*>(raw);
+    task->fn();
+    delete task;
+    return 0;
+}
+
+template <typename F>
+void RunDetached(F fn) {
+    {
+        std::lock_guard lock(g_detachedMutex);
+        // Reap finished workers so the registry stays small across a session.
+        std::vector<HANDLE> keep;
+        keep.reserve(g_detachedThreads.size());
+        for (HANDLE h : g_detachedThreads) {
+            if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0) {
+                CloseHandle(h);
+            } else {
+                keep.push_back(h);
+            }
+        }
+        g_detachedThreads.swap(keep);
+        if (g_detachedShutdown) return;  // mod is unloading: drop the task
+    }
+    DetachedTask<F>* task = new DetachedTask<F>{std::move(fn)};
+    HANDLE h = CreateThread(nullptr, 0, DetachedTrampoline<F>, task, 0, nullptr);
+    if (!h) {
+        delete task;
+        return;
+    }
+    bool orphaned = false;
+    {
+        std::lock_guard lock(g_detachedMutex);
+        orphaned = g_detachedShutdown;
+        if (!orphaned) {
+            g_detachedThreads.push_back(h);
+        }
+    }
+    if (orphaned) {
+        // Shutdown raced the spawn: run it to completion here so it can never
+        // outlive the sweep in StopDetachedThreads.
+        WaitForSingleObject(h, INFINITE);
+        CloseHandle(h);
+    }
+}
+
+void StopDetachedThreads() {
+    std::vector<HANDLE> handles;
+    {
+        std::lock_guard lock(g_detachedMutex);
+        g_detachedShutdown = true;
+        handles.swap(g_detachedThreads);
+    }
+    for (HANDLE h : handles) {
+        // Same abandon-after-budget policy as the joined workers in StopThreads.
+        WaitForSingleObject(h, 10000);
+        CloseHandle(h);
+    }
+}
+
 #if DYNAMIC_ISLAND_HAS_BLUETOOTH_WATCHER
 
 BluetoothDeviceCategory ClassifyBluetoothDevice(
@@ -7223,81 +7283,6 @@ struct BluetoothTrackedDevice {
     std::wstring name;
     BluetoothDeviceCategory category;
 };
-
-// ── Tracked fire-and-forget workers ──────────────────────────────────────────
-// A `.detach()`ed std::thread keeps executing mod-DLL code after
-// WhTool_ModUninit returns and Windhawk unloads the DLL — use-after-free. The
-// registry below lets shutdown wait for the stragglers instead (the longest is
-// the Bluetooth battery retry at ~9 s; the HTTP ones finish on their timeouts).
-std::mutex g_detachedMutex;
-std::vector<HANDLE> g_detachedThreads;
-bool g_detachedShutdown = false;
-
-template <typename F>
-struct DetachedTask {
-    F fn;
-};
-
-template <typename F>
-DWORD WINAPI DetachedTrampoline(void* raw) {
-    DetachedTask<F>* task = static_cast<DetachedTask<F>*>(raw);
-    task->fn();
-    delete task;
-    return 0;
-}
-
-template <typename F>
-void RunDetached(F fn) {
-    {
-        std::lock_guard lock(g_detachedMutex);
-        // Reap finished workers so the registry stays small across a session.
-        std::vector<HANDLE> keep;
-        keep.reserve(g_detachedThreads.size());
-        for (HANDLE h : g_detachedThreads) {
-            if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0) {
-                CloseHandle(h);
-            } else {
-                keep.push_back(h);
-            }
-        }
-        g_detachedThreads.swap(keep);
-        if (g_detachedShutdown) return;  // mod is unloading: drop the task
-    }
-    DetachedTask<F>* task = new DetachedTask<F>{std::move(fn)};
-    HANDLE h = CreateThread(nullptr, 0, DetachedTrampoline<F>, task, 0, nullptr);
-    if (!h) {
-        delete task;
-        return;
-    }
-    bool orphaned = false;
-    {
-        std::lock_guard lock(g_detachedMutex);
-        orphaned = g_detachedShutdown;
-        if (!orphaned) {
-            g_detachedThreads.push_back(h);
-        }
-    }
-    if (orphaned) {
-        // Shutdown raced the spawn: run it to completion here so it can never
-        // outlive the sweep in StopDetachedThreads.
-        WaitForSingleObject(h, INFINITE);
-        CloseHandle(h);
-    }
-}
-
-void StopDetachedThreads() {
-    std::vector<HANDLE> handles;
-    {
-        std::lock_guard lock(g_detachedMutex);
-        g_detachedShutdown = true;
-        handles.swap(g_detachedThreads);
-    }
-    for (HANDLE h : handles) {
-        // Same abandon-after-budget policy as the joined workers in StopThreads.
-        WaitForSingleObject(h, 10000);
-        CloseHandle(h);
-    }
-}
 
 void HandleBluetoothConnected(
     const winrt::Windows::Devices::Enumeration::DeviceInformation& info,
@@ -15502,6 +15487,7 @@ void StartFocusTimer(int minutes, int extraSeconds = 0) {
         g_state.timer.running = true;
         g_state.timer.totalSeconds = total;
         g_state.timer.endsAt = NowSeconds() + total;
+        g_state.timer.startedAtWall = WallSeconds();
         g_state.timer.remainingAtPause = 0.0;
         g_state.timer.justFinished = false;
     }
@@ -15532,6 +15518,7 @@ void StopFocusTimer() {
         g_state.timer.active = false;
         g_state.timer.running = false;
         g_state.timer.justFinished = false;
+        g_state.timer.startedAtWall = 0.0;
     }
     TriggerNudge();
 }
@@ -15874,6 +15861,9 @@ int g_setVRowCount = 0;
 int g_setVRowCat[128] = {};
 D2D1_RECT_F g_setSearchRect = {};
 D2D1_RECT_F g_setSearchClearRect = {};   // the x chip inside the search pill
+D2D1_RECT_F g_setAppDelRects[kSetMaxRows] = {};   // per-entry delete buttons
+D2D1_RECT_F g_setPassEyeRect = {};   // password reveal button (masked rows)
+bool g_setPassRevealed = false;
 D2D1_RECT_F g_setResetRect = {};
 D2D1_RECT_F g_setTooltipRow = {};
 const wchar_t* g_setTooltipText = nullptr;
@@ -15919,6 +15909,8 @@ int g_setRowCount = 0;                     // setting rows published this frame
 enum SetRowKind {
     SET_TOGGLE = 0, SET_CHOICE = 1, SET_SLIDER = 2, SET_STEPPER = 3, SET_FIELD = 4,
     SET_APPLIST = 5, SET_TABLIST = 6, SET_SECTION = 7,
+    SET_SEGMENTED = 8,   // 2-4 visible options, one click (reuses dd tables)
+    SET_NUMBER = 9,      // exact integer: type-to-edit field + nudge buttons
 };
 
 // Dropdown ids (SetDdCurrent / SetDdApply switch on these).
@@ -15953,23 +15945,20 @@ const SetRowDef kSetRows[] = {
     // ── Appearance ──────────────────────────────────────────────────────
     {L"Auto DPI scale", SET_TOGGLE, L"Set.Appearance.AutoDpiScale", 0, &Settings::autoDpiScale, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Target monitor", SET_CHOICE, L"Set.Appearance.TargetMonitor", SET_DD_TARGETMONITOR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Offset X", SET_STEPPER, L"Set.Appearance.OffsetX", 0, nullptr, &Settings::offsetX, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
-    {L"Offset Y", SET_STEPPER, L"Set.Appearance.OffsetY", 0, nullptr, &Settings::offsetY, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
+    {L"Offset X", SET_NUMBER, L"Set.Appearance.OffsetX", 0, nullptr, &Settings::offsetX, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
+    {L"Offset Y", SET_NUMBER, L"Set.Appearance.OffsetY", 0, nullptr, &Settings::offsetY, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
     {L"Separate expanded offset", SET_TOGGLE, L"Set.Appearance.SeparateExpandedOffsetY", 0, &Settings::separateExpandedOffsetY, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Expanded offset Y", SET_STEPPER, L"Set.Appearance.OffsetYExpanded", 0, nullptr, &Settings::offsetYExpanded, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
+    {L"Expanded offset Y", SET_NUMBER, L"Set.Appearance.OffsetYExpanded", 0, nullptr, &Settings::offsetYExpanded, nullptr, nullptr, false, -200.0f, 200.0f, 1.0f, 1, L""},
     {L"Island size", SET_SLIDER, L"Set.Appearance.SizeScale", 0, nullptr, nullptr, &Settings::sizeScale, nullptr, false, 0.5f, 2.0f, 0, 0, L"x"},
     // ── Theme ───────────────────────────────────────────────────────────
-    {L"Calendar accent", SET_CHOICE, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Tint intensity", SET_SLIDER, L"Set.Themes.TintIntensity", 0, nullptr, nullptr, &Settings::tintOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
+    {L"Calendar accent", SET_SEGMENTED, L"Set.Themes.CalendarAccent", SET_DD_CALENDARACCENT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Text size", SET_SLIDER, L"Set.Themes.TextScale", 0, nullptr, nullptr, &Settings::textScale, nullptr, false, 0.7f, 1.6f, 0, 100, L"%"},
-    {L"Accent bloom", SET_SLIDER, L"Set.Themes.AccentBloom", 0, nullptr, nullptr, &Settings::accentBloom, nullptr, false, 0.0f, 2.0f, 0, 100, L"%"},
     {L"Album art backdrop", SET_TOGGLE, L"Set.Themes.AlbumArtBackdrop", 0, &Settings::artBackdrop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Backdrop opacity", SET_SLIDER, L"Set.Themes.AlbumArtBackdropOpacity", 0, nullptr, nullptr, &Settings::artBackdropOpacity, nullptr, false, 0.0f, 1.0f, 0, 100, L"%"},
     {L"Backdrop blur", SET_SLIDER, L"Set.Themes.AlbumArtBlur", 0, nullptr, nullptr, &Settings::artBackdropBlur, nullptr, false, 0.0f, 60.0f, 0, 1, L"px"},
-    {L"Adaptive text", SET_TOGGLE, L"Set.Themes.AdaptiveText", 0, &Settings::adaptiveText, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Material depth", SET_TOGGLE, L"Set.Themes.MaterialDepth", 0, &Settings::materialDepth, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Drop shadow", SET_TOGGLE, L"Set.Themes.DropShadow", 0, &Settings::dropShadow, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Contour border", SET_CHOICE, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Contour border", SET_SEGMENTED, L"Set.Themes.ContourBorderMode", SET_DD_CONTOUR, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Modules ─────────────────────────────────────────────────────────
     {L"MEDIA", SET_SECTION, nullptr, 0, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Auto-expand on track change", SET_TOGGLE, L"Set.Modules.MediaAutoExpand", 0, &Settings::mediaAutoExpand, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -15984,19 +15973,19 @@ const SetRowDef kSetRows[] = {
     // ── Media & Lyrics ──────────────────────────────────────────────────
     {L"Lyrics in the collapsed pill", SET_TOGGLE, L"CollapsedLyrics", 0, &Settings::collapsedLyrics, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Clock & Date ────────────────────────────────────────────────────
-    {L"Clock format", SET_CHOICE, L"Set.Modules.ClockFormat", SET_DD_CLOCKFORMAT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Clock format", SET_SEGMENTED, L"Set.Modules.ClockFormat", SET_DD_CLOCKFORMAT, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Date format", SET_FIELD, L"Set.Modules.DateFormat", 0, nullptr, nullptr, nullptr, &Settings::dateFormat, false, 0, 0, 0, 0, L""},
     {L"Show seconds", SET_TOGGLE, L"Set.Modules.ShowSeconds", 0, &Settings::showSeconds, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Day before month", SET_TOGGLE, L"Set.Modules.DateFirst", 0, &Settings::dateFirst, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"First day of week", SET_CHOICE, L"Set.Modules.FirstDayOfWeek", SET_DD_FIRSTDAY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"First day of week", SET_SEGMENTED, L"Set.Modules.FirstDayOfWeek", SET_DD_FIRSTDAY, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Assistant ───────────────────────────────────────────────────────
-    {L"Answer source", SET_CHOICE, L"Set.Modules.LookupSource", SET_DD_LOOKUPSOURCE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Answer source", SET_SEGMENTED, L"Set.Modules.LookupSource", SET_DD_LOOKUPSOURCE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Base URL", SET_FIELD, L"Set.Modules.LookupBaseUrl", 0, nullptr, nullptr, nullptr, &Settings::lookupBaseUrl, false, 0, 0, 0, 0, L""},
     {L"API key", SET_FIELD, L"Set.Modules.LookupApiKey", 0, nullptr, nullptr, nullptr, &Settings::lookupApiKey, true, 0, 0, 0, 0, L""},
     {L"Model", SET_CHOICE, L"Set.Modules.LookupModel", SET_DD_MODEL, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"System prompt", SET_FIELD, L"Set.Modules.LookupSystemPrompt", 0, nullptr, nullptr, nullptr, &Settings::lookupSystemPrompt, false, 0, 0, 0, 0, L""},
     {L"Extra headers", SET_FIELD, L"Set.Modules.LookupHeaders", 0, nullptr, nullptr, nullptr, &Settings::lookupHeaders, false, 0, 0, 0, 0, L""},
-    {L"Thinking level", SET_CHOICE, L"Set.Modules.ChatThinking", SET_DD_CHATTHINK, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Thinking level", SET_SEGMENTED, L"Set.Modules.ChatThinking", SET_DD_CHATTHINK, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Hotkeys ─────────────────────────────────────────────────────────
     {L"Hide/show island", SET_TOGGLE, L"Set.Shortcuts.HideShowHotkeyEnabled", 0, &Settings::hideShowHotkeyEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Hide/show modifiers", SET_CHOICE, L"Set.Shortcuts.HideShowModifiers", SET_DD_HIDESHOWMODS, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -16011,12 +16000,12 @@ const SetRowDef kSetRows[] = {
     {L"Always on top", SET_TOGGLE, L"Set.Behavior.AlwaysOnTop", 0, &Settings::alwaysOnTop, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Hide in fullscreen", SET_TOGGLE, L"Set.Behavior.AutoHideFullscreen", 0, &Settings::autoHideFullscreen, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Expand on hover", SET_TOGGLE, L"ExpandOnHoverOverride", 0, &Settings::expandOnHover, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Hide when idle after", SET_STEPPER, L"Set.Behavior.AutoHideIdleSeconds", 0, nullptr, &Settings::autoHideIdleSeconds, nullptr, nullptr, false, 0.0f, 120.0f, 5.0f, 1, L"s"},
+    {L"Hide when idle after", SET_SLIDER, L"Set.Behavior.AutoHideIdleSeconds", 0, nullptr, &Settings::autoHideIdleSeconds, nullptr, nullptr, false, 0.0f, 120.0f, 5.0f, 1, L"s"},
     // ── Animations ──────────────────────────────────────────────────────
     {L"Expanded media transitions", SET_TOGGLE, L"Set.Animations.ExpandedMediaTransitions", 0, &Settings::expandedMediaAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Collapsed pill cover spin", SET_TOGGLE, L"Set.Animations.PillCoverSpin", 0, &Settings::pillCoverAnim, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Animation speed", SET_CHOICE, L"Set.Animations.AnimationSpeed", SET_DD_ANIMSPEED, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
-    {L"Animation style", SET_CHOICE, L"Set.Animations.AnimationStyle", SET_DD_ANIMSTYLE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
+    {L"Animation style", SET_SEGMENTED, L"Set.Animations.AnimationStyle", SET_DD_ANIMSTYLE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Language ────────────────────────────────────────────────────────
     {L"Language", SET_CHOICE, L"Set.Modules.Language", SET_DD_LANGUAGE, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Tabs ─────────────────────────────────────────────────────────────────
@@ -16026,28 +16015,43 @@ const SetRowDef kSetRows[] = {
 struct SetCategorySpec { int firstRow; int rowCount; };
 const SetCategorySpec kSetCategories[SettingsUiLayout::kCategoryCount] = {
     {0, 7},     // Appearance
-    {7, 11},    // Theme
-    {18, 10},   // Modules
-    {28, 1},    // Media & Lyrics
-    {29, 5},    // Clock & Date
-    {34, 7},    // Assistant
-    {41, 8},    // Hotkeys
-    {49, 5},    // Behavior
-    {54, 4},    // Animations
-    {58, 1},    // Language
-    {59, 1},    // Tabs
+    {7, 8},     // Theme (accent bloom / tint / adaptive text removed: dead)
+    {15, 10},   // Modules
+    {25, 1},    // Media & Lyrics
+    {26, 5},    // Clock & Date
+    {31, 7},    // Assistant
+    {38, 8},    // Hotkeys
+    {46, 5},    // Behavior
+    {51, 4},    // Animations
+    {55, 1},    // Language
+    {56, 1},    // Tabs
 };
 
 // Dropdown options. `tag` is the stored token for string overrides; int-only
 // dropdowns (shape, theme, keys) ignore it and switch on the item index.
+// Dependent-row gating: a control whose master toggle is off renders
+// disabled (dimmed, clicks swallowed) instead of looking live.
+bool SetRowEnabled(const SetRowDef& def, const Settings& st) {
+    if (!def.setKey) return true;
+    if (wcscmp(def.setKey, L"Set.Themes.AlbumArtBackdropOpacity") == 0 ||
+        wcscmp(def.setKey, L"Set.Themes.AlbumArtBlur") == 0) return st.artBackdrop;
+    if (wcscmp(def.setKey, L"Set.Appearance.OffsetYExpanded") == 0) {
+        return st.separateExpandedOffsetY;
+    }
+    if (wcscmp(def.setKey, L"Set.Indicators.PrivacyDotsMic") == 0 ||
+        wcscmp(def.setKey, L"Set.Indicators.PrivacyDotsCam") == 0 ||
+        wcscmp(def.setKey, L"Set.Indicators.PrivacyDotsPulse") == 0) return st.privacyDots;
+    return true;
+}
+
 bool SetRowModified(const SetRowDef& def) {
     if (!def.setKey || wcsncmp(def.setKey, L"Set.", 4) != 0) return false;
     const std::wstring yamlKey = def.setKey + 4;
-    if (def.kind == SET_TOGGLE || def.kind == SET_SLIDER || def.kind == SET_STEPPER) {
+    if (def.kind == SET_TOGGLE || def.kind == SET_SLIDER || def.kind == SET_STEPPER || def.kind == SET_NUMBER) {
         const int fallback = Wh_GetIntSetting(yamlKey.c_str());
         return Wh_GetIntValue(def.setKey, fallback) != fallback;
     }
-    if (def.kind == SET_FIELD || def.kind == SET_APPLIST || def.kind == SET_TABLIST) {
+    if (def.kind == SET_FIELD || def.kind == SET_APPLIST || def.kind == SET_TABLIST || def.kind == SET_SEGMENTED) {
         const std::wstring fallback = GetStringSettingCopy(yamlKey.c_str());
         return SetEffectiveString(def.setKey, fallback) != fallback;
     }
@@ -16302,8 +16306,11 @@ bool g_setDragging = false;
 int g_setDragRow = -1;                 // published row index
 float g_setDragFrac = 0.0f;
 D2D1_RECT_F g_setSliderRects[kSetMaxRows] = {};
+D2D1_RECT_F g_setSliderValRects[kSetMaxRows] = {};   // SliderField value boxes
 D2D1_RECT_F g_setStepMinusRects[kSetMaxRows] = {};
 D2D1_RECT_F g_setStepPlusRects[kSetMaxRows] = {};
+D2D1_RECT_F g_setSegRects[kSetMaxRows][8] = {};   // published segment hit rects
+int g_setSegCounts[kSetMaxRows] = {};
 D2D1_RECT_F g_setTabToggleRects[kSetMaxRows] = {};
 bool g_setTabDragging = false;
 int g_setTabDragId = -1;
@@ -16721,6 +16728,63 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
     } else {
         text = text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
     }
+    if (def.kind == SET_NUMBER) {
+        // Strict integer parse: digits with an optional sign only. An
+        // invalid entry cancels silently (the stored value stands), a
+        // valid one clamps to the row's range and saves as an int.
+        long parsed = 0;
+        bool ok = !text.empty();
+        if (ok) {
+            wchar_t* end = nullptr;
+            parsed = wcstol(text.c_str(), &end, 10);
+            ok = end != nullptr && *end == L'\0';
+        }
+        EndSettingsEdit(hwnd, restoreFocus);
+        if (ok && def.i) {
+            int nv = static_cast<int>(parsed);
+            nv = static_cast<int>(Clamp(static_cast<float>(nv), def.lo, def.hi));
+            const float mul = def.scale != 0.0f ? def.scale : 1.0f;
+            if (!Wh_SetIntValue(def.setKey, static_cast<int>(nv * mul))) {
+                Wh_Log(L"Settings: failed to save %s", def.setKey);
+            }
+            LoadSettings();
+        }
+        g_layoutDirty = true;
+        return;
+    }
+    if (def.kind == SET_SLIDER) {
+        // SliderField commit: display units in (percent fields type
+        // percent), strict double parse, clamp, then the drag-end save
+        // rules (scale 0 = string float, else scaled int).
+        double parsed = 0.0;
+        bool ok = !text.empty();
+        if (ok) {
+            wchar_t* end = nullptr;
+            parsed = wcstod(text.c_str(), &end);
+            ok = end != nullptr && *end == L'\0';
+        }
+        EndSettingsEdit(hwnd, restoreFocus);
+        if (ok) {
+            double fieldVal = parsed;
+            if (def.scale != 0.0f && wcscmp(def.unit, L"%") == 0) {
+                fieldVal = parsed / def.scale;
+            }
+            const float fv = Clamp(static_cast<float>(fieldVal), def.lo, def.hi);
+            if (def.scale == 0.0f) {
+                wchar_t buf[32] = {};
+                swprintf_s(buf, L"%.2f", static_cast<double>(fv));
+                if (!Wh_SetStringValue(def.setKey, buf)) {
+                    Wh_Log(L"Settings: failed to save %s", def.setKey);
+                }
+            } else if (!Wh_SetIntValue(def.setKey,
+                                       static_cast<int>(fv * def.scale + 0.5f))) {
+                Wh_Log(L"Settings: failed to save %s", def.setKey);
+            }
+            LoadSettings();
+        }
+        g_layoutDirty = true;
+        return;
+    }
     EndSettingsEdit(hwnd, restoreFocus);
     if (text.empty()) {
         // Empty means "clear": delete the override so the loader's YAML /
@@ -16732,6 +16796,7 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
     } else if (!Wh_SetStringValue(def.setKey, text.c_str())) {
         Wh_Log(L"Settings: failed to save %s", def.setKey);
     }
+    g_setPassRevealed = false;
     LoadSettings();
     g_layoutDirty = true;
 }
@@ -16770,6 +16835,67 @@ void BeginSettingsEdit(HWND hwnd, int vRow) {
     g_setEdit.appList = false;
     g_setEdit.appIndex = -1;
     g_setEdit.text = GetSettingsCopy().*(def.w);
+    g_setEdit.caret = g_setEdit.text.size();
+    g_setEdit.selectAll = false;
+    g_setEdit.caretResetAt = NowSeconds();
+    if (hwnd && GetForegroundWindow() != hwnd) {
+        SetForegroundWindow(hwnd);
+    }
+    if (hwnd) SetFocus(hwnd);
+    g_layoutDirty = true;
+}
+
+// Number fields share the field editor state; only the capture differs
+// (the int rendered as text) and the commit (strict parse + clamp below).
+void BeginNumberEdit(HWND hwnd, int vRow) {
+    if (vRow < 0 || vRow >= g_setVRowCount) return;
+    const SetRowDef& def = kSetRows[g_setVRows[vRow].def];
+    if (def.kind != SET_NUMBER || !def.setKey || !def.i) return;
+    if (g_setEdit.active && !g_setEdit.appList && g_setEdit.defIndex >= 0 &&
+        g_setEdit.defIndex == g_setVRows[vRow].def) return;
+    CommitSettingsEdit(hwnd, true);
+    g_setEdit.active = true;
+    g_setEdit.rowId = vRow;
+    g_setEdit.defIndex = g_setVRows[vRow].def;
+    g_setEdit.appList = false;
+    g_setEdit.appIndex = -1;
+    g_setEdit.text = std::to_wstring(GetSettingsCopy().*(def.i));
+    g_setEdit.caret = g_setEdit.text.size();
+    g_setEdit.selectAll = false;
+    g_setEdit.caretResetAt = NowSeconds();
+    if (hwnd && GetForegroundWindow() != hwnd) {
+        SetForegroundWindow(hwnd);
+    }
+    if (hwnd) SetFocus(hwnd);
+    g_layoutDirty = true;
+}
+
+// SliderField exact entry: clicking a slider's value opens this editor with
+// the value in DISPLAY units (percent fields show/type percent). Commit
+// parses strictly and saves through the slider's own scale rules.
+void BeginSliderValueEdit(HWND hwnd, int vRow) {
+    if (vRow < 0 || vRow >= g_setVRowCount) return;
+    const SetRowDef& def = kSetRows[g_setVRows[vRow].def];
+    if (def.kind != SET_SLIDER || !def.setKey) return;
+    if (g_setEdit.active && !g_setEdit.appList && g_setEdit.defIndex >= 0 &&
+        g_setEdit.defIndex == g_setVRows[vRow].def) return;
+    CommitSettingsEdit(hwnd, true);
+    const Settings st = GetSettingsCopy();
+    const float v = def.i ? static_cast<float>(st.*(def.i)) : st.*(def.f);
+    wchar_t buf[40] = {};
+    if (wcscmp(def.unit, L"%") == 0 && def.scale != 0.0f) {
+        swprintf_s(buf, L"%lld", static_cast<long long>(std::lround(v * def.scale)));
+    } else if (def.f && def.scale == 0.0f) {
+        swprintf_s(buf, L"%.2f", static_cast<double>(v));
+    } else {
+        swprintf_s(buf, L"%lld", static_cast<long long>(std::lround(v)));
+    }
+    g_setEdit.active = true;
+    g_setEdit.rowId = vRow;
+    g_setEdit.defIndex = g_setVRows[vRow].def;
+    g_setEdit.appList = false;
+    g_setEdit.appIndex = -1;
+    g_setEdit.text = buf;
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
@@ -16888,7 +17014,9 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
             int curPos = -1;
             const int curDef = e.defIndex;
             for (int i = 0; i < g_setVRowCount; ++i) {
-                if (kSetRows[g_setVRows[i].def].kind != SET_FIELD) continue;
+                if (kSetRows[g_setVRows[i].def].kind != SET_FIELD &&
+                    kSetRows[g_setVRows[i].def].kind != SET_NUMBER &&
+                    kSetRows[g_setVRows[i].def].kind != SET_SLIDER) continue;
                 if (!searching && g_setVRowCat[i] != g_setCategory) continue;
                 if (candCount >= 64) break;
                 if (g_setVRows[i].def == curDef) curPos = candCount;
@@ -16911,7 +17039,13 @@ bool HandleSettingsEditKeyDown(HWND hwnd, WPARAM vk) {
                 if (g_setVRows[i].def == targetDef) { virt = i; break; }
             }
             if (virt >= 0) {
-                BeginSettingsEdit(hwnd, virt);
+                if (kSetRows[g_setVRows[virt].def].kind == SET_NUMBER) {
+                    BeginNumberEdit(hwnd, virt);
+                } else if (kSetRows[g_setVRows[virt].def].kind == SET_SLIDER) {
+                    BeginSliderValueEdit(hwnd, virt);
+                } else {
+                    BeginSettingsEdit(hwnd, virt);
+                }
                 if (g_setEdit.active && !g_setEdit.text.empty()) {
                     SetSettingsSelection(g_setEdit, 0, g_setEdit.text.size());
                 }
@@ -17227,6 +17361,35 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             if (vrow.sub == kSetApplistAdd) {
                 AddLaunchAppEntry(hwnd);
             } else {
+                const D2D1_RECT_F& delR = g_setAppDelRects[hit.row];
+                if (delR.right > delR.left && clientX >= delR.left && clientX <= delR.right &&
+                    clientY >= delR.top && clientY <= delR.bottom) {
+                    // Explicit delete button (was: clear the text + leave).
+                    if (g_setEdit.active && g_setEdit.appList &&
+                        g_setEdit.appIndex == vrow.sub) {
+                        EndSettingsEdit(hwnd, true);
+                    }
+                    std::vector<std::wstring> apps =
+                        SplitAppList(GetSettingsCopy().mediaLaunchCommand);
+                    if (vrow.sub >= 0 && vrow.sub < static_cast<int>(apps.size())) {
+                        apps.erase(apps.begin() + vrow.sub);
+                        std::wstring joined;
+                        for (size_t ai = 0; ai < apps.size(); ++ai) {
+                            if (ai) joined += L"; ";
+                            joined += apps[ai];
+                        }
+                        if (joined.empty()) {
+                            if (!Wh_DeleteValue(L"Set.Modules.LaunchCommand")) {
+                                Wh_Log(L"Settings: failed to clear music apps");
+                            }
+                        } else if (!Wh_SetStringValue(L"Set.Modules.LaunchCommand", joined.c_str())) {
+                            Wh_Log(L"Settings: failed to save music apps");
+                        }
+                        LoadSettings();
+                        g_layoutDirty = true;
+                    }
+                    return true;
+                }
                 BeginAppListEdit(hwnd, virt, vrow.sub);
             }
             return true;
@@ -17242,6 +17405,7 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             g_layoutDirty = true;
             return true;
         }
+        if (!SetRowEnabled(row, GetSettingsCopy())) return true;   // master toggle off
         if (row.kind == SET_TABLIST) {
             const int virtRow = (hit.row >= 0 && hit.row < kSetMaxRows)
                                     ? g_setRowIds[hit.row] : -1;
@@ -17289,7 +17453,28 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             return true;
         }
         if (row.kind == SET_FIELD) {
+            if (row.masked && g_setPassEyeRect.right > g_setPassEyeRect.left &&
+                clientX >= g_setPassEyeRect.left && clientX <= g_setPassEyeRect.right &&
+                clientY >= g_setPassEyeRect.top && clientY <= g_setPassEyeRect.bottom) {
+                g_setPassRevealed = !g_setPassRevealed;
+                g_layoutDirty = true;
+                return true;
+            }
             BeginSettingsEdit(hwnd, virt);
+            return true;
+        }
+        if (row.kind == SET_SEGMENTED) {
+            const int cnt = (hit.row >= 0 && hit.row < kSetMaxRows)
+                                ? g_setSegCounts[hit.row] : 0;
+            for (int si = 0; si < cnt; ++si) {
+                const D2D1_RECT_F& r = g_setSegRects[hit.row][si];
+                if (r.right > r.left && clientX >= r.left && clientX <= r.right &&
+                    clientY >= r.top && clientY <= r.bottom) {
+                    if (si != SetDdCurrent(row.dd)) SetDdApply(row.dd, si);
+                    g_layoutDirty = true;
+                    break;
+                }
+            }
             return true;
         }
         if (row.kind == SET_CHOICE) {
@@ -17302,6 +17487,12 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             return true;
         }
         if (row.kind == SET_SLIDER) {
+            const D2D1_RECT_F& vr = g_setSliderValRects[hit.row];
+            if (vr.right > vr.left && clientX >= vr.left && clientX <= vr.right &&
+                clientY >= vr.top && clientY <= vr.bottom) {
+                BeginSliderValueEdit(hwnd, virt);
+                return true;
+            }
             const D2D1_RECT_F& tr = g_setSliderRects[hit.row];
             if (tr.right > tr.left) {
                 g_setDragging = true;
@@ -17314,30 +17505,32 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
             }
             return true;
         }
-        if (row.kind == SET_STEPPER) {
-            const bool on = GetSettingsCopy().*(row.i) != 0;
-            (void)on;
-            int v = GetSettingsCopy().*(row.i);
-            if (g_setStepMinusRects[hit.row].right > g_setStepMinusRects[hit.row].left &&
-                clientX >= g_setStepMinusRects[hit.row].left &&
-                clientX <= g_setStepMinusRects[hit.row].right &&
-                clientY >= g_setStepMinusRects[hit.row].top &&
-                clientY <= g_setStepMinusRects[hit.row].bottom) {
-                v = static_cast<int>(std::max(row.lo, v - row.stepF));
-            } else if (g_setStepPlusRects[hit.row].right > g_setStepPlusRects[hit.row].left &&
-                       clientX >= g_setStepPlusRects[hit.row].left &&
-                       clientX <= g_setStepPlusRects[hit.row].right &&
-                       clientY >= g_setStepPlusRects[hit.row].top &&
-                       clientY <= g_setStepPlusRects[hit.row].bottom) {
-                v = static_cast<int>(std::min(row.hi, v + row.stepF));
-            } else {
-                return true;   // the row belongs to the stepper; swallow
+        if (row.kind == SET_NUMBER) {
+            const D2D1_RECT_F& rowR = g_setRowRects[hit.row];
+            auto inRect = [&](const D2D1_RECT_F& r) {
+                return r.right > r.left && clientX >= r.left && clientX <= r.right &&
+                       clientY >= r.top && clientY <= r.bottom;
+            };
+            if (inRect(g_setStepMinusRects[hit.row]) || inRect(g_setStepPlusRects[hit.row])) {
+                int v = GetSettingsCopy().*(row.i);
+                if (inRect(g_setStepMinusRects[hit.row])) {
+                    v = static_cast<int>(std::max(row.lo, v - row.stepF));
+                } else {
+                    v = static_cast<int>(std::min(row.hi, v + row.stepF));
+                }
+                const float mul = row.scale != 0.0f ? row.scale : 1.0f;
+                if (!Wh_SetIntValue(row.setKey, static_cast<int>(v * mul))) {
+                    Wh_Log(L"Settings: failed to save %s", row.setKey);
+                }
+                LoadSettings();
+                g_layoutDirty = true;
+                return true;
             }
-            if (!Wh_SetIntValue(row.setKey, static_cast<int>(v * row.scale))) {
-                Wh_Log(L"Settings: failed to save %s", row.setKey);
+            // The field itself: type-to-edit (commit parses + clamps).
+            if (rowR.right > rowR.left &&
+                clientX >= rowR.right - SettingsUiLayout::kCtlInset - 90.0f && clientX <= rowR.right - SettingsUiLayout::kCtlInset - 28.0f) {
+                BeginNumberEdit(hwnd, virt);
             }
-            LoadSettings();
-            g_layoutDirty = true;
             return true;
         }
     }
@@ -17447,6 +17640,7 @@ class SettingsWindow {
     void Hide() {
         if (!visible_) return;
         CommitSettingsEdit(hwnd_, false);
+        g_setPassRevealed = false;
         SetMenuClose();
         g_setDragging = false;
         g_setDragRow = -1;
@@ -17477,12 +17671,20 @@ class SettingsWindow {
         } else if (virt != g_setEdit.rowId) {
             return;
         }
+        if (kSetRows[g_setVRows[virt].def].kind == SET_NUMBER ||
+            kSetRows[g_setVRows[virt].def].kind == SET_SLIDER) return;   // caret stays at end
         const D2D1_RECT_F& row = g_setRowRects[h.row];
         if (row.right <= row.left) return;
         IDWriteTextFormat* tf = idleTextFormat_.Get();
         const std::wstring& t = g_setEdit.text;
-        const float textLeft = row.right - 310.0f + 8.0f;
-        const float availW = std::max(0.0f, (row.right - 4.0f - 6.0f) - textLeft);
+        const float textLeft = row.right - SettingsUiLayout::kCtlInset - 306.0f + 8.0f;
+        float textRight = row.right - SettingsUiLayout::kCtlInset - 6.0f;
+        if (g_setEdit.appList && g_setEdit.appIndex >= 0) {
+            const int appN = static_cast<int>(
+                SplitAppList(GetSettingsCopy().mediaLaunchCommand).size());
+            if (g_setEdit.appIndex < appN) textRight -= 34.0f;
+        }
+        const float availW = std::max(0.0f, textRight - textLeft);
         const float textW = MeasureAdvance(t, tf);
         const float shiftX = Clamp(g_setEdit.scrollX, 0.0f, std::max(0.0f, textW - availW));
         const float target = static_cast<float>(clientX) - textLeft + shiftX;
@@ -17952,7 +18154,7 @@ class SettingsWindow {
 
     static std::wstring SetFormatValue(const SetRowDef& def, float v) {
         wchar_t buf[40] = {};
-        if (def.kind == SET_STEPPER) {
+        if (def.kind == SET_STEPPER || wcscmp(def.unit, L"s") == 0) {
             if (wcscmp(def.unit, L"mb") == 0 && v <= 0.0f) return L"Off";
             if (wcscmp(def.unit, L"s") == 0) {
                 if (v <= 0.0f) return L"Never";
@@ -17963,7 +18165,7 @@ class SettingsWindow {
             return buf;
         }
         if (wcscmp(def.unit, L"%") == 0) {
-            swprintf_s(buf, L"%.0f%%", v);
+            swprintf_s(buf, L"%.0f%%", def.scale != 0.0f ? v * def.scale : v);
         } else if (wcscmp(def.unit, L"px") == 0) {
             swprintf_s(buf, L"%.0f px", v);
         } else if (wcscmp(def.unit, L"x") == 0) {
@@ -18512,7 +18714,8 @@ class SettingsWindow {
                     }
                 }
             }
-            if (hovered) {
+            const bool rowEnabled = SetRowEnabled(def, settings);
+            if (hovered && rowEnabled) {
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(row, 9.0f, 9.0f),
                     AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
@@ -18555,6 +18758,8 @@ class SettingsWindow {
                 }
                 continue;
             }
+            const float savedOpacity = settingsOpacity_;
+            if (!rowEnabled) settingsOpacity_ *= 0.45f;
             const bool modified = SetRowModified(def);
             const bool showLabel = (tablistRow || !applistRow || sub == 0) && labelTf;
             if (modified && showLabel) {
@@ -18615,8 +18820,8 @@ class SettingsWindow {
 
             if (applistRow && sub == kSetApplistAdd) {
                 // "+ Add app": opens an empty entry ready to type into.
-                const D2D1_RECT_F box = D2D1::RectF(row.right - 310.0f, midY - 13.0f,
-                                                    row.right - 4.0f, midY + 13.0f);
+                const D2D1_RECT_F box = D2D1::RectF(row.right - kCtlInset - 306.0f, midY - 13.0f,
+                                                    row.right - kCtlInset, midY + 13.0f);
                 DrawCard(box, 8.0f, false);
                 if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -18650,7 +18855,7 @@ class SettingsWindow {
                     }
                 }
                 const D2D1_RECT_F toggle = D2D1::RectF(
-                    row.right - 30.0f, midY - 11.0f, row.right - 4.0f, midY + 11.0f);
+                    row.right - kCtlInset - 26.0f, midY - 11.0f, row.right - kCtlInset, midY + 11.0f);
                 DrawCard(toggle, 8.0f, false);
                 if (ink) {
                     const float bx = (toggle.left + toggle.right) * 0.5f;
@@ -18672,8 +18877,8 @@ class SettingsWindow {
                 }
             } else if (def.kind == SET_TOGGLE) {
                 const bool on = settings.*(def.b);
-                DrawSetToggle(D2D1::RectF(row.right - 50.0f, midY - 13.0f,
-                                          row.right - 4.0f, midY + 13.0f), on);
+                DrawSetToggle(D2D1::RectF(row.right - kCtlInset - 46.0f, midY - 13.0f,
+                                          row.right - kCtlInset, midY + 13.0f), on);
             } else if (def.kind == SET_FIELD || applistRow) {
                 // Single-line text box: card fill, caret while editing, dots
                 // for a masked value at rest, placeholder when empty. App-list
@@ -18686,8 +18891,13 @@ class SettingsWindow {
                                             ((g_setEdit.defIndex >= 0 &&
                                               g_setVRows[i].def == g_setEdit.defIndex) ||
                                              (g_setEdit.defIndex < 0 && g_setEdit.rowId == i)));
-                const D2D1_RECT_F box = D2D1::RectF(row.right - 310.0f, midY - 13.0f,
-                                                    row.right - 4.0f, midY + 13.0f);
+                D2D1_RECT_F box = D2D1::RectF(row.right - kCtlInset - 306.0f, midY - 13.0f,
+                                              row.right - kCtlInset, midY + 13.0f);
+                // Real app entries leave room for the delete (x) button.
+                const bool appEntry = applistRow && sub >= 0 &&
+                    sub < static_cast<int>(applist.size());
+                if (appEntry) box.right -= 34.0f;
+                g_setPassEyeRect = D2D1_RECT_F{};
                 DrawCard(box, 8.0f, editing);
                 std::wstring text = editing
                                         ? g_setEdit.text
@@ -18695,7 +18905,7 @@ class SettingsWindow {
                                                ? applist[ClampInt(sub, 0,
                                                                   static_cast<int>(applist.size()) - 1)]
                                                : settings.*(def.w));
-                const bool masked = def.masked && !editing;
+                const bool masked = def.masked && !editing && !g_setPassRevealed;
                 std::wstring shown;
                 if (masked && !text.empty()) {
                     shown.assign(std::min<size_t>(text.size(), 14), L'\u2022');
@@ -18730,8 +18940,10 @@ class SettingsWindow {
                     // being cut at the right edge with no way to see or type
                     // past it: an open editor follows the caret, a resting
                     // field shows the tail (the app name identifies it).
+                    const bool eyeShown = def.masked && !editing && !applistRow && !text.empty();
                     const D2D1_RECT_F textBox =
-                        D2D1::RectF(box.left + 8.0f, box.top, box.right - 6.0f, box.bottom);
+                        D2D1::RectF(box.left + 8.0f, box.top,
+                                    box.right - (eyeShown ? 30.0f : 6.0f), box.bottom);
                     const float textW = MeasureAdvance(shown, tf);
                     const float availW = std::max(0.0f, textBox.right - textBox.left);
                     float caretX = 0.0f;
@@ -18811,7 +19023,138 @@ class SettingsWindow {
                     target_->PopAxisAlignedClip();
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
+                if (appEntry) {
+                    const D2D1_RECT_F delR = D2D1::RectF(row.right - kCtlInset - 22.0f, midY - 11.0f,
+                                                           row.right - kCtlInset, midY + 11.0f);
+                    const float dcx = (delR.left + delR.right) * 0.5f;
+                    const bool delHot = (g_setHoverRow == g_setRowCount) &&
+                        g_setMouseX >= delR.left - 2.0f && g_setMouseX <= delR.right + 2.0f &&
+                        g_setMouseY >= midY - 14.0f && g_setMouseY <= midY + 14.0f;
+                    target_->FillEllipse(
+                        D2D1::Ellipse(D2D1::Point2F(dcx, midY), 11.0f, 11.0f),
+                        AcquireBrush(WithAlpha(material_.textTertiary,
+                                               (delHot ? 0.28f : 0.14f) * settingsOpacity_)));
+                    if (ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
+                            material_.textSecondary, (delHot ? 0.95f : 0.85f) * settingsOpacity_))) {
+                        const float xr = 4.5f;
+                        target_->DrawLine(D2D1::Point2F(dcx - xr, midY - xr),
+                                          D2D1::Point2F(dcx + xr, midY + xr), ink, 1.6f);
+                        target_->DrawLine(D2D1::Point2F(dcx - xr, midY + xr),
+                                          D2D1::Point2F(dcx + xr, midY - xr), ink, 1.6f);
+                    }
+                    if (g_setRowCount < kSetMaxRows) {
+                        g_setAppDelRects[g_setRowCount] = ChatHitRect(
+                            D2D1::RectF(std::max(delR.left - 2.0f, pane.left),
+                                        std::max(midY - 14.0f, pane.top),
+                                        std::min(delR.right + 2.0f, pane.right),
+                                        std::min(midY + 14.0f, pane.bottom)), rect);
+                    }
+                } else if (g_setRowCount < kSetMaxRows) {
+                    g_setAppDelRects[g_setRowCount] = D2D1_RECT_F{};
+                }
+                if (def.masked && !editing && !applistRow && !text.empty()) {
+                    const float ecx = box.right - 17.0f;
+                    if (ID2D1SolidColorBrush* ink = AcquireBrush(WithAlpha(
+                            g_setPassRevealed ? material_.textPrimary : material_.textTertiary,
+                            (g_setPassRevealed ? 0.95f : 0.65f) * settingsOpacity_))) {
+                        target_->DrawEllipse(
+                            D2D1::Ellipse(D2D1::Point2F(ecx, midY), 7.0f, 4.5f), ink, 1.5f);
+                        if (g_setPassRevealed) {
+                            target_->FillEllipse(
+                                D2D1::Ellipse(D2D1::Point2F(ecx, midY), 1.8f, 1.8f), ink);
+                        }
+                    }
+                    g_setPassEyeRect = ChatHitRect(
+                        D2D1::RectF(box.right - 28.0f, midY - 11.0f,
+                                    box.right - 6.0f, midY + 11.0f), rect);
+                }
                 paintAnimUntil_ = now + 0.05;   // keep the caret ticking
+            } else if (def.kind == SET_SEGMENTED) {
+                // Segmented control: 2-4 visible options, one click to pick.
+                // Shares the dropdown option tables + SetDdApply save path.
+                const SetChoice* segItems = (def.dd >= 0 &&
+                    def.dd < static_cast<int>(ARRAYSIZE(kSetDds)))
+                        ? kSetDds[def.dd].items : nullptr;
+                const int segCount = segItems ? ClampInt(kSetDds[def.dd].count, 0, 8) : 0;
+                const int segCur = ClampInt(SetDdCurrent(def.dd), 0, std::max(0, segCount - 1));
+                const bool segDots = (def.dd == SET_DD_CALENDARACCENT);
+                float segWidths[8] = {};
+                float segTotalW = 4.0f;   // track padding
+                if (labelTf) {
+                    for (int si = 0; si < segCount; ++si) {
+                        float w = MeasureAdvance(segItems[si].label, labelTf) + 20.0f;
+                        if (segDots) w += 14.0f;   // color dot + gap
+                        segWidths[si] = w;
+                        segTotalW += w + 2.0f;
+                    }
+                    segTotalW -= 2.0f;   // no trailing gap
+                }
+                const float segH = 26.0f;
+                float segX = row.right - kCtlInset - segTotalW;
+                const D2D1_RECT_F segTrack = D2D1::RectF(segX, midY - segH * 0.5f,
+                                                         row.right - kCtlInset, midY + segH * 0.5f);
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(segTrack, 9.0f, 9.0f),
+                    AcquireBrush(WithAlpha(material_.textTertiary,
+                                           0.14f * settingsOpacity_)));
+                const bool segRowHot = (g_setHoverRow == g_setRowCount);
+                if (g_setRowCount < kSetMaxRows) g_setSegCounts[g_setRowCount] = segCount;
+                for (int si = 0; si < segCount; ++si) {
+                    const float sw = segWidths[si] > 0.0f ? segWidths[si] : 60.0f;
+                    const D2D1_RECT_F segR = D2D1::RectF(segX, segTrack.top,
+                                                         segX + sw, segTrack.bottom);
+                    const bool sel = (si == segCur);
+                    const bool hot = segRowHot &&
+                        g_setMouseX >= segR.left && g_setMouseX <= segR.right &&
+                        g_setMouseY >= segR.top && g_setMouseY <= segR.bottom;
+                    if (sel) {
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(
+                                D2D1::RectF(segR.left + 2.0f, segR.top + 2.0f,
+                                            segR.right - 2.0f, segR.bottom - 2.0f), 7.0f, 7.0f),
+                            AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f,
+                                                      0.92f * settingsOpacity_)));
+                    } else if (hot) {
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(
+                                D2D1::RectF(segR.left + 2.0f, segR.top + 2.0f,
+                                            segR.right - 2.0f, segR.bottom - 2.0f), 7.0f, 7.0f),
+                            AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                                   0.07f * settingsOpacity_)));
+                    }
+                    if (g_setRowCount < kSetMaxRows) {
+                        g_setSegRects[g_setRowCount][si] = ChatHitRect(
+                            D2D1::RectF(std::max(segR.left, pane.left),
+                                        std::max(segR.top, pane.top),
+                                        std::min(segR.right, pane.right),
+                                        std::min(segR.bottom, pane.bottom)), rect);
+                    }
+                    if (labelTf) {
+                        float tx = segR.left + 10.0f;
+                        if (segDots) {
+                            D2D1_COLOR_F dotC = material_.accent;
+                            if (si == 0) dotC = Ios::Color(Ios::kRed);
+                            else if (si == 1) dotC = material_.textSecondary;
+                            target_->FillEllipse(
+                                D2D1::Ellipse(D2D1::Point2F(tx + 4.0f, midY), 4.0f, 4.0f),
+                                AcquireBrush(WithAlpha(dotC, 0.95f * settingsOpacity_)));
+                            tx += 14.0f;
+                        }
+                        labelTf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        const D2D1_COLOR_F segInk = sel
+                            ? D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.95f * settingsOpacity_)
+                            : WithAlpha(material_.textSecondary,
+                                        (hot ? 0.95f : 0.80f) * settingsOpacity_);
+                        target_->DrawTextW(segItems[si].label,
+                                           static_cast<UINT32>(wcslen(segItems[si].label)), labelTf,
+                                           D2D1::RectF(tx, segR.top, segR.right - 6.0f, segR.bottom),
+                                           AcquireBrush(segInk),
+                                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        labelTf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    }
+                    segX += sw + 2.0f;
+                }
             } else if (def.kind == SET_CHOICE) {
                 if (def.setKey && wcscmp(def.setKey, L"Set.Themes.AccentColorMode") == 0) {
                     target_->FillRoundedRectangle(
@@ -18831,8 +19174,8 @@ class SettingsWindow {
                     chipW = Clamp(MeasureAdvance(val, labelTf) + 44.0f, 104.0f, 300.0f);
                     if (!ActiveSearchText().empty()) chipW = 146.0f;
                 }
-                const D2D1_RECT_F chip = D2D1::RectF(row.right - 4.0f - chipW, midY - 13.0f,
-                                                     row.right - 4.0f, midY + 13.0f);
+                const D2D1_RECT_F chip = D2D1::RectF(row.right - kCtlInset - chipW, midY - 13.0f,
+                                                     row.right - kCtlInset, midY + 13.0f);
                 target_->FillRoundedRectangle(
                     D2D1::RoundedRect(chip, 9.0f, 9.0f),
                     AcquireBrush(WithAlpha(material_.textTertiary,
@@ -18866,19 +19209,74 @@ class SettingsWindow {
                 const float frac = Clamp((v - def.lo) / std::max(0.001f, def.hi - def.lo),
                                          0.0f, 1.0f);
                 const std::wstring vs = SetFormatValue(def, v);
-                const D2D1_RECT_F track = D2D1::RectF(row.right - kSetSliderW - 58.0f,
+                // SliderField: the value is a 64px box at the control inset;
+                // click it to type an exact value, drag the track otherwise.
+                const D2D1_RECT_F valR = D2D1::RectF(row.right - kCtlInset - 64.0f, midY - 13.0f,
+                                                      row.right - kCtlInset, midY + 13.0f);
+                const D2D1_RECT_F track = D2D1::RectF(valR.left - 6.0f - kSetSliderW,
                                                       midY - 10.0f,
-                                                      row.right - 58.0f, midY + 10.0f);
+                                                      valR.left - 6.0f, midY + 10.0f);
                 DrawSetSlider(track, frac);
+                const bool valEditing = g_setEdit.active && !g_setEdit.appList &&
+                    ((g_setEdit.defIndex >= 0 && g_setVRows[i].def == g_setEdit.defIndex) ||
+                     (g_setEdit.defIndex < 0 && g_setEdit.rowId == i));
+                DrawCard(valR, 8.0f, valEditing);
                 if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    target_->DrawTextW(vs.c_str(), static_cast<UINT32>(vs.size()), tf,
-                                       D2D1::RectF(row.right - 56.0f, row.top,
-                                                   row.right - 4.0f, row.bottom),
-                                       AcquireBrush(WithAlpha(material_.textSecondary,
-                                                              0.9f * settingsOpacity_)),
-                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if (valEditing) {
+                        tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        const std::wstring& et = g_setEdit.text;
+                        const float availW = std::max(0.0f, valR.right - valR.left - 16.0f);
+                        const float textW = MeasureAdvance(et, tf);
+                        const float caretW = MeasureAdvance(
+                            et.substr(0, std::min(g_setEdit.caret, et.size())), tf);
+                        const float shiftN = std::max(0.0f, caretW - availW + 2.0f);
+                        const float textX = valR.left + 8.0f;
+                        target_->PushAxisAlignedClip(valR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        if (g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
+                            const float xa = textX + MeasureAdvance(et.substr(0,
+                                std::min(std::min(g_setEdit.selAnchor, g_setEdit.caret), et.size())), tf) - shiftN;
+                            const float xb = textX + MeasureAdvance(et.substr(0,
+                                std::min(std::max(g_setEdit.selAnchor, g_setEdit.caret), et.size())), tf) - shiftN;
+                            target_->FillRectangle(
+                                D2D1::RectF(std::min(xa, xb), valR.top + 2.0f,
+                                            std::max(xa, xb), valR.bottom - 2.0f),
+                                AcquireBrush(WithAlpha(material_.textPrimary,
+                                                       0.28f * settingsOpacity_)));
+                        }
+                        if (g_setEdit.selectAll) {
+                            target_->FillRectangle(
+                                D2D1::RectF(valR.left + 4.0f, valR.top + 2.0f,
+                                            valR.right - 4.0f, valR.bottom - 2.0f),
+                                AcquireBrush(WithAlpha(material_.textPrimary,
+                                                       0.14f * settingsOpacity_)));
+                        }
+                        target_->DrawTextW(et.c_str(),
+                            static_cast<UINT32>(et.size()), tf,
+                            D2D1::RectF(textX - shiftN, valR.top,
+                                        textX - shiftN + std::max(textW, availW) + 16.0f, valR.bottom),
+                            AcquireBrush(WithAlpha(material_.textPrimary,
+                                                   0.95f * settingsOpacity_)),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        if (std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55) {
+                            const float cx = Clamp(textX + caretW - shiftN,
+                                                   valR.left + 2.0f, valR.right - 2.0f);
+                            target_->DrawLine(D2D1::Point2F(cx, valR.top + 4.0f),
+                                              D2D1::Point2F(cx, valR.bottom - 4.0f),
+                                              AcquireBrush(WithAlpha(material_.textPrimary,
+                                                                     0.9f * settingsOpacity_)),
+                                              1.5f);
+                        }
+                        target_->PopAxisAlignedClip();
+                    } else {
+                        tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                        target_->DrawTextW(vs.c_str(), static_cast<UINT32>(vs.size()), tf,
+                                           D2D1::RectF(valR.left + 2.0f, valR.top,
+                                                       valR.right - 8.0f, valR.bottom),
+                                           AcquireBrush(WithAlpha(material_.textSecondary,
+                                                                  0.9f * settingsOpacity_)),
+                                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
@@ -18902,23 +19300,41 @@ class SettingsWindow {
                                                 std::min(track.right, pane.right),
                                                 std::min(track.bottom, pane.bottom)),
                                     rect);
+                    g_setSliderValRects[g_setRowCount] =
+                        ChatHitRect(D2D1::RectF(std::max(valR.left, pane.left),
+                                                std::max(valR.top, pane.top),
+                                                std::min(valR.right, pane.right),
+                                                std::min(valR.bottom, pane.bottom)),
+                                    rect);
                 }
-            } else if (def.kind == SET_STEPPER) {
-                const int v = settings.*(def.i);
-                const std::wstring vs = SetFormatValue(def, static_cast<float>(v));
-                const D2D1_RECT_F minus = D2D1::RectF(row.right - 116.0f, midY - 11.0f,
-                                                      row.right - 92.0f, midY + 11.0f);
-                const D2D1_RECT_F plus = D2D1::RectF(row.right - 28.0f, midY - 11.0f,
-                                                     row.right - 4.0f, midY + 11.0f);
-                const float mcx = (minus.left + minus.right) * 0.5f;
-                const float pcx = (plus.left + plus.right) * 0.5f;
+            } else if (def.kind == SET_NUMBER) {
+                // NumberField: [nudge-] [exact-value field] [nudge+]. The old
+                // stepper forced ~137 clicks to reach an offset; this takes
+                // typed input (commit parses + clamps) with nudge buttons.
+                const int curVal = settings.*(def.i);
+                const bool editing = g_setEdit.active && !g_setEdit.appList &&
+                    ((g_setEdit.defIndex >= 0 && g_setVRows[i].def == g_setEdit.defIndex) ||
+                     (g_setEdit.defIndex < 0 && g_setEdit.rowId == i));
+                const D2D1_RECT_F minusR = D2D1::RectF(row.right - kCtlInset - 118.0f, midY - 11.0f,
+                                                       row.right - kCtlInset - 96.0f, midY + 11.0f);
+                const D2D1_RECT_F fieldR = D2D1::RectF(row.right - kCtlInset - 90.0f, midY - 13.0f,
+                                                       row.right - kCtlInset - 28.0f, midY + 13.0f);
+                const D2D1_RECT_F plusR = D2D1::RectF(row.right - kCtlInset - 22.0f, midY - 11.0f,
+                                                      row.right - kCtlInset, midY + 11.0f);
+                const float mcx = (minusR.left + minusR.right) * 0.5f;
+                const float pcx = (plusR.left + plusR.right) * 0.5f;
                 const bool stepRowHot = (g_setHoverRow == g_setRowCount);
                 const bool minusHot = stepRowHot &&
-                    g_setMouseX >= row.right - 118.0f && g_setMouseX <= row.right - 90.0f &&
+                    g_setMouseX >= minusR.left - 2.0f && g_setMouseX <= minusR.right + 2.0f &&
                     g_setMouseY >= midY - 14.0f && g_setMouseY <= midY + 14.0f;
                 const bool plusHot = stepRowHot &&
-                    g_setMouseX >= row.right - 30.0f && g_setMouseX <= row.right - 2.0f &&
+                    g_setMouseX >= plusR.left - 2.0f && g_setMouseX <= plusR.right + 2.0f &&
                     g_setMouseY >= midY - 14.0f && g_setMouseY <= midY + 14.0f;
+                if (ID2D1SolidColorBrush* plate = AcquireBrush(WithAlpha(
+                        material_.textTertiary, 0.14f * settingsOpacity_))) {
+                    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, midY), 11.0f, 11.0f), plate);
+                    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pcx, midY), 11.0f, 11.0f), plate);
+                }
                 if (minusHot || plusHot) {
                     ID2D1SolidColorBrush* hov = AcquireBrush(WithAlpha(
                         D2D1::ColorF(1.0f, 1.0f, 1.0f), 0.08f * settingsOpacity_));
@@ -18935,8 +19351,8 @@ class SettingsWindow {
                         material_.textSecondary, ((minusHot || plusHot) ? 0.95f : 0.85f) * settingsOpacity_))) {
                     // minus: a rounded bar (no SymMinus in the set)
                     target_->FillRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(minus.left + 5.0f, midY - 1.3f,
-                                                      minus.right - 5.0f, midY + 1.3f),
+                        D2D1::RoundedRect(D2D1::RectF(mcx - 5.5f, midY - 1.3f,
+                                                      mcx + 5.5f, midY + 1.3f),
                                           1.3f, 1.3f), ink);
                     const float ph = 5.5f;
                     target_->FillRoundedRectangle(
@@ -18948,25 +19364,72 @@ class SettingsWindow {
                                                       pcx + 1.3f, midY + ph),
                                           1.3f, 1.3f), ink);
                 }
+                DrawCard(fieldR, 8.0f, editing);
+                const std::wstring numText = editing ? g_setEdit.text : std::to_wstring(curVal);
                 if (IDWriteTextFormat* tf = idleTextFormat_.Get()) {
-                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    target_->DrawTextW(vs.c_str(), static_cast<UINT32>(vs.size()), tf,
-                                       D2D1::RectF(row.right - 88.0f, row.top,
-                                                   row.right - 32.0f, row.bottom),
-                                       AcquireBrush(WithAlpha(material_.textPrimary,
-                                                              0.9f * settingsOpacity_)),
-                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if (editing) {
+                        tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        const float availW = std::max(0.0f, fieldR.right - fieldR.left - 16.0f);
+                        const float textW = MeasureAdvance(numText, tf);
+                        const float caretW = MeasureAdvance(
+                            numText.substr(0, std::min(g_setEdit.caret, numText.size())), tf);
+                        const float shiftN = std::max(0.0f, caretW - availW + 2.0f);
+                        const float textX = fieldR.left + 8.0f;
+                        target_->PushAxisAlignedClip(fieldR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        if (g_setEdit.hasRangeSel && !g_setEdit.selectAll) {
+                            const float xa = textX + MeasureAdvance(numText.substr(0,
+                                std::min(std::min(g_setEdit.selAnchor, g_setEdit.caret), numText.size())), tf) - shiftN;
+                            const float xb = textX + MeasureAdvance(numText.substr(0,
+                                std::min(std::max(g_setEdit.selAnchor, g_setEdit.caret), numText.size())), tf) - shiftN;
+                            target_->FillRectangle(
+                                D2D1::RectF(std::min(xa, xb), fieldR.top + 2.0f,
+                                            std::max(xa, xb), fieldR.bottom - 2.0f),
+                                AcquireBrush(WithAlpha(material_.textPrimary,
+                                                       0.28f * settingsOpacity_)));
+                        }
+                        if (g_setEdit.selectAll) {
+                            target_->FillRectangle(
+                                D2D1::RectF(fieldR.left + 4.0f, fieldR.top + 2.0f,
+                                            fieldR.right - 4.0f, fieldR.bottom - 2.0f),
+                                AcquireBrush(WithAlpha(material_.textPrimary,
+                                                       0.14f * settingsOpacity_)));
+                        }
+                        target_->DrawTextW(numText.c_str(),
+                            static_cast<UINT32>(numText.size()), tf,
+                            D2D1::RectF(textX - shiftN, fieldR.top,
+                                        textX - shiftN + std::max(textW, availW) + 16.0f, fieldR.bottom),
+                            AcquireBrush(WithAlpha(material_.textPrimary,
+                                                   0.95f * settingsOpacity_)),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        if (std::fmod(std::max(0.0, now - g_setEdit.caretResetAt), 1.0) < 0.55) {
+                            const float cx = Clamp(textX + caretW - shiftN,
+                                                   fieldR.left + 2.0f, fieldR.right - 2.0f);
+                            target_->DrawLine(D2D1::Point2F(cx, fieldR.top + 4.0f),
+                                              D2D1::Point2F(cx, fieldR.bottom - 4.0f),
+                                              AcquireBrush(WithAlpha(material_.textPrimary,
+                                                                     0.9f * settingsOpacity_)),
+                                              1.5f);
+                        }
+                        target_->PopAxisAlignedClip();
+                    } else {
+                        tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        target_->DrawTextW(numText.c_str(),
+                            static_cast<UINT32>(numText.size()), tf, fieldR,
+                            AcquireBrush(WithAlpha(material_.textPrimary,
+                                                   0.95f * settingsOpacity_)),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
                     tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 }
                 if (g_setRowCount < kSetMaxRows) {
                     // Hit rects are enlarged past the glyphs (28px tall,
                     // 4px wider a side); the hover circles match them.
-                    const D2D1_RECT_F minusHit = D2D1::RectF(row.right - 118.0f, midY - 14.0f,
-                                                              row.right - 90.0f, midY + 14.0f);
-                    const D2D1_RECT_F plusHit = D2D1::RectF(row.right - 30.0f, midY - 14.0f,
-                                                             row.right - 2.0f, midY + 14.0f);
+                    const D2D1_RECT_F minusHit = D2D1::RectF(minusR.left - 2.0f, midY - 14.0f,
+                                                             minusR.right + 2.0f, midY + 14.0f);
+                    const D2D1_RECT_F plusHit = D2D1::RectF(plusR.left - 2.0f, midY - 14.0f,
+                                                            plusR.right + 2.0f, midY + 14.0f);
                     g_setStepMinusRects[g_setRowCount] =
                         ChatHitRect(D2D1::RectF(std::max(minusHit.left, pane.left),
                                                 std::max(minusHit.top, pane.top),
@@ -18981,6 +19444,8 @@ class SettingsWindow {
                                     rect);
                 }
             }
+
+            settingsOpacity_ = savedOpacity;
 
             // Publish the visible part only: a half-scrolled row must not
             // extend its click target past the pane (history-row rule).
@@ -19325,8 +19790,19 @@ class SettingsWindow {
                         const int virt = g_setRowIds[h.row];
                         if (virt >= 0 && virt < g_setVRowCount &&
                             (kSetRows[g_setVRows[virt].def].kind == SET_FIELD ||
+                             kSetRows[g_setVRows[virt].def].kind == SET_NUMBER ||
                              (kSetRows[g_setVRows[virt].def].kind == SET_APPLIST &&
                               g_setVRows[virt].sub != kSetApplistAdd))) {
+                            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                            return TRUE;
+                        }
+                        if (virt >= 0 && virt < g_setVRowCount &&
+                            kSetRows[g_setVRows[virt].def].kind == SET_SLIDER &&
+                            h.row >= 0 && h.row < g_setRowCount &&
+                            pt.x >= g_setSliderValRects[h.row].left &&
+                            pt.x <= g_setSliderValRects[h.row].right &&
+                            pt.y >= g_setSliderValRects[h.row].top &&
+                            pt.y <= g_setSliderValRects[h.row].bottom) {
                             SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                             return TRUE;
                         }
@@ -20996,10 +21472,6 @@ class Renderer {
             // composited with the blurred cover at the user's opacity, so the
             // accent is checked against that instead of the flat pill colour.
             D2D1_COLOR_F contrastBg = settings.pillBgColor;
-            if (settings.adaptiveText && artBackdropShown_ && artLumRaw_ >= 0.0f) {
-                contrastBg = MixColor(settings.pillBgColor, artAvgColor_,
-                                      Clamp(settings.artBackdropOpacity, 0.0f, 1.0f));
-            }
             targetAccent = EnsureContrastAgainstBackground(targetAccent, contrastBg);
         }
 
@@ -21044,17 +21516,8 @@ class Renderer {
         pillBgColor_ = settings.pillBgColor;
         frameArt_ = artLive ? state.media.art : PixelsRef{};
 
-        // Adaptive text (vibrancy). The effective background is the pill colour
-        // composited with the blurred cover at the user's opacity; its luminance
-        // is eased (~120ms tau) so a track change never snaps the text colour.
-        // Above 0.45 the surface reads as light, so text flips to near-black and
-        // the muted ramp follows. Gated to frames where the backdrop is showing,
-        // so the collapsed pill (plain black) always keeps its light text.
-        // Adaptive text luminance is disabled: the island always uses the absolute
-        // configured text colors.
-        adaptiveTextActive_ = false;
 
-        D2D1_COLOR_F tintColor = D2D1::ColorF(0.010f, 0.010f, 0.012f, settings.tintOpacity);
+        D2D1_COLOR_F tintColor = D2D1::ColorF(0.010f, 0.010f, 0.012f, 0.72f);
         if (!tintBrush_) target_->CreateSolidColorBrush(tintColor, &tintBrush_);
         else tintBrush_->SetColor(tintColor);
 
@@ -21369,7 +21832,7 @@ class Renderer {
         // Light surfaces need dark scrims/edges, dark surfaces need light ones.
         // Adaptive text over a bright cover counts as a light surface, so the
         // whole token set (scrims, hairlines, text) flips together coherently.
-        const bool onDark = !adaptiveTextActive_ && RelativeLuminance(t.base) < 0.45;
+        const bool onDark = RelativeLuminance(t.base) < 0.45;
         t.onDark = onDark;
 
         const D2D1_COLOR_F white = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
@@ -21641,34 +22104,6 @@ class Renderer {
     // A wide, very soft accent wash bled in from the top of the surface. Driven
     // by the album-art accent, this is what makes the media surface feel alive
     // without tinting the whole pill.
-    void FillAccentBloom(D2D1_RECT_F rect, float radius, float strength,
-                         const Settings& settings) {
-        if (strength <= 0.01f) {
-            return;
-        }
-
-        const float w = rect.right - rect.left;
-        const float h = rect.bottom - rect.top;
-        if (w <= 2.0f || h <= 2.0f) {
-            return;
-        }
-
-        // Only the accent colour is baked into the stops. Strength is brush opacity, so
-        // the gradient is rebuilt only while the accent is actually changing colour.
-        const D2D1_COLOR_F a = material_.accent;
-        const D2D1_GRADIENT_STOP stops[2] = {
-            {0.0f, D2D1::ColorF(a.r, a.g, a.b, 1.0f)},
-            {1.0f, D2D1::ColorF(a.r, a.g, a.b, 0.0f)},
-        };
-        const D2D1_POINT_2F center = D2D1::Point2F((rect.left + rect.right) * 0.5f, rect.top);
-        ID2D1RadialGradientBrush* brush =
-            UseRadialGradient(bloomGrad_, stops, 2, center, w * 0.75f, h * 1.15f);
-        if (!brush) {
-            return;
-        }
-        brush->SetOpacity(Clamp(strength * settingsOpacity_, 0.0f, 1.0f));
-        FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, brush, notchFlare_);
-    }
 
     // Rounded inner card used by every dashboard, so panels across the media,
     // calendar, clipboard and hardware surfaces match exactly.
@@ -22014,12 +22449,10 @@ class Renderer {
             artBackdropShown_ = false;
             return;
         }
-        // The blurred album-art backdrop belongs to the music player only. On any
-        // other expanded tab (home/calendar/clipboard/stats) keep the plain surface.
-        if (NormalizedTabIndex(settings) != MediaTabIndex(settings)) {
-            artBackdropShown_ = false;
-            return;
-        }
+        // The blurred album-art backdrop fills every expanded surface (the
+        // media tab and all others) whenever artwork is playing. The height
+        // fade below keeps it off the collapsed pill, and frames without art
+        // already returned above with the plain surface.
         const float contentH = (rect.bottom - rect.top) / std::max(0.05f, settings.sizeScale);
         const float reveal = SmoothStep01((contentH - MediaLayout::kExpandedMinHeight) / 60.0f);
         const float alpha = settings.artBackdropOpacity * reveal * settingsOpacity_;
@@ -22081,14 +22514,6 @@ class Renderer {
                              settings);
         }
 
-        // Bloom is its own setting. Gating it on depth shading meant raising
-        // Accent bloom did nothing unless a second, unrelated option was on.
-        if (settings.accentBloom > 0.0f) {
-            const float bloom = (kind == IslandKind::Media) ? 0.115f
-                                : (kind == IslandKind::Idle) ? 0.055f
-                                                             : 0.075f;
-            FillAccentBloom(rect, radius, bloom * settings.accentBloom, settings);
-        }
 
         if (settings.contourBorderMode != ContourBorderMode::Borderless && settings.contourBorderEnabled) {
             D2D1_COLOR_F borderColor = settings.contourBorderColor;
@@ -24785,7 +25210,7 @@ class Renderer {
         // over it, so the dock composites those two into one solid fill (it has no
         // depth/bloom of its own -- it is a control strip, not a surface).
         D2D1_COLOR_F pillColor = D2D1::ColorF(0.010f, 0.010f, 0.012f,
-                                             Clamp(settings.tintOpacity, 0.0f, 1.0f));
+                                             0.72f);
         {
             // Order matters and it is the card's order: scrim first, then the
             // user background over it. Compositing them the other way round put
@@ -25111,12 +25536,45 @@ class Renderer {
         // Slightly above the geometric middle: the button row pulls the eye
         // down, so a perfectly centred number reads low.
         const D2D1_RECT_F sessionHeroBox =
-            D2D1::RectF(L, T + kTitleY + kTitleH + 2.0f, R, T + kBtnY - 30.0f);
+            D2D1::RectF(L, T + kTitleY + kTitleH + 2.0f + kMetaH, R, T + kBtnY - 30.0f);
         const D2D1_RECT_F heroBox = D2D1::RectF(
             L,
             restHeroBox.top + (sessionHeroBox.top - restHeroBox.top) * sessionMix,
             R,
             restHeroBox.bottom + (sessionHeroBox.bottom - restHeroBox.bottom) * sessionMix);
+
+        // Started-at line (user request): start clock | total length,
+        // small, 70% white, above the hero while a session exists.
+        if (active && timer.startedAtWall > 0.0 && sessionMix > 0.01f) {
+            const __time64_t startEpoch = static_cast<__time64_t>(timer.startedAtWall);
+            if (tm stm{};
+                _localtime64_s(&stm, &startEpoch) == 0) {
+                SYSTEMTIME st{};
+                st.wYear = static_cast<WORD>(stm.tm_year + 1900);
+                st.wMonth = static_cast<WORD>(stm.tm_mon + 1);
+                st.wDay = static_cast<WORD>(stm.tm_mday);
+                st.wHour = static_cast<WORD>(stm.tm_hour);
+                st.wMinute = static_cast<WORD>(stm.tm_min);
+                st.wSecond = static_cast<WORD>(stm.tm_sec);
+                const std::wstring startText = FormatIslandTime(
+                    st, settings.clockFollowSystem, settings.use24HourClock, false);
+                wchar_t totalBuf[32] = {};
+                swprintf_s(totalBuf, L"%d:%02d", timer.totalSeconds / 60, timer.totalSeconds % 60);
+                const std::wstring meta = startText + L" | " + totalBuf;
+                if (IDWriteTextFormat* mf = smallTextFormat_.Get()) {
+                    mf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    mf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    target_->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), mf,
+                                       D2D1::RectF(L, T + kTitleY + kTitleH + 2.0f,
+                                                   R, T + kTitleY + kTitleH + 2.0f + kMetaH),
+                                       AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
+                                                              0.70f * sessionMix * settingsOpacity_)),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    mf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    mf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                }
+            }
+        }
         if (IDWriteTextFormat* tf = timerHeroFormat_ ? timerHeroFormat_.Get()
                                                      : hugeTextFormat_.Get()) {
             // The shared DWrite formats keep the alignment of whichever tab
@@ -27540,24 +27998,6 @@ class Renderer {
                             D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
                                               ClipboardLayout::kCardRadius),
                             depth);
-                    }
-                    if (settings.accentBloom > 0.0f) {
-                        const D2D1_COLOR_F ac = material_.accent;
-                        const D2D1_GRADIENT_STOP kBloomStops[2] = {
-                            {0.0f, D2D1::ColorF(ac.r, ac.g, ac.b, 1.0f)},
-                            {1.0f, D2D1::ColorF(ac.r, ac.g, ac.b, 0.0f)},
-                        };
-                        if (ID2D1LinearGradientBrush* bloom = UseLinearGradient(
-                                clipBloomGrad_, kBloomStops, 2,
-                                D2D1::Point2F(cardLeft, cardsTop),
-                                D2D1::Point2F(cardLeft, cardsTop + cardH * 0.62f))) {
-                            bloom->SetOpacity(Clamp(0.115f * settings.accentBloom, 0.0f, 1.0f) *
-                                              settingsOpacity_);
-                            target_->FillRoundedRectangle(
-                                D2D1::RoundedRect(card, ClipboardLayout::kCardRadius,
-                                                  ClipboardLayout::kCardRadius),
-                                bloom);
-                        }
                     }
                 }
                 if (cm->value > 0.004f) {
@@ -32190,7 +32630,6 @@ class Renderer {
     // frames where the backdrop is actually painted (i.e. the island is expanded).
     float artLumRaw_ = -1.0f;
     D2D1_COLOR_F artAvgColor_ = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
-    bool adaptiveTextActive_ = false;
     bool artBackdropShown_ = false;
     float artBackdropAlpha_ = 0.0f;
     ComPtr<ID2D1Bitmap> notificationIconBitmap_;
