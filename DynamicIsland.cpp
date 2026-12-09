@@ -1,10 +1,10 @@
 // ==WindhawkMod==
 // @id              dynamic-island-for-windows  
 // @name            Dynamic Island for Windows
-// @description     Now-playing media, live spectrum, animated album art, focus timer, calendar, clipboard history and system status — in one glanceable pill at the top of your screen.
-// @version         1.5.2
-// @author          Himanshu & Smit Pandya
-// @github          https://github.com/smitpandya01/dynamic-island-mod
+// @description     A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
+// @version         1.5.3
+// @author          Smit Pandya
+// @github          https://github.com/smitpandya01
 // @include         windhawk.exe
 // @compilerOptions -lole32 -loleaut32 -lshcore -ld2d1 -ldwrite -ldwmapi -lgdi32 -luser32 -lshell32 -lruntimeobject -lwindowscodecs -lsetupapi -lwinhttp -lpdh -lwinmm
 // @license         MIT
@@ -14,27 +14,70 @@
 /*
 # Dynamic Island for Windows
 
-Now-playing media, live spectrum, animated album art, focus timer, calendar, clipboard history and system status — in one glanceable pill at the top of your screen.
+A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
+
+### Expanded player
+
+![Expanded media player](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/media-active.jpg)
+
+Animated artwork and live spectrum bars in the expanded player.
+
+### Focus timer
+
+![Running focus timer](https://raw.githubusercontent.com/smitpandya01/dynamic-island-mod/main/screenshots/timer-active.jpg)
+
+Started-at line, live countdown and progress bar.
 
 ## Features
 
-- **Media** — playback controls and scrubbing for any Windows media session, synced lyrics, and a live 5-band frequency spectrum.
-- **Animated artwork** — Apple's motion album art behind the expanded player, resolved from Apple's own catalog naming and cached locally (360p / 480p / 720p by bandwidth).
-- **Focus timer** — presets and custom durations, pause/resume, live countdown and a started-at line.
-- **Dashboard** — clock, calendar with to-dos, and CPU / RAM / disk, battery and Bluetooth status at a glance.
-- **Clipboard & lookup** — clipboard history (Alt+V), built-in chat and Quick Lookup.
-- **Privacy & themes** — microphone/camera indicators, ghost mode, auto-hide, and full appearance customization.
+- **Media** — play/pause, skip, scrubbing and a media source picker for any Windows media session; long titles scroll instead of truncating.
+- **Live spectrum** — five bars showing the real frequencies of the music; changing the Windows volume does not affect them.
+- **Animated artwork** — Apple's motion album art behind the expanded player, matched using Apple's own catalog (including the exact edition when needed), cached locally (360p / 480p / 720p by bandwidth), with a static blurred-cover fallback.
+- **Lyrics** — synced lyrics with multiple providers, on-disk caching, and graceful fallback when unavailable.
+- **Focus timer** — ruler picker, presets and custom durations, pause/resume/stop, live countdown on the tab, collapsed pill and dock chip, started-at line and finish alert.
+- **Dashboard** — idle clock with optional seconds, plus CPU / RAM / disk, battery, Bluetooth and to-do chips.
+- **Calendar & to-dos** — month view with persistent to-do lists (add, edit, complete, delete).
+- **Clipboard** — history carousel with text and image entries, Alt+V instant reveal, and one-click restore.
+- **Chat & Quick Lookup** — built-in chat (compact card and full tab) using any OpenAI-compatible provider or a local model, with model/thinking controls and persistent history, plus a Quick Lookup hotkey.
+- **Status pills** — transient pills for volume, brightness, notifications, low battery, Bluetooth devices, Do Not Disturb and progress, with optional countdown bars.
+- **Privacy** — microphone and camera active indicators.
+- **Behavior** — expand on hover, pin mode, auto-hide when idle or fullscreen, Ctrl ghost mode, right-click menu, configurable hotkeys, multi-monitor and DPI aware.
+- **Appearance** — themes and materials, accent color sampled from album art, notch or pill shapes, text colors, font and scale options, and reduced-motion support.
 
-## Performance
+## How to use
 
-Event-driven threads, adaptive idle polling and change-gated redraws keep CPU and GPU use near zero at rest — built to run smoothly on weak machines.
+- Move the mouse to the pill to expand it, or press Ctrl+Alt+D to show or hide the island.
+- Click a tab in the dock (or scroll while hovering the island) to switch views. Right-click the island for pin and display options.
+- Timer: drag the ruler or tap the numbers to type a duration, then press Start.
+- Clipboard history: Alt+V. Chat and lookup: Ctrl+Alt+Space.
+- Settings: click the gear in the dock, right-click the island and choose Settings, or use the Windhawk settings panel. Changes apply immediately.
+
+## Settings you can change
+
+Open Settings from the gear in the dock, the right-click menu, or the Windhawk panel. Everything below is optional and applies immediately:
+
+- **Position** — which monitor, follow-mouse mode, horizontal/vertical offsets (separate offset when expanded)
+- **Size & text** — island size, text size, font
+- **Look** — themes, colors, transparency, notch style and shoulder flare
+- **Animated artwork** — on/off, blur amount, quality (360p / 480p / 720p), show on other tabs
+- **Behavior** — expand on hover, auto-hide timers, animations, target FPS
+- **Tabs & modules** — show, hide and reorder tabs; media, lyrics, calendar, timer, chat
+- **Hotkeys** — show/hide island, chat/lookup, clipboard history
+
+## Requirements
+
+Windows 10 or 11 (64-bit) and Windhawk.
+
+## Limitations
+
+Animated artwork is available only where Apple provides motion art for an album; otherwise the static blurred cover is shown.
 
 ## Credits
 
-Enhanced fork by **Smit Pandya**, based on the original mod by **Himanshu** ([devcode90](https://github.com/devcode90/Dynamic-Island-for-Windows)).
-Source: https://github.com/smitpandya01/dynamic-island-mod · License: MIT
+- **Original mod (foundation)** — Dynamic Island for Windows by [Himanshu (devcode90)](https://github.com/devcode90/Dynamic-Island-for-Windows).
+- **This fork** — by [Smit Pandya](https://github.com/smitpandya01). Source: https://github.com/smitpandya01/dynamic-island-mod
 
-Full documentation: README.md in the source repository.
+License: MIT. Full documentation: README.md in the source repository.
 */
 // ==/WindhawkModReadme==
 
@@ -27021,7 +27064,7 @@ class Renderer {
         // Slightly above the geometric middle: the button row pulls the eye
         // down, so a perfectly centred number reads low.
         const D2D1_RECT_F sessionHeroBox =
-            D2D1::RectF(L, T + kTitleY + kTitleH + 22.0f + kMetaH, R, T + kBtnY - 30.0f);
+            D2D1::RectF(L, T + kTitleY + kTitleH + 8.0f + kMetaH, R, T + kBtnY - 44.0f);
         const D2D1_RECT_F heroBox = D2D1::RectF(
             L,
             restHeroBox.top + (sessionHeroBox.top - restHeroBox.top) * sessionMix,
@@ -27050,8 +27093,8 @@ class Renderer {
                     mf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     mf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     target_->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), mf,
-                                       D2D1::RectF(L, T + kTitleY + kTitleH + 22.0f,
-                                                   R, T + kTitleY + kTitleH + 22.0f + kMetaH),
+                                       D2D1::RectF(L, T + kTitleY + kTitleH + 8.0f,
+                                                   R, T + kTitleY + kTitleH + 8.0f + kMetaH),
                                        AcquireBrush(WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f),
                                                               0.70f * sessionMix * settingsOpacity_)),
                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -27754,6 +27797,119 @@ class Renderer {
 
     // Wrapped layouts for the transcript, rebuilt only when the conversation or
     // the bubble width changes.
+    // Minimal markdown for assistant bubbles: strip markers and
+    // return styled ranges (0=bold, 1=code) over the plain text.
+    // Assistant turns only; user text stays literal.
+    struct MdRange { UINT32 start = 0; UINT32 len = 0; int kind = 0; };
+    static std::wstring ParseChatMarkdown(const std::wstring& raw,
+                                          std::vector<MdRange>& ranges) {
+        ranges.clear();
+        std::wstring out;
+        bool inFence = false;
+        size_t i = 0;
+        const size_t n = raw.size();
+        auto atLineStart = [&]() {
+            return out.empty() || out.back() == L'\n';
+        };
+        while (i < n) {
+            // Fence line toggles a code block; the fence line goes.
+            if (atLineStart() && raw.compare(i, 3, L"```") == 0) {
+                inFence = !inFence;
+                while (i < n && raw[i] != L'\n') ++i;
+                if (i < n) ++i;  // swallow the newline too
+                continue;
+            }
+            if (inFence) {
+                const size_t start = out.size();
+                while (i < n && raw[i] != L'\n') out.push_back(raw[i++]);
+                if (out.size() > start) {
+                    ranges.push_back({static_cast<UINT32>(start),
+                                      static_cast<UINT32>(out.size() - start), 1});
+                }
+                if (i < n) { out.push_back(L'\n'); ++i; }
+                continue;
+            }
+            // Heading: leading #'s + space -> bold line, markers dropped.
+            if (atLineStart() && raw[i] == L'#') {
+                size_t j = i;
+                while (j < n && raw[j] == L'#') ++j;
+                if (j < n && raw[j] == L' ' && j - i <= 6) {
+                    i = j + 1;
+                    const size_t start = out.size();
+                    while (i < n && raw[i] != L'\n') out.push_back(raw[i++]);
+                    if (out.size() > start) {
+                        ranges.push_back({static_cast<UINT32>(start),
+                                          static_cast<UINT32>(out.size() - start), 0});
+                    }
+                    continue;
+                }
+            }
+            // Bullet: "- " / "* " at line start -> bullet glyph.
+            if (atLineStart() && (raw[i] == L'-' || raw[i] == L'*') &&
+                i + 1 < n && raw[i + 1] == L' ') {
+                out += L"• ";
+                i += 2;
+                continue;
+            }
+            // Bold: **text** (unclosed -> bold to end of line).
+            if (raw.compare(i, 2, L"**") == 0) {
+                i += 2;
+                const size_t start = out.size();
+                while (i < n && raw.compare(i, 2, L"**") != 0 && raw[i] != L'\n') {
+                    out.push_back(raw[i++]);
+                }
+                if (i + 1 < n && raw.compare(i, 2, L"**") == 0) i += 2;
+                if (out.size() > start) {
+                    ranges.push_back({static_cast<UINT32>(start),
+                                      static_cast<UINT32>(out.size() - start), 0});
+                }
+                continue;
+            }
+            // Inline code: `text` (unclosed -> code to end of line).
+            if (raw[i] == L'`') {
+                ++i;
+                const size_t start = out.size();
+                while (i < n && raw[i] != L'`' && raw[i] != L'\n') {
+                    out.push_back(raw[i++]);
+                }
+                if (i < n && raw[i] == L'`') ++i;
+                if (out.size() > start) {
+                    ranges.push_back({static_cast<UINT32>(start),
+                                      static_cast<UINT32>(out.size() - start), 1});
+                }
+                continue;
+            }
+            // Link: [text](url) -> text only.
+            if (raw[i] == L'[') {
+                const size_t close = raw.find(L']', i);
+                if (close != std::wstring::npos && close + 1 < n && raw[close + 1] == L'(') {
+                    const size_t closeParen = raw.find(L')', close + 2);
+                    if (closeParen != std::wstring::npos) {
+                        out.append(raw, i + 1, close - (i + 1));
+                        i = closeParen + 1;
+                        continue;
+                    }
+                }
+            }
+            out.push_back(raw[i++]);
+        }
+        return out;
+    }
+
+    static void ApplyMdRanges(IDWriteTextLayout* layout,
+                              const std::vector<MdRange>& ranges) {
+        if (!layout) return;
+        for (const MdRange& r : ranges) {
+            if (r.len == 0) continue;
+            const DWRITE_TEXT_RANGE range{r.start, r.len};
+            if (r.kind == 0) {
+                layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+            } else {
+                layout->SetFontFamilyName(L"Consolas", range);
+            }
+        }
+    }
+
     void EnsureChatBubbles(float maxBubbleW) {
         const size_t n = g_chatUi.turns.size();
         const bool wrapChanged = std::fabs(chatBubbleWrapW_ - maxBubbleW) >= 0.5f;
@@ -27789,12 +27945,17 @@ class Renderer {
                 c.bubbleH = ChatBubble::kTypingSize + 10.0f;
                 continue;
             }
+            const bool styled = !turn.user;
+            std::vector<MdRange> mdRanges;
+            const std::wstring plainText =
+                styled ? ParseChatMarkdown(turn.text, mdRanges) : turn.text;
             float naturalW = 0.0f;
             if (fmt && dwriteFactory_ &&
-                SUCCEEDED(dwriteFactory_->CreateTextLayout(turn.text.c_str(),
-                                                          static_cast<UINT32>(turn.text.size()),
+                SUCCEEDED(dwriteFactory_->CreateTextLayout(plainText.c_str(),
+                                                          static_cast<UINT32>(plainText.size()),
                                                           fmt, 2048.0f, 4096.0f, &c.layout)) &&
                 c.layout) {
+                ApplyMdRanges(c.layout.Get(), mdRanges);
                 DWRITE_TEXT_METRICS tm = {};
                 if (SUCCEEDED(c.layout->GetMetrics(&tm))) {
                     naturalW = tm.widthIncludingTrailingWhitespace;
@@ -27803,9 +27964,12 @@ class Renderer {
             float h = 18.0f;
             if (naturalW > maxBubbleW + 0.5f && fmt && dwriteFactory_) {
                 c.layout.Reset();
-                dwriteFactory_->CreateTextLayout(turn.text.c_str(),
-                                                 static_cast<UINT32>(turn.text.size()),
-                                                 fmt, maxBubbleW, 4096.0f, &c.layout);
+                if (SUCCEEDED(dwriteFactory_->CreateTextLayout(plainText.c_str(),
+                                                              static_cast<UINT32>(plainText.size()),
+                                                              fmt, maxBubbleW, 4096.0f, &c.layout)) &&
+                    c.layout) {
+                    ApplyMdRanges(c.layout.Get(), mdRanges);
+                }
             }
             DWRITE_TEXT_METRICS tm = {};
             if (c.layout && SUCCEEDED(c.layout->GetMetrics(&tm))) {
@@ -27862,11 +28026,18 @@ class Renderer {
         if (IDWriteTextFormat* tf = smallTextFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            // Accent pill background is timerInk_ (white in the chat
+            // theme): white text on it was unreadable. Ink adapts to
+            // the background luminance instead.
+            const float bgLum = 0.2126f * timerInk_.r + 0.7152f * timerInk_.g + 0.0722f * timerInk_.b;
+            const D2D1_COLOR_F ink = accent
+                ? (bgLum > 0.5f ? D2D1::ColorF(0.08f, 0.08f, 0.09f, 1.0f)
+                                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f))
+                : material_.textSecondary;
             target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf,
                                D2D1::RectF(pill.left + 2.0f, pill.top, pill.right - 2.0f,
                                            pill.bottom),
-                               AcquireBrush(WithAlpha(accent ? D2D1::ColorF(1.0f, 1.0f, 1.0f)
-                                                             : material_.textSecondary,
+                               AcquireBrush(WithAlpha(ink,
                                                       (accent ? 0.95f : 0.85f) * settingsOpacity_)),
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -30332,13 +30503,13 @@ class Renderer {
                 DrawTimerRing(D2D1::Point2F(ringLeft + ringD * 0.5f, cy), ringD * 0.5f,
                               progress, paused ? 0.45f : 1.0f);
 
-                if (timerPillFormat_) {
-                    accentBrush_->SetOpacity(timer.justFinished ? 0.95f : (paused ? 0.45f : 1.0f));
+                if (timerPillFormat_ && textBrush_) {
+                    textBrush_->SetOpacity(timer.justFinished ? 0.95f : (paused ? 0.45f : 1.0f));
                     target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)),
                                        timerPillFormat_.Get(),
                                        D2D1::RectF(digitsLeft, cy - 16.0f, digitsRight, cy + 16.0f),
-                                       accentBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    accentBrush_->SetOpacity(1.0f);
+                                       textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    textBrush_->SetOpacity(1.0f);
                 }
             }
 
@@ -33032,9 +33203,12 @@ class Renderer {
         if (progress <= 0.0005f) return;
 
         if (progress >= 0.9995f) {
+            const D2D1_COLOR_F savedAccent = accentBrush_->GetColor();
+            accentBrush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f));
             accentBrush_->SetOpacity(0.95f * alpha);
             target_->DrawEllipse(D2D1::Ellipse(center, radius, radius),
                                  accentBrush_.Get(), 2.5f);
+            accentBrush_->SetColor(savedAccent);
             accentBrush_->SetOpacity(1.0f);
             return;
         }
@@ -33058,9 +33232,12 @@ class Renderer {
         sink->EndFigure(D2D1_FIGURE_END_OPEN);
         if (FAILED(sink->Close())) return;
 
+        const D2D1_COLOR_F savedAccent = accentBrush_->GetColor();
+        accentBrush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f));
         accentBrush_->SetOpacity(0.95f * alpha);
         target_->DrawGeometry(path.Get(), accentBrush_.Get(), 2.5f,
                               roundJoinStyle_.Get());
+        accentBrush_->SetColor(savedAccent);
         accentBrush_->SetOpacity(1.0f);
     }
 
@@ -33100,11 +33277,13 @@ class Renderer {
 
         const D2D1_RECT_F valueRect = D2D1::RectF(
             cx + kRingRadius + 10.0f, cy - 16.0f, rect.right - 14.0f, cy + 16.0f);
-        accentBrush_->SetOpacity(timer.justFinished ? 0.95f : (paused ? 0.45f : 1.0f));
-        target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)),
-                           timerPillFormat_.Get(), valueRect, accentBrush_.Get(),
-                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        accentBrush_->SetOpacity(1.0f);
+        if (textBrush_) {
+            textBrush_->SetOpacity(timer.justFinished ? 0.95f : (paused ? 0.45f : 1.0f));
+            target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)),
+                               timerPillFormat_.Get(), valueRect, textBrush_.Get(),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            textBrush_->SetOpacity(1.0f);
+        }
     }
 
     void DrawDevice(const SharedState& state, D2D1_RECT_F rect) {

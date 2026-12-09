@@ -1033,6 +1033,29 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### v1.5.3: professional header/readme + screenshots, timer/chat polish (compile 0/0)
+- Header restructured to Windhawk conventions after research:
+  one-sentence @description, @author Smit Pandya, @github =
+  profile URL; readme = intro, gallery (title/image/description),
+  features, requirements, installation, how-to-use, settings you
+  can change, performance, limitations, credits (foundation:
+  Himanshu original; fork: Smit Pandya). Extended feature list
+  verified against this doc + settings groups; hotkey defaults
+  verified in YAML (Ctrl+Alt+D, Ctrl+Alt+Space, Alt+V).
+- 18 user screenshots in screenshots/ (kebab-case renamed),
+  wired into README.md/README_full.md galleries; cpp readme
+  carries media-active + timer-active hero shots via raw URLs.
+- Timer session group moved up 14px (meta offset 22->8, hero box
+  bottom follows; box height/fit scale unchanged).
+- Collapsed timer ring + digits now white (both pills) instead
+  of the album-sampled accent; accent restored after ring draw.
+- Chat markdown v1 for assistant bubbles: **bold**, inline and
+  fenced code (Consolas ranges), # headings, -/* bullets,
+  [text](url); unclosed markers style to end of line; user
+  turns literal. Latest pill ink now luminance-adaptive (dark
+  text on light pill; was white-on-white).
+- @version 1.5.2 -> 1.5.3.
+
 ### v1.5.2: header polish (compile 0/0)
 - Rewrote @description (store-style single line) and the in-mod
   readme stub (structured: intro, features, performance, credits)
