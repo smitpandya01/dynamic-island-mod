@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              dynamic-island-for-windows  
 // @name            Dynamic Island for Windows
-// @description     A glanceable status island for Windows: media, calendar, hardware, and more in one quiet black pill. Enhanced fork: animated Apple artwork, live spectrum, focus timer.
-// @version         1.5.1
+// @description     Now-playing media, live spectrum, animated album art, focus timer, calendar, clipboard history and system status — in one glanceable pill at the top of your screen.
+// @version         1.5.2
 // @author          Himanshu & Smit Pandya
 // @github          https://github.com/smitpandya01/dynamic-island-mod
 // @include         windhawk.exe
@@ -14,14 +14,27 @@
 /*
 # Dynamic Island for Windows
 
-A glanceable status island for Windows: media, calendar, hardware, and more in one quiet black pill.
+Now-playing media, live spectrum, animated album art, focus timer, calendar, clipboard history and system status — in one glanceable pill at the top of your screen.
 
-Forked from Himanshu's original mod and pushed to the next level nobody imagined: animated Apple motion artwork resolved via Apple's own catalog naming, a true live 5-band frequency spectrum, focus timer with started-at line, synced lyrics, clipboard history, calendar + to-dos, chat and Quick Lookup — all tuned to run smooth on weak machines.
+## Features
 
-Enhanced fork: https://github.com/smitpandya01/dynamic-island-mod
-Original mod: https://github.com/devcode90/Dynamic-Island-for-Windows
+- **Media** — playback controls and scrubbing for any Windows media session, synced lyrics, and a live 5-band frequency spectrum.
+- **Animated artwork** — Apple's motion album art behind the expanded player, resolved from Apple's own catalog naming and cached locally (360p / 480p / 720p by bandwidth).
+- **Focus timer** — presets and custom durations, pause/resume, live countdown and a started-at line.
+- **Dashboard** — clock, calendar with to-dos, and CPU / RAM / disk, battery and Bluetooth status at a glance.
+- **Clipboard & lookup** — clipboard history (Alt+V), built-in chat and Quick Lookup.
+- **Privacy & themes** — microphone/camera indicators, ghost mode, auto-hide, and full appearance customization.
 
-Full feature list: README_full.md in the fork repo.
+## Performance
+
+Event-driven threads, adaptive idle polling and change-gated redraws keep CPU and GPU use near zero at rest — built to run smoothly on weak machines.
+
+## Credits
+
+Enhanced fork by **Smit Pandya**, based on the original mod by **Himanshu** ([devcode90](https://github.com/devcode90/Dynamic-Island-for-Windows)).
+Source: https://github.com/smitpandya01/dynamic-island-mod · License: MIT
+
+Full documentation: README.md in the source repository.
 */
 // ==/WindhawkModReadme==
 

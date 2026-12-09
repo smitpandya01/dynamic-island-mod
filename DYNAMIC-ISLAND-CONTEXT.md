@@ -1033,6 +1033,13 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - clang `-fsyntax-only` 0 errors / 0 warnings; CRLF = 0. Patch scripts
   `fix_calendar_fix4.py`, `fix_calendar_caret_layout.py`.
 
+### v1.5.2: header polish (compile 0/0)
+- Rewrote @description (store-style single line) and the in-mod
+  readme stub (structured: intro, features, performance, credits)
+  after user feedback that v1.5.1 text was unprofessional.
+  @version 1.5.1 -> 1.5.2. Metadata only. Patch script
+  `fix_header_polish.py`.
+
 ### v1.5.1: header fork credit + repo links (compile 0/0)
 - @author now "Himanshu & Smit Pandya" (original author + fork),
   @github and both UA homepages point at
