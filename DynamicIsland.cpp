@@ -8321,14 +8321,96 @@ const std::wstring& CacheDir(bool create) {
 // changes and shutdown set it through the owning Renderer job.
 struct AnimatedArtShared {
     std::mutex mutex;
-    std::vector<uint8_t> frameBgra;  // latest decoded frame (premultiplied BGRA)
+    std::vector<uint8_t> frameBgra;  // latest decoded frame (premultiplied BGRA); no longer published (worker publishes procBgra)
     UINT frameW = 0, frameH = 0;
+    std::vector<uint8_t> procBgra;   // resampled + blurred frame at targetW x targetH
+    UINT procW = 0, procH = 0;
+    std::atomic<UINT> targetW{380};  // render thread publishes; worker processes to this size
+    std::atomic<UINT> targetH{184};
+    std::atomic<int> blurR{3};       // box-blur radius at target size (0 = sharp)
     uint64_t seq = 0;                // increments per published frame
     bool ready = false;              // at least one frame published
     bool failed = false;             // resolve/download/decode failed
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
 };
 using AnimatedArtSharedPtr = std::shared_ptr<AnimatedArtShared>;
+
+// Worker-side backdrop processing. Free-function twins of the
+// Renderer statics of the same job (defined later in the file);
+// keep the algorithms in sync.
+void AnimBgBoxBlur(std::vector<uint8_t>& px, UINT w, UINT h, int r,
+                   bool horiz, std::vector<uint8_t>& tmp) {
+    if (r <= 0) return;
+    const int win = r * 2 + 1;
+    const size_t stride = static_cast<size_t>(w) * 4;
+    if (horiz) {
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* src = px.data() + y * stride;
+            uint8_t* dst = tmp.data() + y * stride;
+            int sum[4] = {0, 0, 0, 0};
+            for (int k = -r; k <= r; ++k) {
+                const int x = std::clamp(k, 0, static_cast<int>(w) - 1);
+                for (int c = 0; c < 4; ++c) sum[c] += src[x * 4 + c];
+            }
+            for (UINT x = 0; x < w; ++x) {
+                for (int c = 0; c < 4; ++c) dst[x * 4 + c] = static_cast<uint8_t>(sum[c] / win);
+                const int add = std::min(static_cast<int>(x) + r + 1, static_cast<int>(w) - 1);
+                const int sub = std::max(static_cast<int>(x) - r, 0);
+                for (int c = 0; c < 4; ++c) sum[c] += src[add * 4 + c] - src[sub * 4 + c];
+            }
+        }
+    } else {
+        for (UINT x = 0; x < w; ++x) {
+            int sum[4] = {0, 0, 0, 0};
+            for (int k = -r; k <= r; ++k) {
+                const int y = std::clamp(k, 0, static_cast<int>(h) - 1);
+                for (int c = 0; c < 4; ++c) sum[c] += px[y * stride + x * 4 + c];
+            }
+            for (UINT y = 0; y < h; ++y) {
+                for (int c = 0; c < 4; ++c) tmp[y * stride + x * 4 + c] = static_cast<uint8_t>(sum[c] / win);
+                const int add = std::min(static_cast<int>(y) + r + 1, static_cast<int>(h) - 1);
+                const int sub = std::max(static_cast<int>(y) - r, 0);
+                for (int c = 0; c < 4; ++c) sum[c] += px[add * stride + x * 4 + c] - px[sub * stride + x * 4 + c];
+            }
+        }
+    }
+    px.swap(tmp);
+}
+
+// Cover-fit area-average downsample (same algorithm as the
+// Renderer twin, raw-pointer form for the decode worker).
+bool AnimBuildBgPixels(const uint8_t* bgra, UINT sw, UINT sh,
+                       std::vector<uint8_t>& out, UINT W, UINT H) {
+    if (!bgra || sw == 0 || sh == 0 || W == 0 || H == 0) return false;
+    out.assign(static_cast<size_t>(W) * H * 4, 0);
+    const float sc = std::max(static_cast<float>(W) / sw,
+                              static_cast<float>(H) / sh);
+    const float srcW = W / sc, srcH = H / sc;
+    const float ox = (sw - srcW) * 0.5f;
+    const float oy = (sh - srcH) * 0.5f;
+    const int aw = static_cast<int>(sw), ah = static_cast<int>(sh);
+    for (UINT y = 0; y < H; ++y) {
+        const int iy0 = std::clamp(static_cast<int>(std::floor(oy + y * srcH / H)), 0, ah - 1);
+        const int iy1 = std::clamp(static_cast<int>(std::ceil(oy + (y + 1) * srcH / H)), iy0 + 1, ah);
+        for (UINT x = 0; x < W; ++x) {
+            const int ix0 = std::clamp(static_cast<int>(std::floor(ox + x * srcW / W)), 0, aw - 1);
+            const int ix1 = std::clamp(static_cast<int>(std::ceil(ox + (x + 1) * srcW / W)), ix0 + 1, aw);
+            uint32_t sum[4] = {0, 0, 0, 0};
+            uint32_t n = 0;
+            for (int sy = iy0; sy < iy1; ++sy) {
+                const uint8_t* row = bgra + static_cast<size_t>(sy) * sw * 4;
+                for (int sx = ix0; sx < ix1; ++sx) {
+                    const uint8_t* px = row + static_cast<size_t>(sx) * 4;
+                    for (int c = 0; c < 4; ++c) sum[c] += px[c];
+                    ++n;
+                }
+            }
+            uint8_t* d = out.data() + (static_cast<size_t>(y) * W + x) * 4;
+            if (n) for (int c = 0; c < 4; ++c) d[c] = static_cast<uint8_t>(sum[c] / n);
+        }
+    }
+    return true;
+}
 
 constexpr wchar_t kAnimArtUserAgent[] = L"DynamicIslandAnimatedArt/1.0";
 
@@ -9456,10 +9538,35 @@ bool AnimDecodeLoop(const std::wstring& filePath, const AnimatedArtSharedPtr& sh
             if (locked2d) buf2d->Unlock2D(); else buf->Unlock();
             if (cancel.load()) break;
             {
+                // Resample + blur HERE (decode worker) at the size
+                // the render thread published. It used to copy the
+                // full-size frame out and process it on the render
+                // thread every new clip frame.
+                const UINT tw = shared->targetW.load(std::memory_order_relaxed);
+                const UINT th = shared->targetH.load(std::memory_order_relaxed);
+                const int br = shared->blurR.load(std::memory_order_relaxed);
+                std::vector<uint8_t> proc;
+                UINT pw = frameW, ph = frameH;
+                if (tw > 0 && th > 0 &&
+                    AnimBuildBgPixels(framePx.data(), frameW, frameH, proc, tw, th)) {
+                    if (br > 0) {
+                        std::vector<uint8_t> tmp(proc.size());
+                        for (int pass = 0; pass < 3; ++pass) {
+                            AnimBgBoxBlur(proc, tw, th, br, true, tmp);
+                            AnimBgBoxBlur(proc, tw, th, br, false, tmp);
+                        }
+                    }
+                    pw = tw;
+                    ph = th;
+                } else {
+                    proc = framePx;
+                }
                 std::lock_guard lock(shared->mutex);
-                shared->frameBgra = framePx;
                 shared->frameW = frameW;
                 shared->frameH = frameH;
+                shared->procBgra = std::move(proc);
+                shared->procW = pw;
+                shared->procH = ph;
                 ++shared->seq;
                 shared->ready = true;
             }
@@ -23798,6 +23905,25 @@ class Renderer {
         }
         if (!animArt_) return nullptr;
 
+        // Publish target size/blur for the decode worker (it
+        // resamples + blurs there). Rendered backdrop size: at
+        // blur <= 3 there is no fog to hide low internal
+        // resolution, so render full card size; above that the
+        // preset sizes apply (360p 0.5x / 480p 0.75x / 720p 1x)
+        // and the blur hides the detail.
+        {
+            const int animQ = ClampInt(settings.animatedBackdropQuality, 0, 2);
+            const bool sharpRender = settings.animatedBackdropBlur <= 3.0f;
+            const UINT animW = sharpRender ? 380u : animQ == 0 ? kArtBgW : animQ == 2 ? 380u : 285u;
+            const UINT animH = sharpRender ? 184u : animQ == 0 ? kArtBgH : animQ == 2 ? 184u : 138u;
+            const float animScale = static_cast<float>(animW) / 380.0f;
+            const int r = static_cast<int>(std::lround(
+                Clamp(settings.animatedBackdropBlur, 0.0f, 60.0f) * animScale));
+            animArt_->targetW.store(animW, std::memory_order_relaxed);
+            animArt_->targetH.store(animH, std::memory_order_relaxed);
+            animArt_->blurR.store(r, std::memory_order_relaxed);
+        }
+
         bool failed = false, ready = false;
         uint64_t seq = 0;
         std::vector<uint8_t> pixels;
@@ -23808,46 +23934,21 @@ class Renderer {
             ready = animArt_->ready;
             seq = animArt_->seq;
             if (ready && seq != animArtDrawnSeq_) {
-                pixels = animArt_->frameBgra;
-                fw = animArt_->frameW;
-                fh = animArt_->frameH;
+                pixels = animArt_->procBgra;
+                fw = animArt_->procW;
+                fh = animArt_->procH;
             }
         }
         if (failed && !ready) return nullptr;
 
         if (!pixels.empty() && fw > 0 && fh > 0) {
-            BitmapPixels frame;
-            frame.bgra = std::move(pixels);
-            frame.width = fw;
-            frame.height = fh;
-            std::vector<uint8_t> work;
-            // Rendered backdrop size: at blur <= 3 there is no fog to
-            // hide low internal resolution, so render full card size;
-            // above that the preset sizes apply (360p 0.5x / 480p 0.75x
-            // / 720p 1x) and the blur hides the detail.
-            const int animQ = ClampInt(settings.animatedBackdropQuality, 0, 2);
-            const bool sharpRender = settings.animatedBackdropBlur <= 3.0f;
-            const UINT animW = sharpRender ? 380u : animQ == 0 ? kArtBgW : animQ == 2 ? 380u : 285u;
-            const UINT animH = sharpRender ? 184u : animQ == 0 ? kArtBgH : animQ == 2 ? 184u : 138u;
-            const float animScale = static_cast<float>(animW) / 380.0f;
-            if (BuildArtBgPixels(frame, work, animW, animH)) {
-                const int r = static_cast<int>(std::lround(
-                    Clamp(settings.animatedBackdropBlur, 0.0f, 60.0f) * animScale));
-                if (r > 0) {
-                    std::vector<uint8_t> tmp(work.size());
-                    for (int pass = 0; pass < 3; ++pass) {
-                        ArtBgBoxBlur(work, animW, animH, r, true, tmp);
-                        ArtBgBoxBlur(work, animW, animH, r, false, tmp);
-                    }
-                }
-                D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-                ComPtr<ID2D1Bitmap> bmp;
-                if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(animW, animH), work.data(),
-                                                    animW * 4, &props, &bmp)) && bmp) {
-                    animArtBitmap_ = bmp;
-                    animArtDrawnSeq_ = seq;
-                }
+            D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            ComPtr<ID2D1Bitmap> bmp;
+            if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(fw, fh), pixels.data(),
+                                                fw * 4, &props, &bmp)) && bmp) {
+                animArtBitmap_ = bmp;
+                animArtDrawnSeq_ = seq;
             }
         }
         return animArtBitmap_ ? animArtBitmap_.Get() : nullptr;
@@ -28710,8 +28811,8 @@ class Renderer {
         const float midX = (rect.left + rect.right) * 0.5f;
         const float cy = (rect.top + rect.bottom) * 0.5f;
         if (ID2D1SolidColorBrush* glyph = AcquireBrush(
-                WithAlpha(material_.textTertiary, 0.85f * settingsOpacity_))) {
-            DrawDockIcon(D2D1::Point2F(midX, cy - 56.0f), 22.0f, 6, glyph);
+                WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), settingsOpacity_))) {
+            DrawDockIcon(D2D1::Point2F(midX, cy - 56.0f), 34.0f, 6, glyph);
         }
         if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -28724,17 +28825,19 @@ class Renderer {
                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
-        if (smallTextFormat_ && !detail.empty()) {
-            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            target_->DrawTextW(detail.c_str(), static_cast<UINT32>(detail.size()),
-                               smallTextFormat_.Get(),
-                               D2D1::RectF(rect.left, cy + 12.0f, rect.right, cy + 30.0f),
-                               AcquireBrush(WithAlpha(material_.textTertiary,
-                                                      0.85f * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        if (!detail.empty()) {
+            if (IDWriteTextFormat* df = textFormat_ ? textFormat_.Get() : smallTextFormat_.Get()) {
+                df->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                df->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(detail.c_str(), static_cast<UINT32>(detail.size()),
+                                   df,
+                                   D2D1::RectF(rect.left, cy + 12.0f, rect.right, cy + 32.0f),
+                                   AcquireBrush(WithAlpha(material_.textSecondary,
+                                                          0.95f * settingsOpacity_)),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                df->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                df->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
         }
         const D2D1_RECT_F btnRect = D2D1::RectF(midX - 80.0f, cy + 42.0f,
                                                 midX + 80.0f, cy + 78.0f);
@@ -28742,7 +28845,8 @@ class Renderer {
         target_->FillRoundedRectangle(
             D2D1::RoundedRect(btnRect, 18.0f, 18.0f),
             AcquireBrush(WithAlpha(kChatAccent, 0.95f * settingsOpacity_)));
-        if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
+        if (IDWriteTextFormat* tf = calHeaderFormat_ ? calHeaderFormat_.Get()
+                                                     : (boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get())) {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             const std::wstring label = Loc(L"Connect");
@@ -36978,7 +37082,7 @@ DWORD WINAPI RenderThreadProc(void*) {
             UpdateBatterySnapshot();
             nextBatteryPoll = now + 15.0;
         }
-        if (now >= nextProgressPoll) {
+        if (!pollBusy && now >= nextProgressPoll) {
             UpdateProgressSnapshot();
             nextProgressPoll = now + 0.25;
         }
@@ -38110,11 +38214,15 @@ DWORD WINAPI RenderThreadProc(void*) {
             std::fabs(volumeBarSpring.velocity) > 0.5f ||
             g_tabAnimating.load(std::memory_order_relaxed);
 
-        if (continuousAnimation && !springsAnimating) {
-            // 60fps while content is playing: 30fps read as choppy
-            // in action (user report). The change-hash gate below
-            // still skips frames when nothing actually moved, so
-            // quiet passages stay cheap; springs keep full rate.
+        if (continuousAnimation && !springsAnimating && g_settings.targetFps > 0) {
+            // Explicit Target FPS: 60fps while content is playing
+            // (30fps read as choppy in action, user report). The
+            // change-hash gate still skips frames when nothing
+            // actually moved, so quiet passages stay cheap; springs
+            // keep the full rate. Auto (<= 0) skips this cap: the
+            // vsync branch below paces continuous frames at the
+            // monitor rate instead of a timer that judders against
+            // a high-refresh display.
             constexpr double kContinuousFrameMs = 1000.0 / 60.0;
             targetFrameMs = std::max(targetFrameMs, kContinuousFrameMs);
         }
@@ -38149,18 +38257,42 @@ DWORD WINAPI RenderThreadProc(void*) {
             // off toward 50ms while the island stays quiet and snaps back to
             // 16ms on the first rendered frame, so interactions never wait
             // longer than ~50ms to be noticed.
-            WaitForSingleObject(g_stopEvent, static_cast<DWORD>(idlePollMs));
+            const int waitMs = (isHoverExpanded || pinned) ? 16 : idlePollMs;
+            WaitForSingleObject(g_stopEvent, static_cast<DWORD>(waitMs));
             if (idlePollMs < 50) idlePollMs = std::min(50, idlePollMs + 16);
             nextFrameTarget = std::chrono::steady_clock::now();
-        } else if (springsAnimating && g_settings.targetFps <= 0 && SUCCEEDED(DwmFlush())) {
-            // Auto FPS while the island is resizing: block until DWM's next
-            // composition so every frame lands exactly on a vsync. A timer drifts
-            // against the display's refresh and produces judder even at high fps.
+        } else if ((springsAnimating || continuousAnimation) && g_settings.targetFps <= 0 &&
+                   !(targetFps >= 120 && g_tabAnimating.load(std::memory_order_relaxed)) &&
+                   SUCCEEDED(DwmFlush())) {
+            // Auto FPS while animating (springs or continuous content):
+            // block until DWM's next composition so every frame lands
+            // exactly on a vsync. A timer drifts against the display's
+            // refresh and produces judder even at high fps; on a 144Hz
+            // panel a timer-paced 60fps never aligns, which reads as
+            // ~30fps unevenness. The change-hash gate still skips
+            // unchanged frames, so quiet content stays cheap.
+            //
+            // Tab transitions at >=120Hz take the schedule path
+            // below instead: they draw two tabs per frame
+            // (~9-10ms measured), over one 144Hz slot (6.9ms) but
+            // inside two (13.9ms), so they pace at refresh/2 with
+            // an even cadence. (Flushing through a second vsync
+            // instead stacked waits after render time and measured
+            // ~45fps -- schedule pacing anchors to frame start.)
+            // The tab spring integrates real elapsed time, so
+            // slide speed and feel are unchanged.
             nextFrameTarget = std::chrono::steady_clock::now();
         } else {
             // When animating, achieve ultra-smooth target refresh rate (e.g. 144Hz, 240Hz, 360Hz+).
+            // Tab transitions at high refresh pace at refresh/2
+            // (see the flush-branch comment above).
+            double effectiveFrameMs = targetFrameMs;
+            if (g_settings.targetFps <= 0 && targetFps >= 120 &&
+                g_tabAnimating.load(std::memory_order_relaxed)) {
+                effectiveFrameMs = 2000.0 / static_cast<double>(targetFps);
+            }
             nextFrameTarget += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double, std::milli>(targetFrameMs));
+                std::chrono::duration<double, std::milli>(effectiveFrameMs));
 
             auto nowTime = std::chrono::steady_clock::now();
             if (nowTime < nextFrameTarget) {
@@ -38171,7 +38303,7 @@ DWORD WINAPI RenderThreadProc(void*) {
                 }
                 // Spinning only pays off for fast spring motion on high refresh rates.
                 // For 60Hz content a frame landing under 1ms late is invisible, so sleep only.
-                if (springsAnimating && targetFrameMs < 10.0) {
+                if ((springsAnimating || continuousAnimation) && targetFrameMs < 10.0) {
                     while (std::chrono::steady_clock::now() < nextFrameTarget &&
                            WaitForSingleObject(g_stopEvent, 0) == WAIT_TIMEOUT) {
                         std::this_thread::yield();

@@ -709,6 +709,36 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 
 ## 14. Changelog (newest first)
 
+### FPS overhaul: vsync pacing, worker-side backdrop processing, even tab cadence (compile 0/0, PASS)
+- User report: mod felt ~30fps in action, worst on tab switches
+  (144Hz display, Target FPS Auto). Temporary FPSDIAG frame-time
+  logging (since removed) measured: collapsed pill ~3.5ms,
+  expanded ~5.9-13ms, tab-transition frames 9-17ms vs a 6.9ms
+  144Hz slot.
+- Round 1 pacing: continuous content (playing media) now paces
+  via DwmFlush vsync when Target FPS is Auto, instead of the
+  60fps timer cap that juddered against 144Hz. Explicit Target
+  FPS keeps the timer pacer (60 floor). SMTC progress poll gated
+  by pollBusy; idle-poll backoff capped at 16ms while
+  hover-expanded/pinned so tab-switch frame 1 never waits 50ms.
+- Round 2 worker processing: animated-backdrop resample + box
+  blur moved from the render thread to the decode worker. The
+  render thread publishes target size/blur via atomics on
+  AnimatedArtShared; the worker publishes procBgra at that size;
+  render only copies (~280KB) and uploads. Free-function twins
+  AnimBgBoxBlur/AnimBuildBgPixels mirror the Renderer statics.
+  Expanded frame cost dropped ~10-13ms -> ~5.9ms.
+- Round 3/4 tab cadence: two-tab transition frames (~9-11ms)
+  cannot fit one 144Hz slot, so at >=120Hz Auto they schedule-
+  pace at refresh/2 (72fps even on 144Hz, verified 144
+  frames/2s). Double-DwmFlush (round 3) measured ~45fps and
+  was replaced by schedule pacing anchored at frame start.
+- Also in this commit: provider-blocked chat hierarchy
+  (sparkle 34px full white, detail line larger/brighter,
+  Connect label one weight up) from the earlier round.
+- OPEN still: settings-panel Tabs-category crash (needs log
+  repro); see earlier entries.
+
 ### Spectrum bars: endpoint-volume compensation (compile 0/0, pending PASS)
 - Round 2 of the volume fix: the slow AGC alone still showed the knob for
   ~1-2 s. Band levels are now divided by the precise endpoint scalar
