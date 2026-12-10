@@ -709,6 +709,45 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 
 ## 14. Changelog (newest first)
 
+### PR #8546 AI-review fixes rounds 1-6 (compile 0/0 each, pushed v1.0.0 PR branch)
+- R1 quick bugs: ClipParseColorText range-check before
+  swprintf_s (crash on bare number triples); clipboard
+  exclusion fails closed with retry (passwords never saved
+  unchecked); KuGou plain-HTTP retry removed; WinHTTP
+  redirect policy DISALLOW_HTTPS_TO_HTTP; ForceForeground
+  AttachThreadInput fallback dropped; AnimationSpeed normal
+  = 1.0x branch; model dropdown applies before menu close;
+  SetEffectiveString buffer 2048 -> 32768; Alt+V gated on
+  Clipboard tab present + re-apply on tab toggle.
+- R2 shutdown: StopThreads signals g_stopEvent +
+  g_detachedShutdown before any join; Renderer::Shutdown
+  calls StopAnimatedArt; chat stop flag atomic + no fallback
+  POST once stopping; lyrics chain checks stop between
+  providers; anim resolver takes shared cancel flag.
+- R3 settings: migration block DELETED (wrote value storage,
+  read via GetIntSetting, re-ran every load); editor saves
+  clear all Set.* overrides (latest edit wins) via
+  ClearSetOverrides in WhTool_ModSettingsChanged.
+- R4 network: artwork URLs HTTPS + Apple CDN allowlist
+  (mzstatic/apple/cdn-apple) enforced at resolve, download
+  entry and every appendUrl; segment cap 2000; new
+  Modules.LyricsFetchEnabled (default on) gates provider
+  fetches (cache hits still show); /models probe skipped
+  without key on non-local endpoints.
+- R5 disclosures: README.md/README_full.md + in-mod readme
+  gained Privacy & network section (all hosts, chat digest,
+  unencrypted clipboard storage), redesign/fork explanation
+  headline, corrected m8tec/iTunes matching text, lyrics
+  providers named, themes/materials claims removed.
+- R6 optional: clipboard thumbnail sweep live-set from
+  thumbFile (thumbnails no longer deleted on startup); LCD
+  read-only; MF DLLs via LOAD_LIBRARY_SEARCH_SYSTEM32;
+  empty cache-path guard in anim worker; banner 82->80.
+- Fork PR updated + explanation comment posted (Explain-only
+  overlap route, user decision) + /ai-review re-run.
+  Animated backdrop stays default-on (user decision).
+  Optional deep refactor (g_settings thread affinity) left.
+
 ### Store submission fixes: unique @name + PR template (compile 0/0, PASS)
 - Windhawk PR validation (#8546) failed on two items only (all
   version compiles passed): @name "Dynamic Island for Windows"
