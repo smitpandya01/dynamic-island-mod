@@ -2,3 +2,7 @@
 symbols/
 .zcode/
 icons/
+
+# Local-only engineering notes + one-off patch scripts
+DYNAMIC-ISLAND-CONTEXT.md
+fix_*.py
