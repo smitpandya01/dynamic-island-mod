@@ -429,7 +429,7 @@ circle with an arrow that becomes a stop square while streaming.
 | `Modules.ChatThinking` | `instant` / `fast` / `think` / `deep` | default thinking level (`instant`, **not** `off` — YAML 1.1 quirk) |
 | `AI.BaseUrl`, `AI.Model`, `AI.ApiKey`, `AI.Headers`, `AI.SystemPrompt` | — | OpenAI-compatible endpoint shared by lookup + chat |
 
-Model chip cycles configured model → `gpt-4o-mini` → `gpt-4o` → `llama3.2`.
+Model chip offers the endpoint catalog (`GET /models`) with the configured model first. With no model configured it shows a "No model set" placeholder, and requests send no fake model name.
 
 ### 8.6 Persistence
 
@@ -686,9 +686,9 @@ label ...... control zone (right-aligned, right inset 4) ...... row 40px.
 | Value shape | Component | Rows |
 |---|---|---|
 | Binary | Switch (SET_TOGGLE) | 23 toggles |
-| 2-4 short options | Segmented (SET_SEGMENTED) | calendar accent, contour, clock format, first day, lookup source, anim style, chat thinking |
+| 2-5 short options | Segmented (SET_SEGMENTED) | calendar accent, contour, clock format, first day, anim style, chat thinking, island size presets |
 | 5+ options / long labels / dynamic | Select (SET_CHOICE dropdown) | monitor, language, model, anim speed, hotkey mods/keys (x3) |
-| Approximate continuous | SliderField (drag + click value to type exact) | island size, text size, backdrop opacity/blur, idle-seconds |
+| Approximate continuous | SliderField (drag + click value to type exact) | text size, backdrop opacity/blur, idle-seconds |
 | Exact integer | NumberField (SET_NUMBER): typed field + -/+ nudge circles | offset X/Y, expanded offset Y |
 | Short text | TextField (SET_FIELD) | date format, base URL (URLField: invalid state when not http(s)) |
 | Secret text | PasswordField (SET_FIELD masked + eye reveal at rest) | API key |
@@ -708,6 +708,57 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - 1-row pages (Media & Lyrics, Language, Tabs) kept as-is for now.
 
 ## 14. Changelog (newest first)
+
+### Timer action labels centered (2026-12-10, pending user PASS)
+- Clear/Start/Pause/Resume/Stop labels drew with idleTextFormat_ in full-height button rects without setting alignment, relying on paragraph CENTER left behind by other passes; the frame re-pin (paragraph NEAR = creation default) exposed them top-aligned (user screenshot). Those blocks and the combined-pill clock now pin CENTER/CENTER themselves. Compile 0/0, CRLF 0.
+
+### Remaining suspects: lifecycle (2026-12-10, pending user PASS)
+- Delete-all music apps now stores a single-space sentinel override (loader trims to empty) at both commit sites; was Wh_DeleteValue, which resurrected the YAML spotify: default. Shutdown waits parallelized under one budget (detached 10s batches, joined threads 3s total) instead of serial per-worker stacking. Bluetooth watcher state is heap-held via shared_ptr captured by value in Added/Removed lambdas (was stack locals by reference, UAF after thread exit). Compile 0/0, CRLF 0, YAML parses.
+
+### Remaining suspects: clicks (2026-12-10, pending user PASS)
+- Island clicks swallowed during tab transitions (g_tabAnimating && last paint <0.25s): surfaces paint transformed while hit geometry is untransformed (~80px offset risk). Pinned timer pill promotes+sizes expanded even in fullscreen (pinned already blocks fullscreen suppression; hover still suppressed). Combined pillow measures/draws "Done" width when finished (short totals no longer clip). Clipboard-modifiers dropdown selection mapping split for kChoicesClipMods order (was showing Alt for Ctrl+Alt). Compile 0/0.
+
+### Alignment leftovers (2026-12-10, pending user PASS)
+- Render() re-pins idle/bold (CENTER/NEAR) and small (LEADING/NEAR) creation alignments every frame -- corrupted alignments persist across frames and save/restore alone propagates an already-corrupt state. Timer preset row pins idle CENTER/CENTER for its loop (labels were inheriting LEADING from prior surfaces); MIN/SEC labels restore small to LEADING. User screenshots: presets uneven, weekday F misplaced. Compile 0/0, CRLF 0, YAML parses.
+
+### Screen glitches + misc smalls (2026-12-10, pending user PASS)
+- Trap7: calendar weekday/grid, chat connect titles/button, ask-anything, clipboard count and copied-flash now save/restore exact previous text+paragraph alignment (were restoring LEADING/nothing on CENTER-created formats). Trap14: 16 paint-time animations use paintAnimUntil_ instead of g_layoutDirty. Dock timer divider follows the glide spring (rowX). Empty-player menu sizing cap 8->5 (kSetApplistMax). Battery: 255 unknown stays -1 (chip --%), alerts on crossing 20/10, low guards unknown. Brightness: unknown AC keeps last known source, failed power read returns. Bluetooth: snapshot carries deviceId, other-device disconnects ignored. Animated clip: reuse requires non-empty, decode failure deletes cached file. Detached trampoline catches exceptions. ReadFileToString capped (thumb 8MB, clipboard.txt 32MB, default 64MB); thumb names reject path separators/.. Compile 0/0, CRLF 0, YAML parses.
+
+### Clipboard misc (2026-12-10, pending user PASS)
+- Self-write echo suppression by clipboard sequence number (was 700ms timer dropping real copies / recapturing slow echoes). File entries restore as CF_HDROP (were plain text). Image dedup lazy-decodes disk thumbs (was duplicate + pin/fav loss after restart). Load reassigns ids in descending file order (same-second entries reversed after reload). Compile 0/0.
+
+### Lyrics match verification (2026-12-10, pending user PASS)
+- NetEase/KuGou candidates scored by title/artist/duration (LRCLIB rules) instead of first id/accesskey; Genius requires -lyrics slug and scores result title/artist near each URL. Thread identity now includes album + endTicks (remaster/live refetch; publish guards compare all four). Compile 0/0.
+
+### Media session coherence (2026-12-10, pending user PASS)
+- All session resolvers (display SelectActiveMediaSession, ResolveMediaSession, seek) prefer the PLAYING session sharing the chosen AUMID (browser tabs). Seek captures AUMID at drag time + early generation bail. Transport catch no longer resets sessionAttempted (no media-key double-drive after a throw). Seek/transport uninit COM apartment. Compile 0/0.
+
+### Chat stream correctness (2026-12-10, pending user PASS)
+- Publishers re-check stream id INSIDE g_chatStreamMutex (was check-outside-only: stale chunk could land in the next stream after Stop/New). SSE: reasoning_content deltas collected (256KB cap) and published only if no content arrived (reasoning-only models no longer blank-fail); array-form content falls back to part "text"; one-shot fallback also tries QuickLookup::ExtractChoiceContent. finish_reason parsed by value (finished iff quoted string) instead of searching for "null" anywhere after the key ("logprobs":null no longer fails a finished stream / poisons the provider gate). JsonStringUnescape: \b/\f cases added, final UTF-8 conversion uses explicit length so \u0000 no longer truncates. Compile 0/0, CRLF 0, YAML parses.
+
+### Hotkey collisions, parser parity, self-heal (2026-12-10, pending user PASS)
+- All three key parsers trim quotes/space and match "space" case-insensitively (HideShow fell back to D, Clipboard to V, on "space"/padded/quoted). Self-heal retry (5s tick) extended from Lookup-only to Clipboard + HideShow with registered-state tracking. Duplicate combos: registration order Lookup > Clipboard > HideShow is now explicit -- losers skip registration and log once who owns the combo (recorded lookup combo; MOD_NOREPEAT-insensitive compare). Compile 0/0, CRLF 0, YAML parses. (Re-added: parallel-session doc rewrite dropped the first copy of this and the chat entry.)
+
+### Pin + manual-hide survive reloads (2026-12-10, pending user PASS)
+- LoadSettings no longer wipes pin state: the unconditional `g_pinnedExpanded=false` + `Wh_SetIntValue(PinnedExpanded,0)` after the restore-from-storage was deleted (menu pin toggle and cases 11/13 workarounds already assumed survival). Chat-lifecycle unpin sites (hotkey open, ChatCloseSurface, chat-ready consume, render-loop open, click-outside dismiss) now persist PinnedExpanded=0 at the clear. Manual hide: settings changes only wake an auto-parked island (`g_autoHiddenParked && !g_manuallyHidden && (autoHide==0 || unhideOnHover)`); was: autoHideIdleSeconds==0 (default) counted as unhide every load, resurrecting manually-hidden islands and clearing persisted ManuallyHidden. Compile 0/0, CRLF 0, YAML parses.
+
+### Clipboard exclusion pin (2026-12-10, pending user PASS)
+- Capture loop: GetClipboardSequenceNumber brackets the password-manager exclusion check (change during check restarts it) and every AddClipHistory branch (text/image/files) re-verifies sequence + exclusion at commit. Was: checked once at loop top, then owner-icon fetch and separate re-reads saved whatever was current, so a password copy landing mid-capture was saved to clipboard.txt unchecked. Mismatch discards and re-runs via the pending flag. Compile 0/0, CRLF 0, YAML parses.
+
+### No fake GPT-4o placeholder model (2026-12-10, pending user PASS)
+- Empty model no longer resurrects `gpt-4o-mini` anywhere: YAML default emptied, Settings default emptied, loader fallback deleted; `ChatModelName` returns the real (possibly empty) model and new `ChatModelLabel` shows "No model" on both AI surfaces (compact footer + Ask-tab chip). Catalog configured row shows "No model set", the settings Model chip shows "No model", and the fallback note drops the fake name. Requests send the empty model (honest provider error) instead of silently calling a wrong model. Compile 0/0, CRLF 0, YAML parses.
+
+### Animated-art pause honored everywhere (2026-12-10, pending user PASS)
+- Audit H43/H44/H45/H47: oracle iTunes queries (song/artist/lookup) now wait out pause and bail on cancel/stop like tryQuery; AnimDownloadClip takes paused and aborts on pause/cancel/stop before master/media/every appendUrl fetch; KickAnimatedArt stores paused on the shared state BEFORE RunDetached (spawn race); Render's frameExpanded_ now gets isHoverExpanded instead of raw hover (cursor resting on the collapsed pill with ExpandOnHover off no longer unpauses invisible decode); all pause spin loops also bail on g_stopEvent (AnimStopSignaled) so unload does not eat the detached budget. Residual: a single in-flight HTTP fetch can still run to its own timeout (~15s). Compile 0/0, CRLF 0, YAML parses.
+
+### Chat stream poll slices (2026-12-10, pending user PASS)
+- ChatStreamRequest receive timeout 120s -> 1s slices with retry loops on ReceiveResponse/QueryDataAvailable/ReadData (ERROR_WINHTTP_TIMEOUT), re-checking abandon flags (stop / newer job / stream-id change) every slice. Was: worker blocked up to 120s in one read while idle-thinking, delaying the next question and hanging ChatStopWorker's join at unload. Caps preserved: 120s header wait, 120s with no bytes. Send keeps 30s timeout. Compile 0/0, CRLF 0, YAML parses.
+
+### Island size preset chips (2026-12-10, pending user PASS)
+- Island size is SET_SEGMENTED presets (0.85x/1.0x/1.25x/1.5x/2.0x, SET_DD_ISLANDSIZE) instead of a slider. Was bound to effective sizeScale (DPI-multiplied), so it showed e.g. 1.32x and dragging saved the inflated value as the new base (double-DPI on reload). Preset nearest baseSizeScale is highlighted; clicks write Set.Appearance.SizeScale tags the loader already parses. Same setting cluster: loader AutoDpiScale now reads SetEffectiveInt (popup override) instead of YAML-only for the initial DPI multiply. Compile 0/0, CRLF 0.
+
+### A1 settings snapshot (2026-12-10, pending user PASS)
+- Unlocked g_settings readers migrated to SettingsSnap() (114 field + 65 reference sites): immutable shared_ptr<const Settings> snapshot republished at the only two master writes (LoadSettings assignment + DPI sizeScale correction, both under g_settingsMutex). Locked sections still read the master under the mutex; SettingsSnap() must never be called while holding it. Fixes audit A1: whole-struct assignment freed string/vector buffers unlocked readers were walking (use-after-free). Compile 0/0, CRLF 0, YAML parses.
 
 ### Dead Lyrics-tab code removed (2026-12-10, pending user PASS)
 - Deleted the uncalled `DrawLyricsDashboard` (~450 lines) and its exclusive helpers: `DrawKaraokeLetterPop`, `KaraokeLayoutCache`/member, dashboard-only members (scroll/highlight/active formats/fx), their resets in ReleaseCachedResources + EnsureTextFormats, the dead `karaokeLetterGlow` setting, and the never-read `g_lastLyricsViewTime` atomic + stores. Media-tab lyrics (under-player strip, side panel, plain window, immersive, collapsed line) untouched and verified reference-free of all of it. Dock comment, CONTEXT section 5 tab list, and screenshot captions ("Lyrics tab" -> "under the player"; the shot itself is the media tab) fixed.
