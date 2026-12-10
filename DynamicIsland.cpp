@@ -8732,12 +8732,14 @@ std::wstring AnimStripAlbumGroups(const std::wstring& album) {
 }
 
 bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
-                          const std::wstring& title, std::wstring& outUrl) {
+                          const std::wstring& title, std::wstring& outUrl,
+                          const std::atomic<bool>* cancel = nullptr) {
     // One catalog query. Validation always runs against the track's real
     // artist/album (never the query variant), so a fallback hit still has
     // to match the playing track.
     auto tryQuery = [&](const std::wstring& qArtist, const std::wstring& qAlbum,
                         const std::wstring& vArtist, const std::wstring& vAlbum) -> bool {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
         const std::string pathNarrow =
             "/api/v1/artwork/search?artist=" + UrlEncodeComponent(qArtist) +
             "&album=" + UrlEncodeComponent(qAlbum);
@@ -8796,7 +8798,7 @@ bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
     // Guards: candidate artist must match the track's primary
     // artist; title must match directly or by consonant skeleton
     // (Apple censors names: "Rich N*gga Sh*t").
-    if (!title.empty()) {
+    if (!title.empty() && !(cancel && cancel->load(std::memory_order_relaxed))) {
         auto skeleton = [](const std::wstring& s) {
             std::string sk;
             for (char c : AnimNormalizeKey(AnimWideToUtf8(AnimStripAlbumGroups(s)))) {
@@ -9657,7 +9659,7 @@ void AnimArtWorkerMain(std::wstring artist, std::wstring album, std::wstring tit
     };
     if (shared->cancel->load()) return;
     std::wstring masterUrl;
-    if (!AnimResolveMasterUrl(artist, album, title, masterUrl)) { markFailed(); return; }
+    if (!AnimResolveMasterUrl(artist, album, title, masterUrl, shared->cancel.get())) { markFailed(); return; }
     const std::wstring dir = LyricsCache::CacheDir(true) + L"\\animated";
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring filePath;
@@ -11103,19 +11105,25 @@ bool FetchLyricsChained(const std::wstring& title, const std::wstring& artist,
         if (p.found && !p.synced && p.lines.size() > bestPlain.lines.size()) bestPlain = p;
         return false;
     };
+    // Between providers, bail out when the mod is stopping so the
+    // lyrics thread joins promptly instead of running the whole
+    // chain (several sequential HTTP calls) past its join timeout.
+    const auto stopped = [] {
+        return g_stopEvent && WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0;
+    };
     LyricsPick p;
     bool def = true;
-    FetchLyricsFromLrclib(title, artist, album, durationSec, &p, &def);
-    if (absorb(p, def)) { *definitive = true; return true; }
-    p = LyricsPick{}; def = true;
-    FetchLyricsFromNetEase(title, artist, durationSec, &p, &def);
-    if (absorb(p, def)) { *definitive = true; return true; }
-    p = LyricsPick{}; def = true;
-    FetchLyricsFromKugou(title, artist, durationSec, &p, &def);
-    if (absorb(p, def)) { *definitive = true; return true; }
-    p = LyricsPick{}; def = true;
-    FetchLyricsFromGenius(title, artist, durationSec, &p, &def);
-    if (absorb(p, def)) { *definitive = true; return true; }
+    auto attempt = [&](auto&& fetch) -> bool {
+        if (stopped()) return false;
+        p = LyricsPick{};
+        def = true;
+        fetch(&p, &def);
+        return absorb(p, def);
+    };
+    if (attempt([&](LyricsPick* pp, bool* dd) { FetchLyricsFromLrclib(title, artist, album, durationSec, pp, dd); })) { *definitive = true; return true; }
+    if (attempt([&](LyricsPick* pp, bool* dd) { FetchLyricsFromNetEase(title, artist, durationSec, pp, dd); })) { *definitive = true; return true; }
+    if (attempt([&](LyricsPick* pp, bool* dd) { FetchLyricsFromKugou(title, artist, durationSec, pp, dd); })) { *definitive = true; return true; }
+    if (attempt([&](LyricsPick* pp, bool* dd) { FetchLyricsFromGenius(title, artist, durationSec, pp, dd); })) { *definitive = true; return true; }
     if (bestPlain.found) { *out = bestPlain; *definitive = true; return true; }
     *definitive = anyDefinitive;
     return false;
@@ -16239,7 +16247,7 @@ std::mutex g_chatJobMutex;
 std::condition_variable g_chatJobCv;
 ChatJob g_chatJob;
 std::atomic<bool> g_chatJobPending{false};
-bool g_chatWorkerStop = false;
+std::atomic<bool> g_chatWorkerStop{false};  // atomic: the worker loop reads it without the job lock
 std::thread g_chatWorkerThread;
 
 // Generic "key": "value" reader used for SSE deltas. Tolerates whitespace and
@@ -16482,7 +16490,7 @@ void ChatWorkerLoop() {
         }
         if (job.id == 0) continue;
         bool ok = ChatStreamRequest(job);
-        if (!ok) {
+        if (!ok && !g_chatWorkerStop.load(std::memory_order_relaxed)) {  // no fallback POST once stopping
             // Fallback: if an alternate model failed (bad name, no access, server
             // refused), retry once with the configured model so a chip choice can
             // never leave the conversation stuck on an error.
@@ -22229,6 +22237,9 @@ class Renderer {
     }
 
     void Shutdown() {
+        StopAnimatedArt();  // set the decode worker's cancel flag so it exits
+                            // instead of replaying the clip until the unload
+                            // timeout abandons it
         ReleaseCachedResources();
         marqueeTitleCache_.layout.Reset();
         marqueeArtistCache_.layout.Reset();
@@ -38374,13 +38385,21 @@ bool StartThreads() {
 
 void StopThreads() {
     UnsubscribeDndNotification();
+    // Signal first, wait second: every worker checks these, so setting
+    // them before any join lets loops blocked on the stop event (or
+    // polling it between network calls) actually exit instead of being
+    // waited on at full timeout while they cannot see the request.
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
+    {
+        std::lock_guard lock(g_detachedMutex);
+        g_detachedShutdown = true;  // plain bool guarded by g_detachedMutex
+    }
     ChatStopWorker();
     StopDetachedThreads();    // wait out the fire-and-forget workers before the DLL can unload
     if (g_mouseThreadId != 0) {
         PostThreadMessageW(g_mouseThreadId, WM_QUIT, 0, 0);
-    }
-    if (g_stopEvent) {
-        SetEvent(g_stopEvent);
     }
 
     HANDLE handles[] = {g_renderThread, g_mediaThread, g_audioThread, g_lyricsThread, g_notificationThread, g_mouseThread, g_bluetoothThread, g_privacyThread};
