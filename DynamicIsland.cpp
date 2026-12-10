@@ -9128,14 +9128,14 @@ struct AnimMfApi {
 const AnimMfApi& AnimMf() {
     static const AnimMfApi api = [] {
         AnimMfApi a;
-        if (HMODULE plat = LoadLibraryW(L"mfplat.dll")) {
+        if (HMODULE plat = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
             a.startup = reinterpret_cast<AnimMfStartupFn>(GetProcAddress(plat, "MFStartup"));
             a.shutdown = reinterpret_cast<AnimMfShutdownFn>(GetProcAddress(plat, "MFShutdown"));
             a.createMediaType = reinterpret_cast<AnimMfCreateMediaTypeFn>(GetProcAddress(plat, "MFCreateMediaType"));
             a.createAttributes = reinterpret_cast<AnimMfCreateAttributesFn>(GetProcAddress(plat, "MFCreateAttributes"));
             a.enumEx = reinterpret_cast<AnimMfEnumExFn>(GetProcAddress(plat, "MFTEnumEx"));
         }
-        if (HMODULE rw = LoadLibraryW(L"mfreadwrite.dll")) {
+        if (HMODULE rw = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
             a.createSourceReader = reinterpret_cast<AnimMfCreateSourceReaderFn>(
                 GetProcAddress(rw, "MFCreateSourceReaderFromURL"));
         }
@@ -9666,7 +9666,9 @@ void AnimArtWorkerMain(std::wstring artist, std::wstring album, std::wstring tit
     if (shared->cancel->load()) return;
     std::wstring masterUrl;
     if (!AnimResolveMasterUrl(artist, album, title, masterUrl, shared->cancel.get())) { markFailed(); return; }
-    const std::wstring dir = LyricsCache::CacheDir(true) + L"\\animated";
+    const std::wstring cacheBase = LyricsCache::CacheDir(true);
+    if (cacheBase.empty()) { markFailed(); return; }  // never write at a drive root
+    const std::wstring dir = cacheBase + L"\\animated";
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring filePath;
     if (shared->cancel->load() ||
@@ -9978,6 +9980,7 @@ void SaveClipHistory() {
     // too, outside the data lock, so the UI never waits on disk.
     std::string out = "DIWCLIP 3\n";
     std::vector<std::pair<std::wstring, PixelsRef>> thumbs;
+    std::vector<std::wstring> liveThumbs;
     {
         std::lock_guard<std::mutex> lock(g_panelDataMutex);
         for (auto& it : g_clipHistory) {
@@ -9985,6 +9988,9 @@ void SaveClipHistory() {
                 if (it.thumbFile.empty()) it.thumbFile = MakeClipThumbName(it.ts, *it.thumb);
                 thumbs.emplace_back(it.thumbFile, it.thumb);
             }
+            // Entries loaded from disk have thumbFile but no loaded
+            // pixels yet; the sweep below must keep their files.
+            if (!it.thumbFile.empty()) liveThumbs.push_back(it.thumbFile);
             out += it.pin ? '1' : '0';
             out += '\t';
             out += it.fav ? '1' : '0';
@@ -10021,8 +10027,8 @@ void SaveClipHistory() {
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                 const std::wstring name = fd.cFileName;
                 const bool live = std::any_of(
-                    thumbs.begin(), thumbs.end(),
-                    [&](const std::pair<std::wstring, PixelsRef>& t) { return t.first == name; });
+                    liveThumbs.begin(), liveThumbs.end(),
+                    [&](const std::wstring& t) { return t == name; });
                 if (!live) {
                     DeleteFileW((thumbDir + L"\\" + name).c_str());
                 }
@@ -11929,12 +11935,8 @@ int ReadPanelBrightness(bool onAc) {
         return -1;
     }
 
-    HANDLE lcd = CreateFileW(L"\\\\.\\LCD", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE lcd = CreateFileW(L"\\\\.\\LCD", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              nullptr, OPEN_EXISTING, 0, nullptr);
-    if (lcd == INVALID_HANDLE_VALUE) {
-        lcd = CreateFileW(L"\\\\.\\LCD", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                          OPEN_EXISTING, 0, nullptr);
-    }
     if (lcd == INVALID_HANDLE_VALUE) {
         Wh_Log(L"Brightness: cannot open the LCD device (error %lu), retrying in 30s", GetLastError());
         s_retryAt = now + 30.0;
@@ -38539,7 +38541,7 @@ void WhTool_ModUninit() {
     Wh_Log(L"Dynamic Island for Windows unloaded.");
 }
 
-//////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
 // Windhawk tool mod implementation for mods which don't need to inject to other
 // processes or hook other functions. Context:
 // https://github.com/ramensoftware/windhawk/wiki/Mods-as-tools:-Running-mods-in-a-dedicated-process
