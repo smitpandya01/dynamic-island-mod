@@ -4670,49 +4670,6 @@ void LoadSettings() {
         next.contourBorderMode = next.contourBorderEnabled ? ContourBorderMode::Default : ContourBorderMode::Borderless;
     }
 
-    // One-time default migration: installs that never touched these
-    // keys still carry the old defaults in stored settings, which
-    // shadow the YAML defaults. When the stored base value is
-    // still the old default and no popup override exists, rewrite
-    // it once to the new default. Explicit choices stay untouched.
-    {
-        if (Wh_GetIntSetting(L"Animations.PillCoverSpin") == 0 &&
-            Wh_GetIntValue(L"Set.Animations.PillCoverSpin", kSetUnset) == kSetUnset) {
-            Wh_SetIntValue(L"Animations.PillCoverSpin", 1);
-            next.pillCoverAnim = true;
-        }
-        wchar_t contourBuf[64] = {};
-        const bool contourOverridden =
-            Wh_GetStringValue(L"Set.Themes.ContourBorderMode", contourBuf, 64) > 0 &&
-            contourBuf[0] != L'\0';
-        if (!contourOverridden &&
-            EqualsNoCase(GetStringSettingCopy(L"Themes.ContourBorderMode"), L"default")) {
-            Wh_SetStringValue(L"Themes.ContourBorderMode", L"borderless");
-            next.contourBorderMode = ContourBorderMode::Borderless;
-            next.contourBorderEnabled = false;
-        }
-        if (Wh_GetIntSetting(L"Themes.AlbumArtBackdropOpacity") == 20 &&
-            Wh_GetIntValue(L"Set.Themes.AlbumArtBackdropOpacity", kSetUnset) == kSetUnset) {
-            Wh_SetIntValue(L"Themes.AlbumArtBackdropOpacity", 40);
-            next.artBackdropOpacity = 0.40f;
-        }
-        if (Wh_GetIntSetting(L"Themes.AnimatedBackdropBlur") == 6 &&
-            Wh_GetIntValue(L"Set.Themes.AnimatedBackdropBlur", kSetUnset) == kSetUnset) {
-            Wh_SetIntValue(L"Themes.AnimatedBackdropBlur", 3);
-            next.animatedBackdropBlur = 3.0f;
-        }
-        wchar_t qualityBuf[64] = {};
-        const bool qualityOverridden =
-            Wh_GetStringValue(L"Set.Themes.AnimatedBackdropQuality", qualityBuf, 64) > 0 &&
-            qualityBuf[0] != L'\0';
-        const std::wstring baseQ = GetStringSettingWithFallback(
-            L"Themes.AnimatedBackdropQuality", L"Themes.AnimatedBackdropQuality");
-        if (!qualityOverridden &&
-            (EqualsNoCase(baseQ, L"360p") || EqualsNoCase(baseQ, L"low"))) {
-            Wh_SetStringValue(L"Themes.AnimatedBackdropQuality", L"480p");
-            next.animatedBackdropQuality = 1;
-        }
-    }
     bool settingsChangedWhileHidden = (g_autoHiddenParked.load() || g_manuallyHidden.load());
     bool unhideRequested = (next.autoHideIdleSeconds == 0) ||
                            (next.unhideOnHover && !g_settings.unhideOnHover);
@@ -38479,7 +38436,23 @@ BOOL WhTool_ModInit() {
     return TRUE;
 }
 
+// Drop every in-island Set.* override (see WhTool_ModSettingsChanged).
+void ClearSetOverrides() {
+    const int count = static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]));
+    for (int i = 0; i < count; ++i) {
+        const wchar_t* key = kSetRows[i].setKey;
+        if (!key) continue;
+        Wh_SetIntValue(key, kSetUnset);   // SetEffectiveInt reads this as unset
+        Wh_SetStringValue(key, L"");      // SetEffectiveString reads this as unset
+    }
+}
+
 void WhTool_ModSettingsChanged() {
+    // The Windhawk editor is the latest edit: clear in-island overrides
+    // first so editor values win instead of being silently shadowed by
+    // a stale in-island choice forever. In-island edits call LoadSettings
+    // directly (not this callback), so their overrides are kept.
+    ClearSetOverrides();
     LoadSettings();
 }
 
