@@ -1,6 +1,6 @@
 # Dynamic Island for Windows
 
-A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
+A Dynamic-Island-style pill for Windows with media, timer, calendar.
 
 ## A complete redesign
 
@@ -14,7 +14,7 @@ This mod is a complete redesign and rebuild of the original Dynamic Island conce
 | Media player | ![](screenshots/media-active.jpg) | Animated artwork and live spectrum bars in the expanded player. |
 | Collapsed pill | ![](screenshots/media-collapsed.jpg) | Track name and mini spectrum bars while collapsed. |
 | Media + timer pill | ![](screenshots/media-timer-collapsed.jpg) | Music and countdown in one pill. |
-| Lyrics | ![](screenshots/lyrics.jpg) | Synced lyrics in the Lyrics tab. |
+| Lyrics | ![](screenshots/lyrics.jpg) | Synced lyrics under the player. |
 | Lyrics pill | ![](screenshots/lyrics-collapsed.jpg) | The current lyric line on the collapsed pill. |
 | Calendar & to-dos | ![](screenshots/calendar-todos.jpg) | Month view with persistent to-do lists. |
 | Clipboard history | ![](screenshots/clipboard.jpg) | Text and image entries, click to copy back. |
@@ -53,7 +53,7 @@ This mod is a complete redesign and rebuild of the original Dynamic Island conce
 
 ### Dashboard, calendar & to-dos
 
-- Clock (with optional seconds), plus CPU, RAM, disk, battery and Bluetooth at a glance
+- Clock (with optional seconds), plus battery and Bluetooth at a glance
 - Calendar month with to-do lists you can add to, edit and complete
 
 ### Clipboard, chat & lookup
@@ -62,10 +62,9 @@ This mod is a complete redesign and rebuild of the original Dynamic Island conce
 - Built-in chat in a compact card and a full tab, with model choices and saved history — works with any OpenAI-compatible provider or a local model
 - Quick Lookup for fast answers without opening another app
 
-### Status pills & privacy
+### Status pills
 
 - Automatic transient pills for volume, brightness, notifications, low battery, Bluetooth devices, Do Not Disturb and progress, with optional countdown bars
-- Microphone and camera indicators when they are in use
 
 ### Behavior & appearance
 
@@ -104,7 +103,7 @@ Open Settings from the gear in the dock, the right-click menu, or the Windhawk p
 - **Animated artwork** — on/off, blur amount, quality (360p / 480p / 720p), whether it also shows on other tabs, static cover blur and opacity
 - **Behavior** — expand on hover, auto-hide after idle seconds, hide on fullscreen, hover-to-unhide, animations on/off, target FPS
 - **Tabs & modules** — show, hide and reorder tabs; media, lyrics, calendar, timer, chat; media apps shown on the home pill
-- **Indicators & countdowns** — microphone/camera dots, countdown bars on status pills
+- **Indicators & countdowns** — countdown bars on status pills
 - **Chat & lookup** — provider address (OpenAI-compatible or local), API key, model, thinking level
 - **Hotkeys** — show/hide island, chat/lookup and clipboard history: change the keys and the modifier combinations
 
@@ -124,10 +123,7 @@ Some features talk to the internet. Everything is HTTPS-only; each feature says 
 | --- | --- | --- | --- | --- |
 | Animated artwork | artwork.m8tec.top, itunes.apple.com, Apple CDNs | artist + album, and artist + song title for matching; clip downloads restricted to HTTPS Apple CDN hosts | a new album starts playing (also while collapsed) | Settings → Animated backdrop (on by default) |
 | Lyrics | lrclib.net, music.163.com, lyrics.kugou.com, genius.com | song title, artist, album, duration | each new track that is not already cached | Settings → Fetch lyrics online |
-| Chat & AI lookup | the provider base URL you configure (api.openai.com by default) | your message, chat history, API key header | only when you send a message or submit a lookup | remove the API key or use a local server |
-| Dictionary lookup | api.dictionaryapi.dev, en.wikipedia.org, en.wiktionary.org | the word or phrase you looked up | when you press Enter in dictionary mode | use the AI lookup source instead |
-
-Chat requests also include a short context digest: the now-playing title and artist, focus timer state, Do Not Disturb state, and how many to-dos are open today. It goes only to the provider you configured.
+| Chat & AI lookup | the provider base URL you configure (api.openai.com by default) | your message, chat history, API key header | when you send a message, submit a lookup, or open Ask / Settings Assistant (model-list check sends the key too) | remove the API key or use a local server |
 
 Clipboard history is saved unencrypted in the Windhawk mod storage folder (up to 50 entries, with text, file lists and image thumbnails). Copies that password managers mark as excluded are never saved.
 

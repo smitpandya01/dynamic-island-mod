@@ -218,11 +218,11 @@ hint 404 for the tab; `ChatMini` input 36, transcript bottom 161, hint 165.
 
 ## 5. Tabs, dock and the timer chip
 
-- Tab ids: `0` home, `1` media, `2` calendar+to-dos, `3` clipboard, `4` hardware,
-  `5` lyrics, `6` **Ask**, `7` **Timer** (`Modules.TimerTab`, default on). Mapping
+- Tab ids: `0` home, `1` media, `2` calendar+to-dos, `3` clipboard,
+  `6` **Ask**, `7` **Timer** (`Modules.TimerTab`, default on). Mapping
   lives in `TabIndexOfId`, `BuildExpandedTabs`, `ExpandedTabContentSize`,
   `SwitchToTabId` — re-grep the line anchors before editing.
-- Dock shows `{0,1,2,3,4,7,6}`; both the painter and `DockHitTest` build
+- Dock shows tabIds in layout order; both the painter and `DockHitTest` build
   `int ids[8]` — **size the array to the list** (a too-small array overflowed the
   stack once).
 - `ExpandedTabContentSize` returns `ChatMini` size for tab 6 while the compact card is
@@ -374,7 +374,7 @@ Streaming globals: `g_chatStreamMutex/Text/Id/Done/Rev`, `g_chatFallback`,
 | `HandleChatClick` / `HandleChatWheel` | 13394 / 13634 | every chat control; wheel routes to the open dropdown, then the history page, then the transcript |
 | `ChatPump` | 14159 | hotkey retry, job build, stream drain, actions, toast |
 | `ChatWorkerLoop` | 13955 | POST + SSE, one retry on the configured model |
-| `ChatActionBrief` / `ChatStateDigest` | 14075 / 14102 | system-prompt tail (see §9) |
+| `ChatActionBrief` / `ChatStateDigest` | removed | no system-prompt tail (see section 9) |
 | `ChatExtractActions` / `ChatRunAction` | 14881 / 14917 | marker strip / action execution |
 | `EnsureChatBubbles` | 20805 | per-turn DWrite layout cache (`cachedText`, `cachedWrapW`) |
 | `DrawChatTranscript` | 21387 | bubbles, grouping, springs, typing matrix, scroll |
@@ -395,7 +395,7 @@ edit state + handlers ≈14465–14650 (`TimerEditState`, `BeginTimerEdit`, `End
 Enter → ChatSubmit (user turn + pending answer, streaming = true)
 ChatPump: pending tail && requestId == 0
   → ChatJob { model, baseUrl, key, headers, system, last ≤16 msgs / ≤8000 chars }
-  → system = user prompt + ChatActionBrief() + ChatStateDigest()
+  → system = user-configured system prompt only
   → new stream id, notify worker
 ChatWorkerLoop → POST {baseUrl}/chat/completions, stream=true
   → SSE deltas → ChatPublishText (id-checked) → g_chatStreamText
@@ -452,9 +452,9 @@ The whole `[[act: ...]]` pipeline (ChatExtractActions, ChatRunAction,
 ChatActionBrief, the parked-action globals, ChatTurn::acted and the acted note
 row) was removed at the user's request — the model-operates-the-island
 capability was of no use and the vocabulary bloated every prompt with
-theme/timer/tab instructions. Answers are pure text now; `ChatStateDigest()`
-still rides along with the system prompt so "how long is left?" keeps working
-(context, not capability). The `ChatTurn::note` field and its submit/fallback
+theme/timer/tab instructions. Answers are pure text now. `ChatStateDigest()` (the island-state snapshot
+appended to the system prompt) was also removed 2026-12-10 at the user's
+request - answers no longer receive timer/media/DND/to-do context. The `ChatTurn::note` field and its submit/fallback
 writers remain because the DIWLIVE 1 save format carries it.
 
 ## 10. Traps (each one has already bitten once)
@@ -495,7 +495,7 @@ writers remain because the DIWLIVE 1 save format carries it.
     promotes Timer → Idle when `pinned || isHoverExpanded` (28042); anything that
     reintroduces a path holding Timer primary while expanded re-creates the dead end.
 17. **Optional-tab index functions MUST chain**: each tab's index is the previous
-    optional tab's index + 1 (order: clipboard, hardware, timer, ask). When the timer
+    optional tab's index + 1 (order: clipboard, timer, ask). When the timer
     tab was added, `AiTabIndex` was left unchanged and resolved to the SAME index as
     `TimerTabIndex`, so every `SwitchToTabId(6)` (hotkey, dock Ask click) opened Timer.
     Adding a tab = update `ExpandedTabIdAt` AND every `XxxTabIndex` after it, and keep
@@ -639,7 +639,7 @@ writers remain because the DIWLIVE 1 save format carries it.
 8. Off the card, quiet ~4 s → compact closes / full tab collapses with the chat intact.
 9. Ask "start a 10 minute timer, and open my clipboard" → answer line in accent
    ("Focus timer 10 min · Clipboard"), dock pill grows a ticking chip, click pauses.
-10. Ask "what is left on my timer?" → the digest makes the answer correct.
+10. Ask "what is left on my timer?" -> the model has NO island state (digest removed); it must not invent a time.
 11. Works with Windows "Animation effects" off (no motion, nothing misplaced).
 12. Ctrl+Alt+Space from a cold desktop, with the island hidden, and while the search
     panel is open — all three must open the card.
@@ -695,11 +695,11 @@ label ...... control zone (right-aligned, right inset 4) ...... row 40px.
 | Long text | MultilineField (TARGET, deferred: variable row heights) | system prompt, extra headers |
 | List of strings | AppListEditor (field per entry + explicit x delete + add row) | music apps |
 | Reorderable set | TabListEditor (grip + switch per row) | tabs |
-| Group label | SectionHeader (label column, small dim) | MEDIA / STATUS / PRIVACY |
+| Group label | SectionHeader (label column, small dim) | MEDIA / STATUS |
 
 Retired: SET_STEPPER (enum kept, unused). Dependent rows disable via
 SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
-<- separate-offset toggle; privacy sub-dots <- privacy master).
+<- separate-offset toggle;).
 
 ### Deferred (Phase 5, own careful round)
 - MultilineField: variable row heights touch scroll/hit/tab-drag math.
@@ -708,6 +708,43 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
 - 1-row pages (Media & Lyrics, Language, Tabs) kept as-is for now.
 
 ## 14. Changelog (newest first)
+
+### Dead Lyrics-tab code removed (2026-12-10, pending user PASS)
+- Deleted the uncalled `DrawLyricsDashboard` (~450 lines) and its exclusive helpers: `DrawKaraokeLetterPop`, `KaraokeLayoutCache`/member, dashboard-only members (scroll/highlight/active formats/fx), their resets in ReleaseCachedResources + EnsureTextFormats, the dead `karaokeLetterGlow` setting, and the never-read `g_lastLyricsViewTime` atomic + stores. Media-tab lyrics (under-player strip, side panel, plain window, immersive, collapsed line) untouched and verified reference-free of all of it. Dock comment, CONTEXT section 5 tab list, and screenshot captions ("Lyrics tab" -> "under the player"; the shot itself is the media tab) fixed.
+
+### Wheel tab-step sensitivity (2026-12-10, pending user PASS)
+- Trackpad tiers 300/600/1200 -> 600/1200/2400 and cooldowns precise 450->600ms, mouse 85->220ms in the `WM_MOUSEWHEEL` tab stepper. Root cause: one small swipe plus inertia tail (same gesture, <220ms gaps) totalled enough delta for 3 steps, with the second firing on banked delta at cooldown expiry. Accumulation/banking logic unchanged.
+
+### Spectrum bars 4/5 liveliness (2026-12-10, pending user PASS)
+- Draw curve only (`DrawMiniWaveform`): band 4 exp 0.70->0.55 gain 1.05->1.55, band 5 exp 1.10->0.65 gain 0.90->1.90. Root cause was stacked: shared capture-side AGC preserves the natural spectral tilt (6kHz fraction ~0.05-0.2 of peak) and the old exponent >1 crushed that small fraction to near the floor. Capture, AGC and smoothing untouched.
+
+### Fetch-lyrics default ON (2026-12-10, pending user PASS)
+- Root cause of dead lyrics: `Modules.LyricsFetchEnabled` has no stored value, so `Wh_GetIntSetting` returned 0 and the lyrics thread silently skipped every fetch (cache hits still worked). Loader now treats absent as ON; an explicitly stored 0 still turns fetching off.
+
+### Stats tab erased from readmes (2026-12-10, pending user PASS)
+- Intro line in README.md/README_full.md + in-mod readme/@description no longer ends "and system status". No stats screenshot row or file ever existed in the tables/`screenshots/` folder (verified: 18 rows, none for stats; `dashboard.jpg` is the home tab). Nothing to delete there.
+
+### Minor leftovers cleaned (2026-12-10, pending user PASS)
+- Dead `renderFps` snapshot field + its render-loop write removed (written, never read).
+- Lookup card `example` slot removed end to end: Result/LookupSnapshot/LookupFit fields, fit+measure+draw terms (always empty since dictionary mode went), italic example format + `kExampleGap/kMaxExampleLines`. Card geometry unchanged (the term was never added for AI answers). `subtitle/source` kept: the chat-ready card fills both (`Ask` source, model note subtitle).
+- Nov `ChatStateDigest stays` changelog line annotated as superseded (history kept, marked).
+- Session patch scripts fix_round10-13 deleted. Dock SVG slot 4 stays blank-in-place (positional) and old saved Set.* overrides stay inert in mod storage (no migration: delete-on-load re-enters settings callbacks).
+
+### Stats/hardware tab removed (2026-12-10, pending user PASS)
+- Tab id 4 gone end to end: `stats` tab spec (count 7->6), dock dispatch (both sites), `DrawHardwareMonitorDashboard` + `DrawMetricGlyph`, `HardwareLayout`, `hardwareMonitorModule` flag/loader, default tab-layout strings. Dock SVG slot 4 blanked in place (slots are positional by tab id; later icons must not shift). System poller deleted with it: `UpdateSystemSnapshot`, GPU/net PDH queries, CPU times, file-time globals, and the snapshot fields only it fed (cpu/mem/disk/gpu/net/foreground/charging). Render loop keeps only the 1s volume-endpoint-stale tick from that block. Tab indexes derive from the `tabIds` vector (`TabIndexOfId`), so Ask/Timer indexes follow automatically; a saved layout containing `stats` parses it away, and a saved LastTabId of 4 is ignored on restore. `-lpdh` link flag + pdh includes removed.
+
+### Dictionary lookup mode removed (2026-12-10, pending user PASS)
+- Quick Lookup is AI-only now: dictionary/Wikipedia/Wiktionary fetchers + parsers (`LookupDictionary/Wikipedia/Wiktionary`, `ParseWiktionaryEnglish`, `StripHtml`) and their helpers (`TitleCase`, sentence splitters, `BalancedObjectAt`) deleted; `LookupText` routes straight to `LookupAi`. `LookupSource` YAML setting, `lookupUseAi` field/loader, in-island Answer-source row (Assistant category 7->6 rows) and its dropdown plumbing deleted. Dictionary-only constants (`kLoadingTimeoutSeconds/kMaxBodyChars/kMaxExtract*`) deleted; loading timeout is the AI one. Result/snapshot card fields kept (renderer-shared); stale comments updated.
+
+### Privacy dots removed (2026-12-10, pending user PASS)
+- Mic/camera dots gone end to end: `DrawPrivacyDots`, idle-dashboard mic/cam label pill, `PrivacyThreadProc` + ConsentStore registry helpers, system-snapshot mic/cam fields, all six `Indicators.*` YAML settings, in-island PRIVACY settings rows (Modules category 7->2 rows), dot brushes. Idle/media pill widths no longer reserve a dot lane; auto-hide and parking no longer hold the island open for mic/cam. Also fixed a pre-existing off-by-one in `kSetCategories`: specs summed to 59 over a 58-row array (Tabs page read one past the end; Album-art-backdrop row sat in Modules). Specs now match the real 53 rows exactly.
+
+### Context digest removed (2026-12-10, pending user PASS)
+- `ChatStateDigest()` and its call in `ChatPump` deleted: chat requests no
+  longer append timer/media/DND/to-do state to the system prompt. The
+  user-configured system prompt is unchanged. No settings existed for this.
+- Embedded readme + README.md/README_full.md privacy text updated to match.
+- Functions after old line 16696 shift up ~48 lines; re-grep anchors.
 
 ### PR #8546 AI-review fixes rounds 1-6 (compile 0/0 each, pushed v1.0.0 PR branch)
 - R1 quick bugs: ClipParseColorText range-check before
@@ -747,6 +784,39 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
   overlap route, user decision) + /ai-review re-run.
   Animated backdrop stays default-on (user decision).
   Optional deep refactor (g_settings thread affinity) left.
+
+### Review rounds 7-16: media lag root-cause fix, fetch-off UX, feature removals (compile 0/0 each)
+- R7: animated artwork pause gate (worker waits idle unless
+  island open on backdrop surface + playing); Wh_DeleteValue
+  in ClearSetOverrides; README key-on-/models disclosure.
+- R8: settings-callback re-entry guard + presence-checked
+  deletes (lag hypothesis, later exonerated).
+- R9: SMTC properties query bounded to 250ms wait_for +
+  adaptive poll wait (clamp(queryMs*4, 1500, 8000)).
+- R10/R11: snapshot try-lock caused black-box window (cause
+  unconfirmed); reverted to blocking lock (bisect).
+- R12: safe try-lock reintroduced (defer_lock + try_lock,
+  blocking until first snapshot, stale-frame fallback).
+- R13: session caching in MediaThreadProc (enumerate/select
+  only on first/failure/dock-pick/every 8th cycle), 30s
+  timeout backoff, below-normal media thread priority.
+- Diag rounds: MEDIADIAG + lock-holder tracing proved
+  snapshot lock waits ~1000ms every ~2.4s with fetch OFF;
+  holder = lyrics thread (exact 1000ms holds).
+- R14 (ROOT CAUSE): fetch-off path waited 1000ms INSIDE
+  g_stateMutex every cycle (settle 1500 + locked 1000).
+  Fixed: OFF gates at loop top (sleep only, no lookups/
+  publishing), old in-flow off block deleted, tracer removed.
+- R15: fetchDisabled snapshot state published once per track
+  when off; Lyrics tab shows "Turn on Fetch lyrics in
+  settings"; panel toggle row added (Media & Lyrics
+  category recounted 12->13 rows, later starts +1);
+  re-enable transition clears handled track.
+- R16: same hint on under-player + side lyrics surfaces.
+- Parallel session (user-directed): Hardware Monitor tab,
+  Privacy indicators, Lyrics tab leftovers removed with
+  settings/draw/strings (0 dangling refs, gate clean).
+- PR #8546: pushed for re-review, /ready-for-reviewer next.
 
 ### Store submission fixes: unique @name + PR template (compile 0/0, PASS)
 - Windhawk PR validation (#8546) failed on two items only (all
@@ -2394,7 +2464,7 @@ Constants `kCapH 21`, `kCapGap 5`, `kPillH 30`, `kPlayD 53`, `kPlayGap 16`; chev
   globals (`g_chatPendingActs`/`g_chatPendingActsFor`), `ChatTurn::acted`, the
   acted note row, and the `[[act: ...]]` vocabulary in the system prompt — the
   model can no longer start timers / switch tabs / clear the clipboard; answers
-  are pure text. `ChatStateDigest` stays (context, not capability). The `note`
+  are pure text. `ChatStateDigest` stays (context, not capability) [superseded 2026-12-10: digest removed - see newest entry]. The `note`
   field + its submit/fallback writers stay (the DIWLIVE 1 save format carries
   it). Net −421 lines.
 - **Chat-entry focus fix** (user bug: "if a user is on a text box already even
