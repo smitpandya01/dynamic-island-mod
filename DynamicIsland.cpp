@@ -1586,6 +1586,7 @@ struct ChatTextSel {
 ChatTextSel g_chatSel;
 bool ChatSelCopyToClipboard(HWND hwnd);
 D2D1_RECT_F g_chatConnectRect = {};     // "Connect a provider" button (empty state only)
+D2D1_RECT_F g_chatRetryRect = {};       // "Retry" button next to Connect (blocked state)
 D2D1_RECT_F g_chatCardRect = {};             // card the chat painted into last frame
 float g_chatComposerH = 0.0f;    // measured tab composer height, published by the painter
 float g_chatMiniInputH = 0.0f;   // measured mini input height, published by the painter
@@ -13881,6 +13882,7 @@ void InsertIntoLookupField(const std::wstring& raw) {
 // of the old one-shot panel. Pressing it again tucks the island back down.
 bool ChatTabIsOpen();      // defined with the chat state, after this
 void ChatSyncKeyboard(bool reassert);
+void TimerSyncKeyboard();  // defined with the timer edit state below
 void OpenSettingsPopupAssistant();   // defined with the settings popup window
 void CopyTextToClipboard(HWND hwnd, const std::wstring& text);
 void ChatCloseSurface();
@@ -14992,6 +14994,20 @@ bool ChatProviderBlocked(const Settings& settings, std::wstring* detailOut) {
     return v != ProviderVerdict::Ok && v != ProviderVerdict::Unknown;
 }
 
+// Manual retry from the blocked card: drop the catalog cache and probe
+// again right now. The verdict stays until the probe completes and
+// re-records it, so the card does not flicker through an unblocked
+// composer while the provider is still down.
+void ChatRetryProvider() {
+    {
+        std::lock_guard<std::mutex> lock(g_chatMutex);
+        g_chatModelsForUrl.clear();
+    }
+    g_chatModelsFetchedAt.store(0.0, std::memory_order_relaxed);
+    ChatFetchModelsAsync();
+    g_layoutDirty = true;
+}
+
 // Probe again when there is no verdict for these settings, or the failure
 // verdict is stale: a server that comes back heals the gate on its own.
 bool ChatProviderProbeDue(const Settings& settings) {
@@ -14999,10 +15015,19 @@ bool ChatProviderProbeDue(const Settings& settings) {
     if (g_chatModelsState.load() == 1) return false;
     {
         std::lock_guard<std::mutex> lock(g_providerStatusMutex);
-        const bool fresh = g_providerStatus.snapshot == ChatProviderSnapshotOf(settings) &&
-                           g_providerStatus.kind != ProviderVerdict::Unknown &&
-                           NowSeconds() - g_providerStatus.checkedAt < 30.0;
-        if (fresh) return false;
+        if (g_providerStatus.snapshot == ChatProviderSnapshotOf(settings) &&
+            g_providerStatus.kind != ProviderVerdict::Unknown) {
+            if (NowSeconds() - g_providerStatus.checkedAt < 30.0) return false;
+            // Stale FAILURE verdict (server down / 5xx / rejected key):
+            // re-probe on the 30s cadence regardless of the catalog
+            // refresh timer, so a returning server heals the gate in
+            // seconds instead of up to 10 minutes.
+            if (g_providerStatus.kind == ProviderVerdict::Unreachable ||
+                g_providerStatus.kind == ProviderVerdict::HttpError ||
+                g_providerStatus.kind == ProviderVerdict::AuthRejected) {
+                return true;
+            }
+        }
     }
     return ChatModelsNeedRefresh(settings);
 }
@@ -15588,6 +15613,10 @@ bool HandleChatClick(int x, int y) {
     {
         const Settings settings = GetSettingsCopy();
         if (ChatProviderBlocked(settings, nullptr)) {
+            if (hitRect(g_chatRetryRect, pt.x, pt.y, 4.0f)) {
+                ChatRetryProvider();
+                return true;
+            }
             if (hitRect(g_chatConnectRect, pt.x, pt.y, 4.0f)) {
                 OpenSettingsPopupAssistant();
                 ChatCloseSurface();
@@ -15664,6 +15693,11 @@ bool HandleChatClick(int x, int y) {
             }
         }
         return true;  // page is open: everything else belongs to it
+    }
+    if (hitRect(g_chatRetryRect, pt.x, pt.y, 4.0f) &&
+        ChatProviderBlocked(GetSettingsCopy(), nullptr)) {
+        ChatRetryProvider();
+        return true;
     }
     if (hitRect(g_chatConnectRect, pt.x, pt.y, 4.0f)) {
         OpenSettingsPopupAssistant();
@@ -16410,6 +16444,7 @@ void ChatPump() {
         if (ChatProviderProbeDue(probeSettings)) ChatFetchModelsAsync();
     }
     ChatSyncKeyboard(false);
+    TimerSyncKeyboard();
     // Self-healing hotkeys: if another app owned a combination when the window
     // was created, RegisterHotKey failed once and was never retried, leaving
     // that hotkey permanently dead. Retry quietly every few seconds while any
@@ -16673,6 +16708,7 @@ bool g_timerTabOwnsSurface = false;
 // else (ruler, presets, -/+) keeps using whole minutes.
 struct TimerEditState {
     bool active = false;
+    bool grabbed = false;    // island actually owns the foreground this edit
     int part = 0;            // 0 = minutes, 1 = seconds
     std::wstring buffer;     // digits typed for that half (empty = unchanged)
     double caretResetAt = 0.0;
@@ -16694,8 +16730,15 @@ void BeginTimerEdit(HWND hwnd, int part) {
         const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if (ex & WS_EX_NOACTIVATE) {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+            // FRAMECHANGED is required or the style change never takes
+            // effect and the window stays unactivatable: keystrokes then
+            // leak to the app below (same lesson as ChatSyncKeyboard).
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                             SWP_FRAMECHANGED);
         }
         ForceForeground(hwnd);
+        g_timerEdit.grabbed = (GetForegroundWindow() == hwnd);
     }
     g_layoutDirty = true;
 }
@@ -16710,6 +16753,29 @@ void EndTimerEdit(HWND hwnd, bool restoreFocus) {
         SetForegroundWindow(previous);
     }
     g_layoutDirty = true;
+}
+
+// Per-frame (from ChatPump): while a timer digit edit is active and the
+// grab has not landed yet, keep re-asserting the foreground like chat does
+// on reassert. Once grabbed, never fight the user back -- an intentional
+// Alt+Tab away wins, exactly as with the composer.
+void TimerSyncKeyboard() {
+    if (!g_timerEdit.active || g_timerEdit.grabbed) return;
+    HWND hwnd = g_hwnd;
+    if (!hwnd) return;
+    if (GetForegroundWindow() == hwnd) {
+        g_timerEdit.grabbed = true;
+        return;
+    }
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (ex & WS_EX_NOACTIVATE) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED);
+    }
+    ForceForeground(hwnd);
+    g_timerEdit.grabbed = (GetForegroundWindow() == hwnd);
 }
 
 // Writes the typed digits into the half being edited. An empty buffer leaves the
@@ -24686,8 +24752,14 @@ class Renderer {
             textBrush_->SetOpacity(0.96f);
             const D2D1_RECT_F timeRect =
                 D2D1::RectF(slotX, rect.top, slotX + idleMetrics.clockWidth, rect.bottom);
+            // Pin both alignments for this draw: the frame-start re-pin leaves
+            // paragraph NEAR (top), which sat the clock high in the pill, and
+            // other surfaces mutate this shared format between frames.
+            idleFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            idleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             target_->DrawTextW(timeBuf, static_cast<UINT32>(wcslen(timeBuf)), idleFmt,
                                timeRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+            idleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             slotX += idleMetrics.clockWidth;
             textBrush_->SetOpacity(1.0f);
 
@@ -27601,6 +27673,7 @@ class Renderer {
         g_chatHistoryRowCount = 0;
         for (int i = 0; i < 6; ++i) g_chatHistoryRows[i] = {};
         g_chatConnectRect = {};
+        g_chatRetryRect = {};
 
         const float midX = (rect.left + rect.right) * 0.5f;
         const float cy = (rect.top + rect.bottom) * 0.5f;
@@ -27636,23 +27709,29 @@ class Renderer {
                 df->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
         }
-        const D2D1_RECT_F btnRect = D2D1::RectF(midX - 80.0f, cy + 42.0f,
-                                                midX + 80.0f, cy + 78.0f);
+        const D2D1_RECT_F retryRect = D2D1::RectF(midX - 132.0f, cy + 42.0f,
+                                                  midX - 6.0f, cy + 78.0f);
+        const D2D1_RECT_F btnRect = D2D1::RectF(midX + 6.0f, cy + 42.0f,
+                                                midX + 132.0f, cy + 78.0f);
+        g_chatRetryRect = ChatHitRect(retryRect, rect);
         g_chatConnectRect = ChatHitRect(btnRect, rect);
-        target_->FillRoundedRectangle(
-            D2D1::RoundedRect(btnRect, 18.0f, 18.0f),
-            AcquireBrush(WithAlpha(kChatAccent, 0.95f * settingsOpacity_)));
-        if (IDWriteTextFormat* tf = calHeaderFormat_ ? calHeaderFormat_.Get()
-                                                     : (boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get())) {
-            tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            const std::wstring label = Loc(L"Connect");
-            target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), tf, btnRect,
-                               AcquireBrush(WithAlpha(kChatAccentInk,
-                                                      0.96f * settingsOpacity_)),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        }
+        auto drawBtn = [&](const D2D1_RECT_F& r, const D2D1_COLOR_F& fill,
+                           const D2D1_COLOR_F& ink, const wchar_t* label) {
+            target_->FillRoundedRectangle(D2D1::RoundedRect(r, 18.0f, 18.0f),
+                                          AcquireBrush(fill));
+            if (IDWriteTextFormat* tf = calHeaderFormat_ ? calHeaderFormat_.Get()
+                                                         : (boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get())) {
+                tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target_->DrawTextW(label, static_cast<UINT32>(wcslen(label)), tf, r,
+                                   AcquireBrush(ink), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+        };
+        drawBtn(retryRect, WithAlpha(material_.textTertiary, 0.16f * settingsOpacity_),
+                WithAlpha(material_.textPrimary, 0.95f * settingsOpacity_), Loc(L"Retry"));
+        drawBtn(btnRect, WithAlpha(kChatAccent, 0.95f * settingsOpacity_),
+                WithAlpha(kChatAccentInk, 0.96f * settingsOpacity_), Loc(L"Connect"));
     }
 
     void DrawAiDashboardMini(const SharedState& state, D2D1_RECT_F rect,
@@ -28039,6 +28118,7 @@ class Renderer {
             const float midX = (area.left + area.right) * 0.5f;
             const float cy = (area.top + area.bottom) * 0.5f;
             g_chatConnectRect = {};
+        g_chatRetryRect = {};
             if (!ChatProviderConfigured(settings)) {
                 // No provider yet: one clear way out to Settings > Assistant.
                 if (ID2D1SolidColorBrush* glyph = AcquireBrush(
@@ -28113,6 +28193,7 @@ class Renderer {
             }
         } else {
             g_chatConnectRect = {};
+        g_chatRetryRect = {};
             DrawChatTranscript(area, now, 10.0f, 0.80f, padX);
         }
 
