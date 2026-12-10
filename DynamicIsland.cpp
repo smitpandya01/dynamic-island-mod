@@ -289,6 +289,9 @@ License: MIT. Full documentation: README.md in the source repository.
   - CollapsedLyrics: false
     $name: Lyrics on the collapsed island
     $description: Shows the current lyric line inside the collapsed media pill. Also togglable from the right-click menu.
+  - LyricsFetchEnabled: true
+    $name: Fetch lyrics online
+    $description: 'When on, the mod looks up lyrics for each new track from online providers (LRCLIB, NetEase, KuGou, Genius) and caches them locally. Turn off to stop all lyrics network requests; already-cached lyrics still show.'
   - LaunchCommand: "spotify:"
     $name: Music app (play button)
     $description: 'What opens when you hit the play button in the empty player: a URI (spotify:), an exe path (C:\Program Files\...\app.exe) or an app execution alias. Playback auto-starts a moment after launch. Leave empty to hide the button.'
@@ -1261,6 +1264,7 @@ struct Settings {
     bool lyricsCache = true;       // Modules.LyricsCache
     int lyricsCacheMaxMB = 25;     // Modules.LyricsCacheMaxMB; 0 = disk cache off
     bool mediaTabLyrics = false;   // lyrics side panel in the expanded media tab
+    bool lyricsFetchEnabled = true;  // Modules.LyricsFetchEnabled: online lyric lookups
     int autoHideIdleSeconds = 0;
     bool autoHideFullscreen = true;
     bool borderMergedMode = true;
@@ -4560,6 +4564,8 @@ void LoadSettings() {
     {
         next.mediaTabLyrics = true;  // always on: the toggle was removed
     }
+    next.lyricsFetchEnabled = SetEffectiveInt(L"Set.Modules.LyricsFetchEnabled",
+                        Wh_GetIntSetting(L"Modules.LyricsFetchEnabled")) != 0;
     next.autoDpiScale = SetEffectiveInt(L"Set.Appearance.AutoDpiScale",
                        Wh_GetIntSetting(L"Appearance.AutoDpiScale")) != 0;
     next.offsetX = SetEffectiveInt(L"Set.Appearance.OffsetX",
@@ -8688,6 +8694,27 @@ std::wstring AnimStripAlbumGroups(const std::wstring& album) {
     return s;
 }
 
+bool AnimUrlIsTrustedApple(const std::wstring& url) {
+    // The m8tec catalog reply chooses these URLs; only ever fetch
+    // Apple CDNs over HTTPS, never arbitrary, LAN or http hosts.
+    if (url.size() < 8) return false;
+    std::wstring scheme = url.substr(0, 8);
+    for (auto& c : scheme) c = static_cast<wchar_t>(towlower(c));
+    if (scheme != L"https://") return false;
+    std::wstring host = url.substr(8);
+    const size_t cut = host.find_first_of(L"/:?#");
+    if (cut != std::wstring::npos) host.resize(cut);
+    for (auto& c : host) c = static_cast<wchar_t>(towlower(c));
+    auto endsWith = [&](const wchar_t* suffix) {
+        const std::wstring s(suffix);
+        return host.size() >= s.size() &&
+               host.compare(host.size() - s.size(), s.size(), s) == 0;
+    };
+    return host == L"mzstatic.com" || endsWith(L".mzstatic.com") ||
+           host == L"apple.com" || endsWith(L".apple.com") ||
+           endsWith(L".cdn-apple.com");
+}
+
 bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
                           const std::wstring& title, std::wstring& outUrl,
                           const std::atomic<bool>* cancel = nullptr) {
@@ -8729,7 +8756,12 @@ bool AnimResolveMasterUrl(const std::wstring& artist, const std::wstring& album,
         }
         Wh_Log(L"Animated backdrop: artwork matched query artist='%s' album='%s'",
                qArtist.c_str(), qAlbum.c_str());
-        outUrl = AnimUtf8ToWide(url);
+        const std::wstring wideUrl = AnimUtf8ToWide(url);
+        if (!AnimUrlIsTrustedApple(wideUrl)) {
+            Wh_Log(L"Animated backdrop: untrusted artwork URL host rejected");
+            return false;
+        }
+        outUrl = wideUrl;
         return true;
     };
 
@@ -8948,6 +8980,7 @@ std::wstring AnimFnvHex(const std::string& text) {
 // a killed download never leaves a half clip behind.
 bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
                       const std::atomic<bool>& cancel, std::wstring& outFile, int quality) {
+    if (!AnimUrlIsTrustedApple(masterUrl)) return false;
     std::string masterText;
     if (!AnimFetchText(masterUrl, masterText)) return false;
     std::wstring mediaUrl = masterUrl;
@@ -8979,6 +9012,7 @@ bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
         }
     }
     if (segments.empty()) return false;
+    if (segments.size() > 2000) return false;  // sanity cap on playlist size
 
     const bool hasInit = !initRef.empty();
     const std::string cacheKey = AnimWideToUtf8(masterUrl) + "|" +
@@ -8991,6 +9025,7 @@ bool AnimDownloadClip(const std::wstring& masterUrl, const std::wstring& dir,
 
     std::vector<uint8_t> all;
     const auto appendUrl = [&](const std::wstring& u) {
+        if (!AnimUrlIsTrustedApple(u)) return false;
         std::vector<uint8_t> bytes;
         if (!AnimFetchBytes(u, bytes, 64u * 1024u * 1024u)) return false;
         if (all.size() + bytes.size() > 64u * 1024u * 1024u) return false;
@@ -11174,12 +11209,14 @@ DWORD WINAPI LyricsThreadProc(void*) {
 
     while (WaitForSingleObject(g_stopEvent, 0) == WAIT_TIMEOUT) {
         bool lyricsEnabled = true;
+        bool fetchEnabled = true;
         bool diskCacheOn = false;
         uint64_t diskCapBytes = 0;
         {
             std::lock_guard lock(g_settingsMutex);
             lyricsEnabled = (g_settings.collapsedLyrics ||
                              g_settings.mediaTabLyrics) && g_settings.media;
+            fetchEnabled = g_settings.lyricsFetchEnabled;
             diskCacheOn = g_settings.lyricsCache && g_settings.lyricsCacheMaxMB > 0;
             diskCapBytes = static_cast<uint64_t>(std::max(0, g_settings.lyricsCacheMaxMB)) * 1024ull * 1024ull;
         }
@@ -11256,6 +11293,16 @@ DWORD WINAPI LyricsThreadProc(void*) {
             g_state.lyrics.matchedArtist = artist;
         }
 
+        if (!fetchEnabled) {
+            // Online fetching off in settings: a cache miss stays empty
+            // and no provider is contacted for this track.
+            std::lock_guard lock(g_stateMutex);
+            if (g_state.media.title == title && g_state.media.artist == artist) {
+                g_state.lyrics = LyricsSnapshot{};
+            }
+            WaitForSingleObject(g_stopEvent, 1000);
+            continue;
+        }
         const int durationSec = endTicks > 0 ? static_cast<int>(endTicks / 10000000.0 + 0.5) : 0;
         Wh_Log(L"Lyrics: requesting %s - %s (attempt %d)", artist.c_str(), title.c_str(), failCount + 1);
 
@@ -15092,6 +15139,18 @@ std::wstring ChatJsonHeaders(const Settings& settings) {
 void ChatFetchModelsAsync() {
     const Settings settings = GetSettingsCopy();
     if (settings.lookupBaseUrl.empty()) return;
+    if (settings.lookupApiKey.empty()) {
+        // Do not probe remote endpoints without a key; local servers
+        // (Ollama/LM Studio style) still get their model list.
+        HttpEndpoint ep0;
+        if (ParseHttpEndpoint(settings.lookupBaseUrl, &ep0)) {
+            const std::wstring& host = ep0.host;
+            if (host != L"localhost" && host != L"127.0.0.1" && host != L"[::1]" &&
+                host != L"::1" && host != L"0.0.0.0") {
+                return;
+            }
+        }
+    }
     if (g_chatModelsState.exchange(1) == 1) return;   // already in flight
     const std::wstring url = settings.lookupBaseUrl;
     const std::wstring headers = ChatJsonHeaders(settings);
