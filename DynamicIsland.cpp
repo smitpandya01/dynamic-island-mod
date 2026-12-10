@@ -202,7 +202,7 @@ License: MIT. Full documentation: README.md in the source repository.
       - fast: Fast (1.35x)
       - very-fast: Very Fast (1.65x)
       - ultra-fast: Ultra Fast (2.0x)
-  - ExpandedMediaTransitions: false
+  - ExpandedMediaTransitions: true
     $name: Expanded player transitions
     $description: Animate the hover player when the song changes or you press a control - title, artist and album text, the cover flip, and the previous / next / play-pause buttons. Turn off to make them change instantly.
   - PillCoverSpin: true
@@ -1159,7 +1159,7 @@ struct Settings {
     int targetFps = 0; // 0 = Auto
     AnimationStyle animationStyle = AnimationStyle::Default;
     ProgressStyle progressStyle = ProgressStyle::Slim;
-    bool expandedMediaAnim = false;   // hover player: text/cover flip/controls transitions
+    bool expandedMediaAnim = true;    // hover player: text/cover flip/controls transitions
     bool pillCoverAnim = true;      // collapsed pill: cover spin/drop
     float animationSpeed = 0.85f;
     bool media = true;
@@ -4091,6 +4091,8 @@ void ApplyHideShowHotkey();                 // forward declaration; defined afte
 
 void ApplyLookupHotkey();  // forward declaration; defined with Quick Lookup
 
+void SnapshotBaseValues();  // defined with WhTool_ModSettingsChanged below
+
 void LoadSettings() {
     Settings next;
 
@@ -4654,6 +4656,7 @@ void LoadSettings() {
         alwaysOnTopChanged = next.alwaysOnTop != g_settings.alwaysOnTop;
         g_settings = std::move(next);
     }
+    SnapshotBaseValues();
     g_layoutDirty = true;
     // g_hwnd only exists once RenderThreadProc has created the overlay window;
     // the very first LoadSettings() call (at mod init, before StartThreads())
@@ -36346,6 +36349,28 @@ void StopThreads() {
 
 
 
+std::map<std::wstring, std::wstring> g_baseSnap;  // Set.* key -> editor value fingerprint
+bool g_baseSnapReady = false;
+
+std::wstring BaseFingerprint(const wchar_t* setKey) {
+    // Set.<Section>.<Name> overrides shadow <Section>.<Name> editor values.
+    std::wstring base = setKey;
+    if (base.rfind(L"Set.", 0) == 0) base = base.substr(4);
+    return std::to_wstring(Wh_GetIntSetting(base.c_str())) + L"|" +
+           GetStringSettingCopy(base.c_str());
+}
+
+void SnapshotBaseValues() {
+    const int count = static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]));
+    g_baseSnap.clear();
+    for (int i = 0; i < count; ++i) {
+        const wchar_t* key = kSetRows[i].setKey;
+        if (!key || std::wcsncmp(key, L"Set.", 4) != 0) continue;
+        g_baseSnap[key] = BaseFingerprint(key);
+    }
+    g_baseSnapReady = true;
+}
+
 }  // namespace
 
 BOOL WhTool_ModInit() {
@@ -36383,34 +36408,33 @@ BOOL WhTool_ModInit() {
 }
 
 // Drop every in-island Set.* override (see WhTool_ModSettingsChanged).
-void ClearSetOverrides() {
+// Drop only the overrides whose editor (base) value changed since the
+// last snapshot. Island-panel edits leave bases untouched, so their
+// overrides survive even when Windhawk fires this callback for the
+// panel's own writes.
+void ClearChangedOverrides() {
+    if (!g_baseSnapReady) return;
     const int count = static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]));
     for (int i = 0; i < count; ++i) {
         const wchar_t* key = kSetRows[i].setKey;
-        if (!key) continue;
-        // Only touch keys that actually hold an override. After the
-        // first real clear, repeat callbacks find nothing here and
-        // stay no-ops instead of feeding a write/delete loop.
-        wchar_t buf[64] = {};
-        const bool hasOverride =
-            Wh_GetIntValue(key, kSetUnset) != kSetUnset ||
-            (Wh_GetStringValue(key, buf, ARRAYSIZE(buf)) > 0 && buf[0] != L'\0');
-        if (hasOverride) Wh_DeleteValue(key);
+        if (!key || std::wcsncmp(key, L"Set.", 4) != 0) continue;
+        const auto it = g_baseSnap.find(key);
+        if (it != g_baseSnap.end() && it->second != BaseFingerprint(key)) {
+            Wh_DeleteValue(key);
+        }
     }
 }
 
 void WhTool_ModSettingsChanged() {
-    // Re-entry guard: our own value writes/deletes in ClearSetOverrides
-    // and LoadSettings can fire this callback again; without the guard
-    // that loops forever (callback -> clear -> writes -> callback),
-    // pegging the CPU and lagging the whole island.
+    // Re-entry guard: our own value writes/deletes can fire this
+    // callback again; without the guard that loops forever
+    // (callback -> clear -> writes -> callback), pegging the CPU.
     static std::atomic<bool> s_inSettingsChanged{false};
     if (s_inSettingsChanged.exchange(true)) return;
-    // The Windhawk editor is the latest edit: clear in-island overrides
-    // first so editor values win instead of being silently shadowed by
-    // a stale in-island choice forever. In-island edits call LoadSettings
-    // directly (not this callback), so their overrides are kept.
-    ClearSetOverrides();
+    // Per-key latest-edit-wins: only overrides whose Windhawk-editor
+    // value changed since the last snapshot are dropped (below);
+    // everything else keeps its in-island choice.
+    ClearChangedOverrides();
     LoadSettings();
     s_inSettingsChanged.store(false);
 }

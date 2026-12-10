@@ -785,6 +785,13 @@ SetRowEnabled (backdrop opacity/blur <- backdrop toggle; expanded offset Y
   Animated backdrop stays default-on (user decision).
   Optional deep refactor (g_settings thread affinity) left.
 
+### Round 17 + defaults: settings-save fix, ExpandedMediaTransitions default ON (compile 0/0)
+- R17: per-key base-snapshot override clearing replaces
+  clear-all (callback no longer deletes island-panel edits
+  right after saving them). SnapshotBaseValues in LoadSettings.
+- ExpandedMediaTransitions default false -> true (YAML +
+  member). LyricsFetchEnabled already defaults true.
+
 ### Review rounds 7-16: media lag root-cause fix, fetch-off UX, feature removals (compile 0/0 each)
 - R7: animated artwork pause gate (worker waits idle unless
   island open on backdrop surface + playing); Wh_DeleteValue
