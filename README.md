@@ -106,7 +106,7 @@ Open Settings from the gear in the dock, the right-click menu, or the Windhawk p
 - **Behavior** — expand on hover, auto-hide after idle seconds, hide on fullscreen, hover-to-unhide, animations on/off, target FPS
 - **Tabs & modules** — show, hide and reorder tabs; media, lyrics, calendar, timer, chat; media apps shown on the home pill
 - **Indicators & countdowns** — countdown bars on status pills
-- **Chat & lookup** — provider address (OpenAI-compatible or local), API key, model, thinking level
+- **Chat & lookup** — provider address (OpenAI-compatible or local), API key, model, thinking level (these live in the island's Assistant settings only)
 - **Hotkeys** — show/hide island, chat/lookup and clipboard history: change the keys and the modifier combinations
 
 ## Performance
