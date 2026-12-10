@@ -3463,6 +3463,11 @@ bool ClipParseColorText(const std::wstring& raw, int* rOut, int* gOut, int* bOut
         }
         ++cursor;
     }
+    if (vals[0] < 0 || vals[0] > 255 || vals[1] < 0 || vals[1] > 255 ||
+        vals[2] < 0 || vals[2] > 255) {
+        return false;  // range first: formatting out-of-range values
+                       // overflows the 16-char buffer and swprintf_s aborts
+    }
     wchar_t hex[16] = {};
     swprintf_s(hex, L"#%02x%02x%02x", vals[0], vals[1], vals[2]);
     return emit(vals[0], vals[1], vals[2], hex);
@@ -3860,8 +3865,8 @@ int SetEffectiveInt(const wchar_t* key, int yamlValue) {
 }
 
 std::wstring SetEffectiveString(const wchar_t* key, const std::wstring& yamlValue) {
-    wchar_t buf[2048] = {};
-    if (Wh_GetStringValue(key, buf, 2048) > 0 && buf[0] != L'\0') {
+    wchar_t buf[32768] = {};
+    if (Wh_GetStringValue(key, buf, 32768) > 0 && buf[0] != L'\0') {
         return buf;
     }
     return yamlValue;
@@ -4264,6 +4269,8 @@ void LoadSettings() {
         next.animationSpeed = 0.75f;
     } else if (EqualsNoCase(speed, L"0.85")) {
         next.animationSpeed = 0.85f;
+    } else if (EqualsNoCase(speed, L"normal") || EqualsNoCase(speed, L"1.0")) {
+        next.animationSpeed = 1.0f;
     } else if (EqualsNoCase(speed, L"fast")) {
         next.animationSpeed = 1.35f;
     } else if (EqualsNoCase(speed, L"very-fast")) {
@@ -4789,6 +4796,7 @@ void LoadSettings() {
             next.aiTab != g_settings.aiTab ||
             next.lookupModifiers != g_settings.lookupModifiers ||
             next.lookupVk != g_settings.lookupVk ||
+            next.clipboard != g_settings.clipboard ||
             next.clipboardHotkeyEnabled != g_settings.clipboardHotkeyEnabled ||
             next.clipboardModifiers != g_settings.clipboardModifiers ||
             next.clipboardVk != g_settings.clipboardVk;
@@ -4875,8 +4883,8 @@ void ApplyClipboardHotkey() {
         return;
     }
     UnregisterHotKey(g_hwnd, ID_CLIPBOARD_HOTKEY);
-    if (!g_settings.clipboardHotkeyEnabled) {
-        return;
+    if (!g_settings.clipboardHotkeyEnabled || !g_settings.clipboard) {
+        return;  // no Clipboard tab in the layout: no Alt+V either
     }
     if (!RegisterHotKey(g_hwnd, ID_CLIPBOARD_HOTKEY, g_settings.clipboardModifiers,
                         g_settings.clipboardVk)) {
@@ -7704,9 +7712,9 @@ HttpResult HttpGetEx(const wchar_t* host, const wchar_t* path, bool https, const
                                                 https ? WINHTTP_FLAG_SECURE : 0);
         if (hRequest) {
             // Follow redirects (a captive portal or an http->https hop used to end
-            // as "no body") and say what we want: some edges only serve JSON to a
-            // client that asks for it.
-            DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+            // as "no body") but never downgrade https -> http, and say what we
+            // want: some edges only serve JSON to a client that asks for it.
+            DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
             WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirects,
                              sizeof(redirects));
             static const wchar_t kAcceptJson[] =
@@ -11018,10 +11026,7 @@ bool FetchLyricsFromKugou(const std::wstring& title, const std::wstring& artist,
     std::wstring path = L"/search?ver=1&man=yes&client=pc&keyword=" + enc(query);
     if (durationSec > 0) path += L"&duration=" + std::to_wstring(durationSec * 1000);
     HttpResult search = HttpGetEx(L"lyrics.kugou.com", path.c_str(), true, kLyricsUserAgent);
-    if (!search.IsDefinitive()) {
-        // Some KuGou deployments are HTTP-only; one plain retry before giving up.
-        search = HttpGetEx(L"lyrics.kugou.com", path.c_str(), false, kLyricsUserAgent);
-    }
+    // HTTPS only: no plain-HTTP fallback for lyric metadata.
     if (!search.IsDefinitive() || search.status != 200) {
         *definitive = search.IsDefinitive();
         return false;
@@ -12284,7 +12289,12 @@ bool ClipboardContentIsExcluded() {
     static UINT s_fmtExclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     static UINT s_fmtCanInclude = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
 
-    if (!OpenClipboard(nullptr)) return false;  // cannot tell: let the normal read decide
+    bool opened = false;
+    for (int attempt = 0; attempt < 6 && !opened; ++attempt) {
+        opened = OpenClipboard(nullptr) != FALSE;
+        if (!opened) Sleep(10);
+    }
+    if (!opened) return true;  // fail closed: never save what we cannot check
     bool excluded = false;
     if (s_fmtExclude && IsClipboardFormatAvailable(s_fmtExclude)) {
         excluded = true;
@@ -13933,22 +13943,12 @@ void ForceForeground(HWND hwnd) {
     INPUT input{};
     SendInput(1, &input, sizeof(INPUT));
     SetForegroundWindow(hwnd);
-    // Windows refuses SetForegroundWindow for a process that does not own the
-    // foreground. Hotkeys do not grant that right, so a launcher opened from one
-    // could come up without the keyboard and swallow nothing but clicks. Borrowing
-    // the foreground thread's input queue is the supported way through the check.
-    if (GetForegroundWindow() != hwnd) {
-        HWND foreground = GetForegroundWindow();
-        const DWORD targetThread = GetWindowThreadProcessId(hwnd, nullptr);
-        const DWORD foregroundThread =
-            foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
-        if (foregroundThread && targetThread && foregroundThread != targetThread) {
-            AttachThreadInput(foregroundThread, targetThread, TRUE);
-            SetForegroundWindow(hwnd);
-            SetFocus(hwnd);
-            AttachThreadInput(foregroundThread, targetThread, FALSE);
-        }
-    }
+    // Deliberately no AttachThreadInput fallback: attaching to another
+    // process's thread shares its input queue, so a hung foreground app
+    // would freeze the island and the island's render thread would delay
+    // that app's input. The empty SendInput above is what lets
+    // SetForegroundWindow succeed for hotkey/click activation; when it
+    // cannot, BringWindowToTop below still surfaces the window.
     BringWindowToTop(hwnd);
     SetFocus(hwnd);
 }
@@ -18666,8 +18666,8 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
                     clientY >= r.top && clientY <= r.bottom) {
                     const int dd = g_setMenu;
                     const int idx = g_setMenuItemValues[i];
-                    SetMenuClose();
-                    SetDdApply(dd, idx);
+                    SetDdApply(dd, idx);  // apply first: it reads g_setMenuModelIds
+                    SetMenuClose();       // (which Close clears) for the model pick
                     g_layoutDirty = true;
                     return true;
                 }
