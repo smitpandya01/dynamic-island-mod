@@ -11,6 +11,7 @@ This mod is a complete redesign and rebuild of the original Dynamic Island conce
 | View | Screenshot | Description |
 | --- | --- | --- |
 | Animated artwork | ![](screenshots/animated-art.gif) | Motion album art playing behind the expanded player. |
+| See-through mode | ![](screenshots/see-through.gif) | Hold Ctrl to look through the island and click what is underneath. |
 | Home dashboard | ![](screenshots/dashboard.jpg) | Clock and status chips at rest. |
 | Media player | ![](screenshots/media-active.jpg) | Animated artwork and live spectrum bars in the expanded player. |
 | Collapsed pill | ![](screenshots/media-collapsed.jpg) | Track name and mini spectrum bars while collapsed. |
