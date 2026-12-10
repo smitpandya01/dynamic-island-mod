@@ -2,6 +2,10 @@
 
 A Dynamic-Island-style pill for Windows with media, timer, calendar and system status.
 
+## A complete redesign
+
+This mod is a complete redesign and rebuild of the original Dynamic Island concept (see Credits): a brand-new in-island settings panel with search, a reorderable tab system, a redesigned renderer with a performance overhaul (vsync pacing, worker-side artwork processing), plus AI chat, a focus timer, to-dos, clipboard history and animated artwork. The original's weather tab, file tray, game overlay, theme picker and UI translations were dropped to keep the mod focused and fast. The feature set diverged so far that it ships as its own mod (dynamic-island) rather than as an update to the existing one.
+
 ## Screenshots
 
 | View | Screenshot | Description |
@@ -32,12 +36,12 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar and system s
 - Play, pause, skip and scrub any Windows media session (Spotify, YouTube Music, browsers, players)
 - Pick which media app the island controls, right from the island
 - Five live bars that show the real frequencies of the music — changing the Windows volume does not affect them
-- Synced lyrics with automatic fallback; long song titles scroll instead of being cut off
+- Synced lyrics (LRCLIB, NetEase, KuGou, Genius) with automatic fallback and an off switch in Settings; long song titles scroll instead of being cut off
 
 ### Animated artwork
 
 - Apple's motion album art plays behind the expanded player
-- The island asks Apple's own catalog for the right album — including the exact edition when needed (for example a remix) — so wrong or late album names from the player never break it
+- Matched through a third-party artwork search (artwork.m8tec.top) validated against Apple's iTunes catalog — including the exact edition when needed (for example a remix) — so wrong or late album names from the player never break it. Downloads are HTTPS-only from Apple CDNs; turn it off anytime in Settings → Animated backdrop
 - Three quality levels: 360p (smallest download), 480p, 720p. Each album downloads once and is cached
 - Starts downloading as soon as the song changes, even while the island is collapsed
 
@@ -54,7 +58,7 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar and system s
 
 ### Clipboard, chat & lookup
 
-- Clipboard history with text and image entries — press Alt+V to open, click to copy back
+- Clipboard history with text and image entries — press Alt+V to open (when the Clipboard tab is enabled), click to copy back. History is stored unencrypted on disk (up to 50 entries: text, file lists, image thumbnails) in the mod storage folder; copies marked excluded by password managers are never saved
 - Built-in chat in a compact card and a full tab, with model choices and saved history — works with any OpenAI-compatible provider or a local model
 - Quick Lookup for fast answers without opening another app
 
@@ -67,7 +71,7 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar and system s
 
 - Expand on hover, pin it open, or let it hide itself when idle or fullscreen
 - Right-click menu for quick toggles; configurable hotkeys; multiple monitors supported
-- Smooth pill animations, accent color taken from album art, notch or pill shapes, themes, fonts and text colors
+- Smooth pill animations, accent color taken from album art, notch or pill shapes, fonts and text colors
 - Settings in the island itself and in the Windhawk panel
 
 ## Requirements
@@ -96,7 +100,7 @@ Open Settings from the gear in the dock, the right-click menu, or the Windhawk p
 
 - **Position** — which monitor to use (or follow the mouse), horizontal/vertical offsets, separate offset when expanded
 - **Size & text** — island size, text size, font
-- **Look** — themes and materials, accent and text colors, transparency, notch style and shoulder flare
+- **Look** — accent and text colors, transparency, notch style and shoulder flare
 - **Animated artwork** — on/off, blur amount, quality (360p / 480p / 720p), whether it also shows on other tabs, static cover blur and opacity
 - **Behavior** — expand on hover, auto-hide after idle seconds, hide on fullscreen, hover-to-unhide, animations on/off, target FPS
 - **Tabs & modules** — show, hide and reorder tabs; media, lyrics, calendar, timer, chat; media apps shown on the home pill
@@ -111,6 +115,21 @@ The island does nothing when nothing is happening: background work is event-driv
 ## Limitations
 
 Animated artwork is available only where Apple provides motion art for an album; otherwise the static blurred cover is shown.
+
+## Privacy & network
+
+Some features talk to the internet. Everything is HTTPS-only; each feature says what is sent, when, and how to turn it off.
+
+| Feature | Sent to | What is sent | When | Off switch |
+| --- | --- | --- | --- | --- |
+| Animated artwork | artwork.m8tec.top, itunes.apple.com, Apple CDNs | artist + album, and artist + song title for matching; clip downloads restricted to HTTPS Apple CDN hosts | a new album starts playing (also while collapsed) | Settings → Animated backdrop (on by default) |
+| Lyrics | lrclib.net, music.163.com, lyrics.kugou.com, genius.com | song title, artist, album, duration | each new track that is not already cached | Settings → Fetch lyrics online |
+| Chat & AI lookup | the provider base URL you configure (api.openai.com by default) | your message, chat history, API key header | only when you send a message or submit a lookup | remove the API key or use a local server |
+| Dictionary lookup | api.dictionaryapi.dev, en.wikipedia.org, en.wiktionary.org | the word or phrase you looked up | when you press Enter in dictionary mode | use the AI lookup source instead |
+
+Chat requests also include a short context digest: the now-playing title and artist, focus timer state, Do Not Disturb state, and how many to-dos are open today. It goes only to the provider you configured.
+
+Clipboard history is saved unencrypted in the Windhawk mod storage folder (up to 50 entries, with text, file lists and image thumbnails). Copies that password managers mark as excluded are never saved.
 
 ## Credits
 

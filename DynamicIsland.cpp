@@ -43,8 +43,8 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar and system s
 
 - **Media** — play/pause, skip, scrubbing and a media source picker for any Windows media session; long titles scroll instead of truncating.
 - **Live spectrum** — five bars showing the real frequencies of the music; changing the Windows volume does not affect them.
-- **Animated artwork** — Apple's motion album art behind the expanded player, matched using Apple's own catalog (including the exact edition when needed), cached locally (360p / 480p / 720p by bandwidth), with a static blurred-cover fallback.
-- **Lyrics** — synced lyrics with multiple providers, on-disk caching, and graceful fallback when unavailable.
+- **Animated artwork** — Apple's motion album art behind the expanded player, matched via a third-party artwork search validated against Apple's iTunes catalog (exact edition included), downloaded HTTPS-only from Apple CDNs, cached locally (360p / 480p / 720p by bandwidth), with a static blurred-cover fallback.
+- **Lyrics** — synced lyrics from LRCLIB, NetEase, KuGou and Genius with on-disk caching, a Fetch-lyrics-online off switch, and graceful fallback when unavailable.
 - **Focus timer** — ruler picker, presets and custom durations, pause/resume/stop, live countdown on the tab, collapsed pill and dock chip, started-at line and finish alert.
 - **Dashboard** — idle clock with optional seconds, plus CPU / RAM / disk, battery, Bluetooth and to-do chips.
 - **Calendar & to-dos** — month view with persistent to-do lists (add, edit, complete, delete).
@@ -53,7 +53,7 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar and system s
 - **Status pills** — transient pills for volume, brightness, notifications, low battery, Bluetooth devices, Do Not Disturb and progress, with optional countdown bars.
 - **Privacy** — microphone and camera active indicators.
 - **Behavior** — expand on hover, pin mode, auto-hide when idle or fullscreen, Ctrl ghost mode, right-click menu, configurable hotkeys, multi-monitor and DPI aware.
-- **Appearance** — themes and materials, accent color sampled from album art, notch or pill shapes, text colors, font and scale options, and reduced-motion support.
+- **Appearance** — accent color sampled from album art, notch or pill shapes, text colors, font and scale options, and reduced-motion support.
 
 ## How to use
 
@@ -69,7 +69,7 @@ Open Settings from the gear in the dock, the right-click menu, or the Windhawk p
 
 - **Position** — which monitor, follow-mouse mode, horizontal/vertical offsets (separate offset when expanded)
 - **Size & text** — island size, text size, font
-- **Look** — themes, colors, transparency, notch style and shoulder flare
+- **Look** — colors, transparency, notch style and shoulder flare
 - **Animated artwork** — on/off, blur amount, quality (360p / 480p / 720p), show on other tabs
 - **Behavior** — expand on hover, auto-hide timers, animations, target FPS
 - **Tabs & modules** — show, hide and reorder tabs; media, lyrics, calendar, timer, chat
@@ -78,6 +78,20 @@ Open Settings from the gear in the dock, the right-click menu, or the Windhawk p
 ## Requirements
 
 Windows 10 or 11 (64-bit) and Windhawk.
+
+## About this redesign
+
+This mod is a complete redesign and rebuild of the original Dynamic Island concept (see Credits): a brand-new in-island settings panel with search, a reorderable tab system, a redesigned renderer with a performance overhaul (vsync pacing, worker-side artwork processing), plus AI chat, a focus timer, to-dos, clipboard history and animated artwork. The original's weather tab, file tray, game overlay, theme picker and UI translations were dropped to keep the mod focused and fast. The feature set diverged so far that it ships as its own mod (dynamic-island) rather than as an update to the existing one.
+
+## Privacy & network
+
+Some features talk to the internet (all HTTPS-only):
+
+- **Animated artwork** — artist + album go to artwork.m8tec.top and artist + title to itunes.apple.com for matching when a new album plays; clips download only from HTTPS Apple CDN hosts. Off switch: Settings - Animated backdrop (on by default).
+- **Lyrics** — title, artist, album and duration go to lrclib.net, music.163.com, lyrics.kugou.com or genius.com for each uncached track. Off switch: Settings - Fetch lyrics online.
+- **Chat & AI lookup** - your message, chat history and API key go to the provider base URL you configure (api.openai.com by default), only when you submit. Chat requests also include a short context digest: now-playing title/artist, timer state, Do Not Disturb state and today's open to-do count.
+- **Dictionary lookup** - the word you look up goes to api.dictionaryapi.dev, en.wikipedia.org and en.wiktionary.org, only when you press Enter.
+- **Clipboard history** is saved unencrypted in the mod storage folder (up to 50 entries: text, file lists, image thumbnails). Copies marked excluded by password managers are never saved.
 
 ## Limitations
 
