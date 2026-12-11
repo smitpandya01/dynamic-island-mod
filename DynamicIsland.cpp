@@ -51,7 +51,7 @@ A Dynamic-Island-style pill for Windows with media, timer, calendar.
 - **Calendar & to-dos** — month view with persistent to-do lists (add, edit, complete, delete).
 - **Clipboard** — history carousel with text and image entries, Alt+V instant reveal, and one-click restore.
 - **Chat & Quick Lookup** — built-in chat (compact card and full tab) using any OpenAI-compatible provider or a local model, with model/thinking controls and persistent history, plus a Quick Lookup hotkey.
-- **Status pills** — transient pills for volume, brightness, notifications, low battery, Bluetooth devices, Do Not Disturb and progress, with optional countdown bars.
+- **Status pills** — transient pills for volume, brightness, notifications, low battery, Bluetooth devices, Do Not Disturb and progress.
 - **Behavior** — expand on hover, pin mode, auto-hide when idle or fullscreen, Ctrl ghost mode, right-click menu, configurable hotkeys, multi-monitor and DPI aware.
 - **Appearance** — accent color sampled from album art, notch or pill shapes, text colors, font and scale options, and reduced-motion support.
 
@@ -1149,7 +1149,6 @@ struct Settings {
     bool aiTab = true;                    // Modules.AiTab: Ask tab in the dock
     bool timerTab = true;                 // Modules.TimerTab: Timer tab in the dock
     int chatThinkingLevel = 1;            // Modules.ChatThinking rank preference: 0 off, 1 fast(~low), 2 think(~medium), 3 deep(~high), resolved per model
-    bool statusCountdownProgress = false;
     bool battery = true;
     bool progress = true;
     bool volume = true;
@@ -3788,16 +3787,39 @@ std::wstring GetStringSettingWithFallback(PCWSTR primary, PCWSTR fallback, PCWST
 // value, so flipping a toggle back restores the editor's value.
 constexpr int kSetUnset = -2147483647 - 1;   // INT_MIN: "no override" sentinel
 
+// Settings-mirror helpers (defined with SnapshotBaseValues below): the
+// mod-storage backup consulted by SetEffective* so reinstalls keep settings.
+bool SettingsMirrorGet(const wchar_t* key, std::wstring& out);
+void SettingsMirrorPut(const wchar_t* key, const std::wstring& value);
+void SettingsMirrorErase(const wchar_t* key);
+bool SettingsMirrorEditorChanged(const wchar_t* key);
+void FlushSettingsMirrorIfDirty();
+
 int SetEffectiveInt(const wchar_t* key, int yamlValue) {
     const int v = Wh_GetIntValue(key, kSetUnset);
-    return v == kSetUnset ? yamlValue : v;
+    if (v != kSetUnset) {
+        SettingsMirrorPut(key, std::to_wstring(v));
+        return v;
+    }
+    std::wstring mirrored;
+    if (SettingsMirrorGet(key, mirrored) && !SettingsMirrorEditorChanged(key)) {
+        return _wtoi(mirrored.c_str());
+    }
+    SettingsMirrorPut(key, std::to_wstring(yamlValue));
+    return yamlValue;
 }
 
 std::wstring SetEffectiveString(const wchar_t* key, const std::wstring& yamlValue) {
     wchar_t buf[32768] = {};
     if (Wh_GetStringValue(key, buf, 32768) > 0 && buf[0] != L'\0') {
+        SettingsMirrorPut(key, buf);
         return buf;
     }
+    std::wstring mirrored;
+    if (SettingsMirrorGet(key, mirrored) && !SettingsMirrorEditorChanged(key)) {
+        return mirrored;
+    }
+    SettingsMirrorPut(key, yamlValue);
     return yamlValue;
 }
 
@@ -4193,7 +4215,6 @@ void ApplyHideShowHotkey();                 // forward declaration; defined afte
 void ApplyLookupHotkey();  // forward declaration; defined with Quick Lookup
 
 void SnapshotBaseValues();  // defined with WhTool_ModSettingsChanged below
-void SyncOverridesToEditorSettings();  // same place
 
 RECT GetIslandDockRect();  // defined below; also feeds the LL-hook cache
 
@@ -4384,7 +4405,6 @@ void LoadSettings() {
                         Wh_GetIntSetting(L"Modules.AiTab")) != 0;
     next.timerTab = SetEffectiveInt(L"Set.Modules.TimerTab",
                         Wh_GetIntSetting(L"Modules.TimerTab")) != 0;
-    next.statusCountdownProgress = true;
 
     next.battery = true;
     next.progress = true;
@@ -4622,13 +4642,12 @@ void LoadSettings() {
                         Wh_GetIntSetting(L"Behavior.UnhideOnHover")) != 0;
     next.alwaysOnTop = SetEffectiveInt(L"Set.Behavior.AlwaysOnTop",
                         Wh_GetIntSetting(L"Behavior.AlwaysOnTop")) != 0;
-    const int localExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1);
-    next.expandOnHover = localExpandOnHover >= 0 ? (localExpandOnHover != 0) : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
+    next.expandOnHover = SetEffectiveInt(L"ExpandOnHoverOverride",
+                        Wh_GetIntSetting(L"Behavior.ExpandOnHover")) != 0;
     // Right-click toggle; stored with Wh_SetIntValue so it survives restarts.
     // The Windhawk setting is the initial value until the menu toggles it.
-    next.collapsedLyrics =
-        Wh_GetIntValue(L"CollapsedLyrics",
-                       Wh_GetIntSetting(L"Modules.CollapsedLyrics") != 0 ? 1 : 0) != 0;
+    next.collapsedLyrics = SetEffectiveInt(L"CollapsedLyrics",
+                        Wh_GetIntSetting(L"Modules.CollapsedLyrics")) != 0;
     {
         next.mediaTabLyrics = true;  // always on: the toggle was removed
     }
@@ -4821,10 +4840,11 @@ void LoadSettings() {
         g_hookDockRight.store(dock.right, std::memory_order_relaxed);
         g_hookDockBottom.store(dock.bottom, std::memory_order_relaxed);
     }
-    // Mirror popup overrides into the editor settings store BEFORE the
-    // fingerprint snapshot, so the snapshot captures the synced bases.
-    SyncOverridesToEditorSettings();
+    // Snapshot editor bases only after this load resolved its values: the
+    // settings mirror compares against the previous snapshot to tell a real
+    // editor edit (adopt the editor value) from a reinstall (restore mirror).
     SnapshotBaseValues();
+    FlushSettingsMirrorIfDirty();
     g_layoutDirty = true;
     // g_hwnd only exists once RenderThreadProc has created the overlay window;
     // the very first LoadSettings() call (at mod init, before StartThreads())
@@ -6404,6 +6424,7 @@ DWORD WINAPI MediaThreadProc(void*) {
     // failure, timeout, dock pick) or every 8th cycle.
     Session cachedSession{nullptr};
     int cyclesSinceEnumerate = 8;
+    int lastPlayStatus = -1;  // previous poll's PlaybackStatus (dead-app detection)
     bool forceEnumerate = true;
     unsigned lastDockRevSeen = g_dockOverrideRev.load(std::memory_order_relaxed);
     MediaSourceTracker sourceTracker;
@@ -6465,6 +6486,41 @@ DWORD WINAPI MediaThreadProc(void*) {
                     }
                     auto playback = session.GetPlaybackInfo();
                     auto timeline = session.GetTimelineProperties();
+
+                    // Dead-session detection: a closed app's cached session can
+                    // keep answering with its last metadata until the next
+                    // 8th-cycle re-enumeration, so the tab showed a stale track
+                    // for ~10s. Closed status, or a metadata-empty non-playing
+                    // session, is gone NOW: publish empty this cycle and let
+                    // the forced re-enumeration pick the next live session (or
+                    // none) next cycle. A playing -> non-playing transition
+                    // also forces that one re-enumeration (app may have closed
+                    // while playing; a user pause just re-confirms the list).
+                    {
+                        const auto statusNow = playback.PlaybackStatus();
+                        const bool prevWasPlaying =
+                            lastPlayStatus == static_cast<int>(PlaybackStatus::Playing);
+                        lastPlayStatus = static_cast<int>(statusNow);
+                        if (prevWasPlaying && statusNow != PlaybackStatus::Playing) {
+                            forceEnumerate = true;
+                        }
+                        const bool sessionGone =
+                            statusNow == PlaybackStatus::Closed ||
+                            (properties.Title().empty() &&
+                             statusNow != PlaybackStatus::Playing);
+                        if (sessionGone) {
+                            cachedSession = nullptr;
+                            forceEnumerate = true;
+                            {
+                                std::lock_guard lock(g_stateMutex);
+                                g_state.media = MediaSnapshot{};
+                                g_state.mediaSources.clear();
+                            }
+                            HANDLE goneWaits[2] = {g_stopEvent, g_mediaRefreshEvent};
+                            WaitForMultipleObjects(g_mediaRefreshEvent ? 2 : 1, goneWaits, FALSE, mediaPollWaitMs);
+                            continue;
+                        }
+                    }
 
                     next.available = true;
                     next.playing = playback.PlaybackStatus() == PlaybackStatus::Playing;
@@ -17507,7 +17563,7 @@ bool SetRowModified(const SetRowDef& def) {
     const std::wstring yamlKey = def.setKey + 4;
     if (def.kind == SET_TOGGLE || def.kind == SET_SLIDER || def.kind == SET_STEPPER || def.kind == SET_NUMBER) {
         const int fallback = Wh_GetIntSetting(yamlKey.c_str());
-        return Wh_GetIntValue(def.setKey, fallback) != fallback;
+        return SetEffectiveInt(def.setKey, fallback) != fallback;
     }
     if (def.kind == SET_FIELD || def.kind == SET_APPLIST || def.kind == SET_TABLIST || def.kind == SET_SEGMENTED || def.kind == SET_CHOICE) {
         const std::wstring fallback = GetStringSettingCopy(yamlKey.c_str());
@@ -17556,6 +17612,7 @@ void ResetCategoryRows(int cat) {
             if (!Wh_DeleteValue(def.setKey)) {
                 Wh_Log(L"Settings: failed to reset %s", def.setKey);
             }
+            SettingsMirrorErase(def.setKey);
             continue;
         }
         if (!def.setKey || wcsncmp(def.setKey, L"Set.", 4) != 0) continue;
@@ -17566,6 +17623,7 @@ void ResetCategoryRows(int cat) {
         if (!Wh_DeleteValue(def.setKey)) {
             Wh_Log(L"Settings: failed to reset %s", def.setKey);
         }
+        SettingsMirrorErase(def.setKey);
     }
     LoadSettings();
     g_layoutDirty = true;
@@ -18256,6 +18314,7 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
         if (!Wh_DeleteValue(def.setKey)) {
             Wh_Log(L"Settings: failed to clear %s", def.setKey);
         }
+        SettingsMirrorErase(def.setKey);  // cleared -> no mirror resurrection
         if (IsAiSettingsKey(def.setKey)) {
             // AI keys mirror their effective value, and the loader prefers
             // the mirror whenever the override is gone -- so write the
@@ -21830,11 +21889,9 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
                 mediaPlaying ? L"Pause media" : L"Play media");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (g_pinnedExpanded.load() ? MF_CHECKED : 0), 2, L"Pin expanded");
-    const int activeExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
-                          ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
-                          : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
+    const int activeExpandOnHover = GetSettingsCopy().expandOnHover ? 1 : 0;
     AppendMenuW(menu, MF_STRING | (activeExpandOnHover ? MF_CHECKED : 0), 11, L"Expand on Hover");
-    AppendMenuW(menu, MF_STRING | (Wh_GetIntValue(L"CollapsedLyrics", 0) ? MF_CHECKED : 0), 13,
+    AppendMenuW(menu, MF_STRING | (GetSettingsCopy().collapsedLyrics ? MF_CHECKED : 0), 13,
                 L"Lyrics on collapsed island");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 45, L"Island settings");
@@ -21906,9 +21963,7 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             break;
         }
         case 11: {
-            const int activeExpandOnHover = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
-                                  ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
-                                  : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
+            const int activeExpandOnHover = GetSettingsCopy().expandOnHover ? 1 : 0;
             Wh_SetIntValue(L"ExpandOnHoverOverride", activeExpandOnHover ? 0 : 1);
             const bool wasPinned11 = g_pinnedExpanded.load();
             LoadSettings();
@@ -21918,7 +21973,7 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             break;
         }
         case 13: {
-            Wh_SetIntValue(L"CollapsedLyrics", Wh_GetIntValue(L"CollapsedLyrics", 0) ? 0 : 1);
+            Wh_SetIntValue(L"CollapsedLyrics", GetSettingsCopy().collapsedLyrics ? 0 : 1);
             const bool wasPinned13 = g_pinnedExpanded.load();
             LoadSettings();
             g_pinnedExpanded.store(wasPinned13);
@@ -26749,11 +26804,46 @@ class Renderer {
                 DrawPlayPauseIcon(btnC, 1.0f, 0.0f, btnD / 40.0f, glyph);
                 playMorph_ = savedMorph;
             }
-        } else if (ID2D1SolidColorBrush* gb = AcquireBrush(
-                WithAlpha(material_.textTertiary, 0.45f * settingsOpacity_))) {
-            // No app configured: the disc would be a dead control, so the same
-            // slot shows the music note instead.
-            DrawDockIcon(btnC, btnD * 0.62f, 1, gb);
+        } else {
+            // No app configured: same white disc slot as Play-from, with the
+            // real SymPlus glyph instead of the play triangle; title/sub stack
+            // left, centred on the disc. Clicking the disc opens settings.
+            const float discA =
+                (g_hoveredEmptyPlay.load(std::memory_order_relaxed) ? 1.0f : 0.95f) *
+                settingsOpacity_;
+            if (ID2D1SolidColorBrush* disc = AcquireBrush(
+                    WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), discA))) {
+                target_->FillEllipse(D2D1::Ellipse(btnC, btnD * 0.5f, btnD * 0.5f), disc);
+            }
+            const D2D1_COLOR_F ink = D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f);
+            if (ID2D1SolidColorBrush* glyph =
+                    AcquireBrush(WithAlpha(ink, settingsOpacity_))) {
+                DrawSymbol(btnC, btnD * 0.58f, SymPlus, glyph);
+            }
+            auto drawLeft = [&](IDWriteTextFormat* tf, const wchar_t* str,
+                                const D2D1_RECT_F& box, D2D1_COLOR_F col) {
+                if (!tf) return;
+                if (ID2D1SolidColorBrush* b = AcquireBrush(col)) {
+                    const DWRITE_TEXT_ALIGNMENT oldAlign = tf->GetTextAlignment();
+                    const DWRITE_PARAGRAPH_ALIGNMENT oldPara = tf->GetParagraphAlignment();
+                    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    const std::wstring text = Loc(str);
+                    target_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()),
+                                       tf, box, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    tf->SetTextAlignment(oldAlign);
+                    tf->SetParagraphAlignment(oldPara);
+                }
+            };
+            const float txL = geom.caption.left;
+            const float txR = geom.pill.right;
+            drawLeft(emptyFieldFormat_ ? emptyFieldFormat_.Get() : textFormat_.Get(),
+                     L"Play a song",
+                     D2D1::RectF(txL, btnC.y - 25.0f, txR, btnC.y + 3.0f),
+                     D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f * settingsOpacity_));
+            drawLeft(textFormat_.Get(), L"Add a music app for quick launch",
+                     D2D1::RectF(txL, btnC.y + 5.0f, txR, btnC.y + 23.0f),
+                     D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f * settingsOpacity_));
         }
 
         const size_t menuCount = std::min<size_t>(apps.size(), kSetApplistMax);
@@ -32452,24 +32542,6 @@ class Renderer {
     }
 
 
-    void DrawCountdownProgress(float left, float right, float bottom, float progress) {
-        if (!SettingsSnap()->statusCountdownProgress) return;
-        const float h = 2.5f;
-        D2D1_RECT_F track = D2D1::RectF(left, bottom - h, right, bottom);
-        if (ID2D1SolidColorBrush* trackBrush =
-                AcquireBrush(D2D1::ColorF(1, 1, 1, 0.08f))) {
-            target_->FillRoundedRectangle(D2D1::RoundedRect(track, 1.25f, 1.25f), trackBrush);
-        }
-        D2D1_RECT_F fill = D2D1::RectF(track.left, track.top,
-                                       track.left + (track.right - track.left) * Clamp(progress, 0.0f, 1.0f),
-                                       track.bottom);
-        // White, not the accent: the line only says how long is left.
-        if (ID2D1SolidColorBrush* fillBrush =
-                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f))) {
-            target_->FillRoundedRectangle(D2D1::RoundedRect(fill, 1.25f, 1.25f), fillBrush);
-        }
-    }
-
     void DrawClipboard(const SharedState& state, D2D1_RECT_F rect) {
         if (rect.bottom - rect.top < 40.0f || rect.right - rect.left < 100.0f) return;
         const double now = NowSeconds();  // marquee timing below
@@ -32505,9 +32577,6 @@ class Renderer {
     void DrawNotification(const SharedState& state, D2D1_RECT_F rect) {
         if (rect.bottom - rect.top < 48.0f || rect.right - rect.left < 120.0f) return;
         const double now = NowSeconds();
-        const float ttl = 4.0f;
-        const float remaining = Clamp(static_cast<float>(state.notification.expiresAt - now), 0.0f, ttl);
-        const float progress = remaining / ttl;
 
         const float cy = (rect.top + rect.bottom) * 0.5f;
         const StatusBadge statusBadge = MakeStatusBadge(rect);
@@ -32525,7 +32594,6 @@ class Renderer {
                         marqueeNotificationCache_);
         textBrush_->SetOpacity(0.90f);
 
-        DrawCountdownProgress(tx, rect.right - Ios::kBadgeInset, rect.bottom - 6.0f, progress);
         mutedBrush_->SetOpacity(0.50f);
     }
 
@@ -32643,10 +32711,6 @@ class Renderer {
         DrawAlertIconInBadge(statusBadge, 8);
 
         const float tx = statusBadge.textX;
-        const double now = NowSeconds();
-        const float ttl = 3.0f;
-        const float remaining = Clamp(static_cast<float>(state.device.expiresAt - now), 0.0f, ttl);
-        const float progress = remaining / ttl;
 
         const std::wstring deviceName = state.device.deviceName.empty()
             ? (state.device.isBluetoothLike ? std::wstring(L"Bluetooth") : std::wstring(L"USB Device"))
@@ -32660,7 +32724,6 @@ class Renderer {
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
         textBrush_->SetOpacity(0.90f);
 
-        DrawCountdownProgress(tx, rect.right - Ios::kBadgeInset, rect.bottom - 6.0f, progress);
         mutedBrush_->SetOpacity(0.58f);
     }
 
@@ -32692,21 +32755,12 @@ class Renderer {
                                statusRect, mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
-        const double now = NowSeconds();
-        const float ttl = 3.0f;
-        const float remaining = Clamp(static_cast<float>(state.doNotDisturb.expiresAt - now), 0.0f, ttl);
-        const float progress = remaining / ttl;
-        DrawCountdownProgress(tx, rect.right - Ios::kBadgeInset, rect.bottom - 4.0f, progress);
         mutedBrush_->SetOpacity(0.58f);
         textBrush_->SetOpacity(0.90f);
     }
 
     void DrawBluetoothDevice(const SharedState& state, D2D1_RECT_F rect) {
         if (rect.bottom - rect.top < 24.0f || rect.right - rect.left < 140.0f) return;
-        const double now = NowSeconds();
-        const float ttl = 4.0f;
-        const float remaining = Clamp(static_cast<float>(state.bluetoothDevice.expiresAt - now), 0.0f, ttl);
-        const float progress = remaining / ttl;
 
         const bool connected = state.bluetoothDevice.connected;
         const int battery = state.bluetoothDevice.batteryPercent;
@@ -32717,7 +32771,6 @@ class Renderer {
         DrawAlertIconInBadge(statusBadge, 9);
 
         const float tx = statusBadge.textX;
-        const bool showBar = SettingsSnap()->statusCountdownProgress;
         const float rightEdge = hasBattery ? rect.right - Ios::kBadgeInset - 46.0f : rect.right - Ios::kBadgeInset;
 
         textBrush_->SetOpacity(0.95f);
@@ -32739,7 +32792,7 @@ class Renderer {
             const float nubW = 1.6f;
             const float totalW = bw + nubW;
             const float batLeft = colCenter - totalW * 0.5f;
-            const float batY = showBar ? cy - 10.0f : cy - 9.0f;
+            const float batY = cy - 9.0f;
 
             D2D1_RECT_F batRect = D2D1::RectF(batLeft, batY - bh * 0.5f,
                                               batLeft + bw, batY + bh * 0.5f);
@@ -32760,9 +32813,7 @@ class Renderer {
 
             wchar_t pctBuf[16] = {};
             swprintf_s(pctBuf, L"%d%%", battery);
-            D2D1_RECT_F pctRect = showBar
-                ? D2D1::RectF(colCenter - 25.0f, cy - 2.0f, colCenter + 25.0f, cy + 14.0f)
-                : D2D1::RectF(colCenter - 25.0f, cy - 1.0f, colCenter + 25.0f, cy + 15.0f);
+            D2D1_RECT_F pctRect = D2D1::RectF(colCenter - 25.0f, cy - 1.0f, colCenter + 25.0f, cy + 15.0f);
             textBrush_->SetOpacity(0.85f);
             if (smallTextFormat_) {
                 smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -32772,7 +32823,6 @@ class Renderer {
             }
         }
 
-        DrawCountdownProgress(tx, rect.right - Ios::kBadgeInset, rect.bottom - 6.0f, progress);
         mutedBrush_->SetOpacity(0.58f);
         textBrush_->SetOpacity(0.90f);
     }
@@ -35322,8 +35372,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 // playing).
                 bool onPlay = false;
                 int onChip = -1;
-                if (!mediaActive && ExpandedTabIdAt(*SettingsSnap(), currentTab) == 1 &&
-                    !SettingsSnap()->mediaLaunchCommand.empty()) {
+                if (!mediaActive && ExpandedTabIdAt(*SettingsSnap(), currentTab) == 1) {
                     const EmptyPlayerHit hit = EmptyPlayerHitTest(xPos, yPos);
                     onPlay = hit.button;
                     onChip = g_homeAppMenuOpen.load(std::memory_order_relaxed) ? hit.chip : -1;
@@ -35706,6 +35755,41 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         // owns this tab and the media gate below handles it).
                         if (!mediaActive && SettingsSnap()->media) {
                             const EmptyPlayerHit hit = EmptyPlayerHitTest(xPos, yPos);
+                            if (hit.button && SettingsSnap()->mediaLaunchCommand.empty()) {
+                                // "Add App": island settings at Media & Lyrics (same
+                                // category order as kCatLabels), scrolled to the
+                                // Music app row so adding is the next tap.
+                                g_settingsWindow.Show();
+                                g_setCategory = 3;
+                                SetMenuClose();
+                                g_setSearchText.clear();
+                                g_setSearchLive.clear();
+                                g_setSearchEditing = false;
+                                g_setEdit = SettingsEditState{};
+                                RebuildSetVirtualRows(g_setCategory);
+                                int launchDef = -1;
+                                for (int i = 0; i < static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0])); ++i) {
+                                    if (kSetRows[i].setKey &&
+                                        wcscmp(kSetRows[i].setKey, L"Set.Modules.LaunchCommand") == 0) {
+                                        launchDef = i;
+                                        break;
+                                    }
+                                }
+                                if (launchDef >= 0) {
+                                    for (int k = 0; k < g_setVRowCount; ++k) {
+                                        if (g_setVRows[k].def == launchDef &&
+                                            g_setVRows[k].sub == -1) {
+                                            const float rh = SettingsUiLayout::kRowH +
+                                                             SettingsUiLayout::kRowGap;
+                                            g_setScroll[g_setCategory] =
+                                                std::max(0, static_cast<int>(k * rh) - 40);
+                                            break;
+                                        }
+                                    }
+                                }
+                                g_layoutDirty = true;
+                                return 0;
+                            }
                             if (hit.chip >= 0) {
                                 g_homeSelectedApp.store(hit.chip, std::memory_order_relaxed);
                                 g_homeAppMenuOpen.store(false, std::memory_order_relaxed);
@@ -37281,29 +37365,20 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         // Transient alert pills. All expire within a few seconds, so treating them as
         // continuous cannot run away.
-        //
-        // Device, Bluetooth and Do Not Disturb are here only when the countdown bar
-        // is switched on, since that bar is the one thing on them that moves.
         const auto isTransientPill = [](IslandKind kind) {
             return kind == IslandKind::BatteryLow || kind == IslandKind::Clipboard ||
-                   kind == IslandKind::Notification;
+                   kind == IslandKind::Notification || kind == IslandKind::Device ||
+                   kind == IslandKind::Bluetooth || kind == IslandKind::DoNotDisturb;
         };
-        const auto hasCountdownBar = [](IslandKind kind) {
-            return kind == IslandKind::Device || kind == IslandKind::Bluetooth ||
-                   kind == IslandKind::DoNotDisturb;
-        };
-        const bool countdownBarsOn = SettingsSnap()->statusCountdownProgress;
 
         const bool continuousAnimation =
             mediaAnimating || isTransientPill(primary.kind) ||
-            (secondary && isTransientPill(secondary->kind)) ||
-            (countdownBarsOn && (hasCountdownBar(primary.kind) ||
-                                 (secondary && hasCountdownBar(secondary->kind))));
+            (secondary && isTransientPill(secondary->kind));
         if (continuousAnimation) {
             // Perf gate: skip the forced frame while the visual state
             // is unchanged (quiet passage, paused-but-hovered). The
             // 16ms idle poll rechecks and renders the moment anything
-            // moves. Never gated: transient/countdown pills, spring
+            // moves. Never gated: transient pills, spring
             // motion, paint-time anims, long-title marquees.
             const bool sprMoving =
                 std::fabs(widthSpring.value - widthSpring.target) > 0.5f ||
@@ -37314,8 +37389,6 @@ DWORD WINAPI RenderThreadProc(void*) {
                 mediaAnimating && !sprMoving && now >= renderer.PaintAnimUntil() &&
                 !isTransientPill(primary.kind) &&
                 !(secondary && isTransientPill(secondary->kind)) &&
-                !(countdownBarsOn && (hasCountdownBar(primary.kind) ||
-                                      (secondary && hasCountdownBar(secondary->kind)))) &&
                 !((isHoverExpanded || pinned) &&
                   (snapshot.media.title.size() + snapshot.media.artist.size() > 40));
             bool quiet = false;
@@ -37771,6 +37844,86 @@ void StopThreads() {
 std::map<std::wstring, std::wstring> g_baseSnap;  // Set.* key -> editor value fingerprint
 bool g_baseSnapReady = false;
 
+// Settings mirror in mod storage: backup of every tracked override's last
+// effective state, so popup choices survive a reinstall (which wipes the
+// Windhawk value store) without writing Windhawk's own settings storage.
+// AI keys are excluded: ai-settings.txt already backs them up.
+std::map<std::wstring, std::wstring> g_setMirror;
+bool g_setMirrorLoaded = false;
+bool g_setMirrorDirty = false;
+std::mutex g_setMirrorMutex;
+
+void EnsureSettingsMirrorLoadedLocked() {
+    if (g_setMirrorLoaded) return;
+    g_setMirrorLoaded = true;
+    const std::wstring& dir = LyricsCache::CacheDir(false);
+    if (dir.empty()) return;
+    std::string data;
+    if (!LyricsCache::ReadFileToString(dir + L"\\settings-mirror.txt", data, 1024 * 1024)) return;
+    size_t start = 0;
+    while (start < data.size()) {
+        const size_t nl = data.find('\n', start);
+        const std::string line = data.substr(start, (nl == std::string::npos ? data.size() : nl) - start);
+        const size_t tab = line.find('\t');
+        if (tab != std::string::npos && tab > 0) {
+            const std::wstring k = LyricsCache::Utf8ToWide(line.substr(0, tab));
+            if (!IsAiSettingsKey(k.c_str())) {
+                g_setMirror[k] = LyricsCache::Utf8ToWide(line.substr(tab + 1));
+            }
+        }
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+}
+
+bool SettingsMirrorGet(const wchar_t* key, std::wstring& out) {
+    if (!key || IsAiSettingsKey(key)) return false;
+    std::lock_guard<std::mutex> lock(g_setMirrorMutex);
+    EnsureSettingsMirrorLoadedLocked();
+    const auto it = g_setMirror.find(key);
+    if (it == g_setMirror.end()) return false;
+    out = it->second;
+    return true;
+}
+
+void SettingsMirrorPut(const wchar_t* key, const std::wstring& value) {
+    if (!key || IsAiSettingsKey(key)) return;
+    std::lock_guard<std::mutex> lock(g_setMirrorMutex);
+    EnsureSettingsMirrorLoadedLocked();
+    const auto it = g_setMirror.find(key);
+    if (it != g_setMirror.end() && it->second == value) return;
+    g_setMirror[key] = value;
+    g_setMirrorDirty = true;
+}
+
+void SettingsMirrorErase(const wchar_t* key) {
+    if (!key || IsAiSettingsKey(key)) return;
+    std::lock_guard<std::mutex> lock(g_setMirrorMutex);
+    EnsureSettingsMirrorLoadedLocked();
+    if (g_setMirror.erase(key) > 0) g_setMirrorDirty = true;
+}
+
+void FlushSettingsMirrorIfDirty() {
+    std::map<std::wstring, std::wstring> copy;
+    {
+        std::lock_guard<std::mutex> lock(g_setMirrorMutex);
+        if (!g_setMirrorDirty) return;
+        copy = g_setMirror;
+        g_setMirrorDirty = false;
+    }
+    const std::wstring& dir = LyricsCache::CacheDir(true);
+    if (dir.empty()) return;
+    std::string data;
+    for (const auto& [k, v] : copy) {
+        std::wstring clean = v;
+        for (wchar_t& ch : clean) {
+            if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+        }
+        data += LyricsCache::WideToUtf8(k) + "\t" + LyricsCache::WideToUtf8(clean) + "\n";
+    }
+    LyricsCache::WriteFileAtomic(dir + L"\\settings-mirror.txt", data);
+}
+
 // Editor (base) key an override shadows. Set.<Section>.<Name> strips the
 // prefix; the two pre-scheme toggle keys map to their YAML names so editor
 // changes to them also win over the legacy override (fingerprint delete).
@@ -37794,6 +37947,15 @@ std::wstring BaseFingerprint(const wchar_t* setKey) {
            GetStringSettingCopy(base.c_str());
 }
 
+bool SettingsMirrorEditorChanged(const wchar_t* key) {
+    if (!key || !g_baseSnapReady) return false;
+    const auto it = g_baseSnap.find(key);
+    // Not snapshot-tracked: no island writer exists for this key, so the
+    // editor value stays authoritative and the mirror never shadows it.
+    if (it == g_baseSnap.end()) return true;
+    return it->second != BaseFingerprint(key);
+}
+
 void SnapshotBaseValues() {
     const int count = static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]));
     g_baseSnap.clear();
@@ -37805,67 +37967,6 @@ void SnapshotBaseValues() {
     g_baseSnapReady = true;
 }
 
-// Write-through sync: popup edits live only in the mod's override value
-// store, which the Windhawk editor never reads (and a reinstall wipes).
-// Mirror every tracked override into the editor's own Settings registry
-// values, typed by row kind (matching the YAML types), so both panels
-// show one truth and popup values survive reinstalls. Editor-originated
-// changes already deleted their overrides in ClearChangedOverrides
-// before the LoadSettings that calls this, so committed editor values
-// are never overwritten from here.
-void SyncOverridesToEditorSettings() {
-    const std::wstring sub =
-        L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings";
-    HKEY h = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.c_str(), 0,
-                      KEY_SET_VALUE | KEY_QUERY_VALUE, &h) != ERROR_SUCCESS) {
-        return;  // overrides + mirrors still carry the values
-    }
-    const int count = static_cast<int>(sizeof(kSetRows) / sizeof(kSetRows[0]));
-    for (int i = 0; i < count; ++i) {
-        const SetRowDef& def = kSetRows[i];
-        if (!IsTrackedOverrideKey(def.setKey)) continue;
-        if (IsAiSettingsKey(def.setKey)) continue;  // mirror-backed, no editor row
-        const std::wstring base = BaseNameForOverride(def.setKey);
-        const bool wantString =
-            def.kind == SET_FIELD || def.kind == SET_APPLIST ||
-            def.kind == SET_TABLIST || def.kind == SET_SEGMENTED ||
-            def.kind == SET_CHOICE ||
-            (def.kind == SET_SLIDER && def.scale == 0.0f);
-        if (wantString) {
-            wchar_t buf[4096] = {};
-            const DWORD got = Wh_GetStringValue(def.setKey, buf, 4096);
-            if (got == 0 || got >= 4096 || !buf[0]) continue;  // absent, empty, or too long to sync safely
-            const DWORD bytes = static_cast<DWORD>((wcslen(buf) + 1) * sizeof(wchar_t));
-            DWORD type = 0;
-            BYTE cur[4104] = {};
-            DWORD curBytes = sizeof(cur);
-            const bool same = RegQueryValueExW(h, base.c_str(), nullptr, &type, cur, &curBytes) == ERROR_SUCCESS &&
-                              type == REG_SZ && curBytes == bytes &&
-                              memcmp(cur, buf, bytes) == 0;
-            if (!same) {
-                RegSetValueExW(h, base.c_str(), 0, REG_SZ,
-                               reinterpret_cast<const BYTE*>(buf), bytes);
-            }
-        } else {
-            const int v = Wh_GetIntValue(def.setKey, kSetUnset);
-            if (v == kSetUnset) continue;
-            DWORD cur = 0;
-            DWORD curBytes = sizeof(cur);
-            DWORD type = 0;
-            const bool same = RegQueryValueExW(h, base.c_str(), nullptr, &type,
-                                               reinterpret_cast<BYTE*>(&cur), &curBytes) == ERROR_SUCCESS &&
-                              type == REG_DWORD && curBytes == sizeof(DWORD) &&
-                              cur == static_cast<DWORD>(v);
-            if (!same) {
-                const DWORD nv = static_cast<DWORD>(v);
-                RegSetValueExW(h, base.c_str(), 0, REG_DWORD,
-                               reinterpret_cast<const BYTE*>(&nv), sizeof(nv));
-            }
-        }
-    }
-    RegCloseKey(h);
-}
 
 }  // namespace
 
