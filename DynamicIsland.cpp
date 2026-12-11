@@ -15983,6 +15983,7 @@ struct ChatJob {
     std::wstring system;
     std::vector<std::pair<bool, std::wstring>> messages;   // first = true when user
     int thinking = 1;
+    int maxTokensBoost = 0;  // extra reply budget on retries (reasoning-heavy models)
     std::wstring effort;   // reasoning_effort token, when the model advertises one
 };
 
@@ -16040,6 +16041,9 @@ std::string ChatBodyFor(const ChatJob& job) {
         case 1: temp = 0.4f; maxTokens = 700; break;
         case 2: temp = 0.5f; maxTokens = 1100; effortHint = L"Think it through silently before answering."; break;
         default: temp = 0.6f; maxTokens = 1800; effortHint = L"Reason carefully and check your work silently before answering."; break;
+    }
+    if (job.maxTokensBoost > 0) {
+        maxTokens += job.maxTokensBoost;
     }
 
     std::wstring system = job.system;
@@ -16167,7 +16171,8 @@ bool ChatStreamRequest(const ChatJob& job) {
                     std::string pending;        // unterminated SSE event
                     std::string rawAll;         // whole body, for the non-SSE fallback
                     bool sawDelta = false;
-                    std::string reasoningAll;  // thinking deltas, only used if no content arrives
+                    // Thinking deltas are deliberately not collected: they are
+                    // never published as the answer (see end-of-stream below).
                     ULONGLONG lastDataTick = GetTickCount64();
                     for (;;) {
                         // Abandoned by a newer request, a Stop, or mod shutdown.
@@ -16232,12 +16237,6 @@ bool ChatStreamRequest(const ChatJob& job) {
                             if (gotContent) {
                                 ChatPublishText(job.id, JsonStringUnescape(raw));
                                 sawDelta = true;
-                            } else {
-                                std::string thinking;
-                                if (ExtractJsonStringAfterKey(payload, "\"reasoning_content\"", 0, &thinking) && !thinking.empty() &&
-                                    reasoningAll.size() < 256u * 1024u) {
-                                    reasoningAll += thinking;
-                                }
                             }
                             const size_t finish = payload.find("\"finish_reason\"");
                             if (finish != std::string::npos) {
@@ -16264,11 +16263,6 @@ bool ChatStreamRequest(const ChatJob& job) {
                         if (ExtractJsonStringAfterKey(rawAll, "\"content\"", rawAll.find("\"choices\""),
                                                      &raw) && !raw.empty()) {
                             ChatPublishReplace(job.id, QuickLookup::CleanAiAnswer(JsonStringUnescape(raw)));
-                            ok = true;
-                        } else if (!reasoningAll.empty()) {
-                            // Reasoning-only stream: show the thinking rather
-                            // than a blank "couldn't reach" failure.
-                            ChatPublishReplace(job.id, QuickLookup::CleanAiAnswer(JsonStringUnescape(reasoningAll)));
                             ok = true;
                         } else if (QuickLookup::ExtractChoiceContent(rawAll, &raw) && !raw.empty()) {
                             ChatPublishReplace(job.id, QuickLookup::CleanAiAnswer(JsonStringUnescape(raw)));
@@ -16350,7 +16344,9 @@ void ChatWorkerLoop() {
                     }
                 }
                 Wh_Log(L"Chat: retrying once after failure (model %s)", job.model.c_str());
-                ok = ChatStreamRequest(job);
+                ChatJob retrySame = job;
+                retrySame.maxTokensBoost = job.maxTokensBoost + 1400;
+                ok = ChatStreamRequest(retrySame);
                 if (ok && discardErrorShim()) ok = false;
             }
             // Fallback: if an alternate model failed (bad name, no access, server
@@ -16372,6 +16368,7 @@ void ChatWorkerLoop() {
             if (!fallbackModel.empty()) {
                 ChatJob retry = job;
                 retry.model = fallbackModel;
+                retry.maxTokensBoost = job.maxTokensBoost + 1400;
                 ok = ChatStreamRequest(retry);
                 if (ok) g_chatFallback.store(true, std::memory_order_relaxed);
                 std::lock_guard<std::mutex> lock(g_chatStreamMutex);
