@@ -1148,7 +1148,7 @@ struct Settings {
     bool clipboard = true;
     bool aiTab = true;                    // Modules.AiTab: Ask tab in the dock
     bool timerTab = true;                 // Modules.TimerTab: Timer tab in the dock
-    int chatThinkingLevel = 1;            // Modules.ChatThinking: 0 off, 1 fast, 2 think, 3 deep
+    int chatThinkingLevel = 1;            // Modules.ChatThinking rank preference: 0 off, 1 fast(~low), 2 think(~medium), 3 deep(~high), resolved per model
     bool statusCountdownProgress = false;
     bool battery = true;
     bool progress = true;
@@ -2614,7 +2614,15 @@ void SwitchToTabId(int tabId) {
     const int idx = TabIndexOfId(settings, tabId);
     if (idx < 0) return;
     g_idleTab = idx;
-    if (tabId == 6) CommitEditsForChatEntry();
+    if (tabId == 6) {
+        CommitEditsForChatEntry();
+        // An explicit switch to Ask arms the chat latch: deliberate entry
+        // (dock click, wheel step, pill click) must not land on a deaf
+        // composer -- no keyboard grab and the wheel falls to the tab
+        // switcher. The pump grab sync takes the keyboard next frame;
+        // dock clicks reassert immediately on top of this.
+        g_chatOpen.store(true, std::memory_order_relaxed);
+    }
     RememberCurrentTab();
     g_layoutDirty = true;
 }
@@ -4343,8 +4351,8 @@ void LoadSettings() {
                 return;
             }
             const auto it = mirror.find(setKey);
-            if (it != mirror.end() && !it->second.empty()) {
-                eff = it->second;
+            if (it != mirror.end()) {
+                eff = it->second;  // present (even empty) wins: an explicit clear sticks
             } else if (!eff.empty()) {
                 mirror[setKey] = eff;  // adopt legacy editor value once
                 mirrorDirty = true;
@@ -14476,7 +14484,10 @@ void LoadChatLiveFromDisk() {
 struct ChatModelEntry {
     std::wstring id;
     std::wstring label;          // display name (id, or the provider's name)
-    std::wstring efforts;        // "low,medium,high" / "on" / empty
+    std::wstring efforts;        // advertised tokens, sorted by rank; empty = none declared
+    std::wstring defaultEffort;  // reasoning.default_effort token, empty = undeclared
+    bool mandatory = false;      // reasoning.mandatory: reasoning cannot be turned off
+    int effortShape = 0;         // 0 undeclared (flat fallback), 1 flat reasoning_effort, 2 nested reasoning{effort}
     bool configured = false;     // the Modules.LookupModel entry
 };
 
@@ -14518,15 +14529,36 @@ std::vector<ChatModelEntry> ChatModelsSnapshot(const Settings& settings) {
     return out;
 }
 
-// Reasoning efforts the chosen model advertises. Empty = the model says
-// nothing, so the caller falls back to the generic Off/Fast/Think/Deep ladder.
-std::wstring ChatReasoningEfforts(const Settings& settings) {
+// Rank of an effort token for sorting/resolution: none < minimal < low <
+// medium < high < xhigh < max. Unknown tokens rank after all known ones.
+int ChatEffortRank(const std::wstring& token) {
+    std::wstring t = token;
+    for (auto& c : t) c = static_cast<wchar_t>(towlower(c));
+    if (t == L"none") return 0;
+    if (t == L"minimal") return 1;
+    if (t == L"low") return 2;
+    if (t == L"medium") return 3;
+    if (t == L"high") return 4;
+    if (t == L"xhigh") return 5;
+    if (t == L"max") return 6;
+    return 50;
+}
+
+bool ChatEffortRankLess(const std::wstring& a, const std::wstring& b) {
+    const int ra = ChatEffortRank(a), rb = ChatEffortRank(b);
+    if (ra != rb) return ra < rb;
+    return a < b;
+}
+
+// The catalog entry for the chosen model (copy; empty id when the catalog
+// has no entry for it). One read so steps/level/label/shape always agree.
+ChatModelEntry ChatCatalogEntryFor(const Settings& settings) {
     const std::wstring want = ChatModelName(settings);
     std::lock_guard<std::mutex> lock(g_chatMutex);
     for (const ChatModelEntry& e : g_chatModels) {
-        if (EqualsNoCase(e.id, want)) return e.efforts;
+        if (EqualsNoCase(e.id, want)) return e;
     }
-    return std::wstring();
+    return ChatModelEntry{};
 }
 
 // Splits "low,medium,high" into items; also accepts "low|medium|high".
@@ -14553,58 +14585,98 @@ std::wstring ChatEffortLabel(const std::wstring& effort) {
     return out;
 }
 
-// Number of selectable thinking steps for the current model. A model that
-// advertises its own levels gets an explicit Off in front of them, so a model
-// switch can always turn reasoning back off.
+// Number of selectable thinking steps for the current model. Advertised
+// levels win (sorted by rank at parse time); an explicit Off fronts them
+// unless the model declares reasoning mandatory. A model that advertises
+// nothing gets a single step -- the chip hides and no token is ever sent.
 int ChatThinkingSteps(const Settings& settings) {
-    const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
-    // Advertised levels win, plus an explicit Off. A model that advertises nothing
-    // gets Off / On only: inventing Fast/Think/Deep on top of a model that reports
-    // no reasoning parameter was a hardcoded ability the endpoint never agreed to.
-    return efforts.empty() ? 2 : static_cast<int>(efforts.size()) + 1;
+    const ChatModelEntry e = ChatCatalogEntryFor(settings);
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(e.efforts);
+    if (efforts.empty()) return 1;
+    return static_cast<int>(efforts.size()) + (e.mandatory ? 0 : 1);
 }
 
-// The level the user is on, clamped to what this model offers. The preference
-// survives a model switch even when the new model offers fewer levels, and it
-// can never index past the list.
-int ChatThinkingLevel(const Settings& settings) {
-    const int steps = std::max(1, ChatThinkingSteps(settings));
-    const int raw = g_chatUi.thinkingOverride >= 0 ? g_chatUi.thinkingOverride
-                                                   : settings.chatThinkingLevel;
-    return std::max(0, std::min(steps - 1, raw));
-}
-
-// Chip text: the advertised effort's own name when the model reports one,
-// otherwise the generic ladder.
-std::wstring ChatThinkingLabel(const Settings& settings) {
-    const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
-    const int level = ChatThinkingLevel(settings);
-    if (!efforts.empty()) {
-        if (level <= 0) return Loc(L"Off");
-        const size_t idx = static_cast<size_t>(level - 1);
-        return ChatEffortLabel(efforts[std::min(idx, efforts.size() - 1)]);
+// Desired rank for the global preference (Modules.ChatThinking):
+// off=0, fast=low(2), think=medium(3), deep=high(4).
+int ChatThinkingWantRank(const Settings& settings) {
+    switch (settings.chatThinkingLevel) {
+        case 0: return 0;
+        case 2: return 3;
+        case 3: return 4;
+        default: return 2;
     }
-    static const wchar_t* kThinkingLabels[2] = {L"Off", L"On"};
-    return Loc(kThinkingLabels[std::min(1, level)]);
+}
+
+// The level the user is on, clamped to what this model offers. An explicit
+// chip pick (thinkingOverride) is an index into the menu; the global
+// preference is a RANK resolved to the nearest advertised token at-or-below
+// it (mandatory models resolve rank 0 to their default effort instead).
+int ChatThinkingLevel(const Settings& settings) {
+    const ChatModelEntry e = ChatCatalogEntryFor(settings);
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(e.efforts);
+    const int steps = std::max(1, ChatThinkingSteps(settings));
+    if (g_chatUi.thinkingOverride >= 0) {
+        return std::max(0, std::min(steps - 1, g_chatUi.thinkingOverride));
+    }
+    if (efforts.empty()) return 0;
+    const int want = ChatThinkingWantRank(settings);
+    const int off = e.mandatory ? 0 : 1;
+    if (want <= 0) {
+        if (!e.mandatory) return 0;
+        // Mandatory reasoning cannot be off: the model's own default wins.
+        for (size_t i = 0; i < efforts.size(); ++i) {
+            if (EqualsNoCase(efforts[i], e.defaultEffort)) {
+                return static_cast<int>(i) + off;
+            }
+        }
+        return off;
+    }
+    int best = -1;
+    for (size_t i = 0; i < efforts.size(); ++i) {
+        if (ChatEffortRank(efforts[i]) <= want) best = static_cast<int>(i);
+    }
+    if (best < 0) best = 0;  // every advertised token ranks above the want: take the lowest
+    return best + off;
+}
+
+// Chip text: the advertised token's own name at the current level.
+std::wstring ChatThinkingLabel(const Settings& settings) {
+    const ChatModelEntry e = ChatCatalogEntryFor(settings);
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(e.efforts);
+    if (efforts.empty()) return Loc(L"Off");
+    const int level = ChatThinkingLevel(settings);
+    if (!e.mandatory && level <= 0) return Loc(L"Off");
+    const size_t idx = e.mandatory ? static_cast<size_t>(level)
+                                   : static_cast<size_t>(level - 1);
+    return ChatEffortLabel(efforts[std::min(idx, efforts.size() - 1)]);
 }
 
 // The effort token to send for the current level: empty when the model
-// advertises nothing, or when the user chose Off.
+// advertises nothing or the user chose Off (non-mandatory models only).
 std::wstring ChatEffortFor(const Settings& settings) {
-    const std::vector<std::wstring> efforts = ChatSplitEfforts(ChatReasoningEfforts(settings));
+    const ChatModelEntry e = ChatCatalogEntryFor(settings);
+    const std::vector<std::wstring> efforts = ChatSplitEfforts(e.efforts);
+    if (efforts.empty()) return std::wstring();
     const int level = ChatThinkingLevel(settings);
-    if (efforts.empty() || level <= 0) return std::wstring();
-    const size_t idx = static_cast<size_t>(level - 1);
+    if (!e.mandatory && level <= 0) return std::wstring();
+    const size_t idx = e.mandatory ? static_cast<size_t>(level)
+                                   : static_cast<size_t>(level - 1);
     return idx < efforts.size() ? efforts[idx] : std::wstring();
+}
+
+// Send shape for the token: 2 = nested reasoning{effort}, 1 = flat
+// reasoning_effort, 0 = model declares no shape (flat fallback when a
+// token exists, matching gateways that advertise efforts without parameters).
+int ChatEffortShapeFor(const Settings& settings) {
+    return ChatCatalogEntryFor(settings).effortShape;
 }
 
 // ── Model catalog fetch ─────────────────────────────────────────────────
 // GET {base}/models. OpenAI-compatible gateways answer {"data":[{"id":..}]};
 // Ollama answers {"models":[{"name":..}]}. Each entry may advertise its own
-// reasoning levels (a gateway's "efforts" field, OpenRouter's
-// supported_parameters), and those become the thinking menu; a model that
-// advertises nothing keeps the generic Off/Fast/Think/Deep ladder, which only
-// shapes temperature and max_tokens and never sends an unknown field.
+// reasoning levels (a gateway's "efforts" field, OpenRouter's reasoning
+// object), and those become the thinking menu; a model that advertises
+// nothing gets no thinking chip and no token is ever sent for it.
 
 // Joins the quoted strings of an array field ("supported_efforts": ["low","medium"])
 // into "low,medium", which is the form ChatSplitEfforts already understands.
@@ -14707,25 +14779,58 @@ std::vector<ChatModelEntry> ParseModelCatalog(const std::string& body,
                     if (e.label.empty()) e.label = e.id;
                     // What this model actually declares, in order of precision:
                     //   1. an explicit "efforts" field;
-                    //   2. OpenRouter's "reasoning": {"supported_efforts": [...]};
-                    //   3. supported_parameters naming a reasoning parameter;
-                    //   4. a stray reasoning_effort / include_reasoning mention.
-                    // Nothing found stays empty -> the chip falls back to Off/On.
+                    //   2. OpenRouter's "reasoning": {"supported_efforts": [...]}.
+                    // Nothing found stays empty -> no thinking chip, no token sent.
                     std::string joined;
                     if (ExtractJsonStringField(obj, "efforts", &effortsRaw) &&
                         !effortsRaw.empty()) {
                         e.efforts = JsonStringUnescape(effortsRaw);
                     } else if (ChatJoinStringArray(obj, "supported_efforts", &joined)) {
                         e.efforts = std::wstring(joined.begin(), joined.end());
-                    } else if (obj.find("\"supported_parameters\"") != std::string::npos &&
-                               (obj.find("\"reasoning\"") != std::string::npos ||
-                                obj.find("\"include_reasoning\"") != std::string::npos ||
-                                obj.find("\"reasoning_effort\"") != std::string::npos)) {
-                        // OpenRouter's canonical set for a reasoning model.
-                        e.efforts = L"minimal,low,medium,high";
-                    } else if (obj.find("\"reasoning_effort\"") != std::string::npos ||
-                               obj.find("\"include_reasoning\"") != std::string::npos) {
-                        e.efforts = L"low,medium,high";
+                    }
+                    // Declared reasoning metadata (OpenRouter shape). Only
+                    // advertised values are used -- never invented levels.
+                    {
+                        std::string defRaw;
+                        if (ExtractJsonStringField(obj, "default_effort", &defRaw) &&
+                            !defRaw.empty()) {
+                            e.defaultEffort = JsonStringUnescape(defRaw);
+                        }
+                        const size_t mandAt = obj.find("\"mandatory\"");
+                        if (mandAt != std::string::npos) {
+                            const size_t colon = obj.find(':', mandAt);
+                            if (colon != std::string::npos) {
+                                size_t v = colon + 1;
+                                while (v < obj.size() && (obj[v] == ' ' || obj[v] == '\t')) ++v;
+                                e.mandatory = obj.compare(v, 4, "true") == 0;
+                            }
+                        }
+                        // Send shape from supported_parameters when listed:
+                        // nested reasoning{effort} preferred, else flat token.
+                        std::string params;
+                        if (ChatJoinStringArray(obj, "supported_parameters", &params)) {
+                            const std::string padded = "," + params + ",";
+                            if (padded.find(",reasoning,") != std::string::npos) {
+                                e.effortShape = 2;
+                            } else if (padded.find(",reasoning_effort,") != std::string::npos) {
+                                e.effortShape = 1;
+                            }
+                        }
+                    }
+                    // Advertised lists arrive unordered (OpenRouter sends e.g.
+                    // ["high","minimal","none"]): sort by effort rank so menu
+                    // indices mean increasing reasoning strength.
+                    if (!e.efforts.empty()) {
+                        std::vector<std::wstring> toks = ChatSplitEfforts(e.efforts);
+                        std::stable_sort(toks.begin(), toks.end(),
+                                         [](const std::wstring& a, const std::wstring& b) {
+                                             return ChatEffortRankLess(a, b);
+                                         });
+                        e.efforts.clear();
+                        for (const auto& t : toks) {
+                            if (!e.efforts.empty()) e.efforts += L",";
+                            e.efforts += t;
+                        }
                     }
                     if (ChatModelIsChat(e.id.size() ? std::string(e.id.begin(), e.id.end()) : std::string(),
                                         obj)) {
@@ -15387,6 +15492,31 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
         g_chatOpen.store(true);
     }
     ChatTouch();
+    // Esc means close on the compact quick card (Ctrl+Alt+Space): latch +
+    // close, whatever it is doing. On the expanded Ask tab Esc only peels
+    // sub-states (menu, history, streaming) and never closes the surface
+    // or touches the draft (user call: close lives on the quick card only).
+    if (vk == VK_ESCAPE) {
+        if (g_chatMini.load()) {
+            g_escCollapseLatch.store(true, std::memory_order_relaxed);
+            ChatCloseSurface();
+            return true;
+        }
+        if (g_chatMenu != 0) {
+            ChatMenuClose();
+            return true;
+        }
+        if (g_chatHistoryOpen) {
+            g_chatHistoryOpen = false;
+            g_layoutDirty = true;
+            return true;
+        }
+        if (g_chatUi.streaming) {
+            ChatStopStreaming();
+            return true;
+        }
+        return true;
+    }
     ChatUiState& ui = g_chatUi;
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -15396,10 +15526,6 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
     // cannot send a half-typed message from behind it.
     if (g_chatMenu != 0) {
         const int cells = static_cast<int>(g_chatMenuActions.size());
-        if (vk == VK_ESCAPE) {
-            ChatMenuClose();
-            return true;
-        }
         if (vk == VK_DOWN || vk == VK_UP) {
             if (cells > 0) {
                 const int step = (vk == VK_DOWN) ? 1 : -1;
@@ -15429,33 +15555,6 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
                 return true;
             }
             return false;
-        case VK_ESCAPE:
-            if (g_chatHistoryOpen) {
-                g_chatHistoryOpen = false;
-                g_layoutDirty = true;
-                return true;
-            }
-            if (ui.streaming) {
-                ChatStopStreaming();
-                return true;
-            }
-            if (g_chatMini.load()) {
-                g_escCollapseLatch.store(true, std::memory_order_relaxed);
-                ChatCloseSurface();
-                return true;
-            }
-            if (!ui.draft.empty()) {
-                ui.draft.clear();
-                ui.caret = 0;
-                ChatMarkEdited();
-                return true;
-            }
-            // Nothing left for Esc to peel off: collapse the island. The
-            // latch keeps hover-expand from reopening it under the pointer
-            // (the render loop clears it once the pointer leaves).
-            g_escCollapseLatch.store(true, std::memory_order_relaxed);
-            ChatCloseSurface();
-            return true;
         case VK_RETURN:
             if (shift) {
                 ChatInsertText(L"\n");
@@ -15990,7 +16089,13 @@ bool HandleChatClick(int x, int y) {
 
 // Wheel over the transcript scrolls the conversation instead of switching tabs.
 bool HandleChatWheel(int clientX, int clientY, int delta) {
-    if (!ChatTabIsOpen()) return false;
+    if (!ChatTabIsOpen()) {
+        if (!ChatTabOnScreen()) return false;
+        // Same adoption as the keydown/click paths: wheel over the on-screen
+        // Ask surface (hover/dock/wheel landing) arms the latch so the grab
+        // sync takes the keyboard and the transcript owns the wheel.
+        g_chatOpen.store(true, std::memory_order_relaxed);
+    }
     ChatTouch();
     const MediaContentPoint pt = ChatPoint(clientX, clientY);
     if (!pt.valid) return false;
@@ -16058,6 +16163,7 @@ struct ChatJob {
     int thinking = 1;
     int maxTokensBoost = 0;  // extra reply budget on retries (reasoning-heavy models)
     std::wstring effort;   // reasoning_effort token, when the model advertises one
+    int effortShape = 0;     // 0 flat, 2 nested reasoning{effort} (catalog-declared)
 };
 
 std::mutex g_chatJobMutex;
@@ -16155,11 +16261,19 @@ std::string ChatBodyFor(const ChatJob& job) {
     body += num;
     if (!job.effort.empty()) {
         // The catalog said this model takes an effort token, so send the one
-        // the user picked. Temperature is left out on purpose: reasoning
-        // models commonly reject anything but the default.
-        body += ",\"reasoning_effort\":\"";
-        body += QuickLookup::JsonEscapeUtf8(job.effort);
-        body += "\"";
+        // the user picked, in the shape its supported_parameters declared
+        // (nested reasoning{effort} preferred, flat reasoning_effort else).
+        // Temperature is left out on purpose: reasoning models commonly
+        // reject anything but the default.
+        if (job.effortShape == 2) {
+            body += ",\"reasoning\":{\"effort\":\"";
+            body += QuickLookup::JsonEscapeUtf8(job.effort);
+            body += "\"}";
+        } else {
+            body += ",\"reasoning_effort\":\"";
+            body += QuickLookup::JsonEscapeUtf8(job.effort);
+            body += "\"";
+        }
     } else {
         body += ",\"temperature\":";
         sprintf_s(num, ARRAYSIZE(num), "%.2f", temp);
@@ -16462,35 +16576,17 @@ void ChatWorkerLoop() {
             if (!ok && g_chatStreamText.empty() &&
                 g_chatStreamId.load(std::memory_order_relaxed) == job.id) {
                 g_chatStreamText =
-                    Loc(L"Couldn't reach the model. Check the base URL and key in settings.");
+                    Loc(L"The model didn't answer. Try again, or pick a different model below.");
             }
         }
-        // Provider verdict from the outcome: a dead transport or a rejected
-        // key arms the connect gate on the next open; a clean answer clears
-        // any stale failure. Model/rate/server errors already explain
-        // themselves in the bubble and do not block.
-        if (g_chatStreamId.load(std::memory_order_relaxed) == job.id) {
-            if (ok) {
-                ChatRecordProviderVerdict(ProviderVerdict::Ok, std::wstring());
-            } else {
-                std::wstring text;
-                {
-                    std::lock_guard<std::mutex> lock(g_chatStreamMutex);
-                    text = g_chatStreamText;
-                }
-                const std::wstring marker = L"Model error (HTTP ";
-                const size_t mp = text.find(marker);
-                if (mp != std::wstring::npos) {
-                    const unsigned status = static_cast<unsigned>(
-                        _wtoi(text.c_str() + mp + marker.size()));
-                    if (status == 401 || status == 403) {
-                        ChatRecordProviderVerdict(ProviderVerdict::AuthRejected,
-                                                  QuickLookup::AiErrorMessage(status));
-                    }
-                } else {
-                    ChatRecordProviderVerdict(ProviderVerdict::Unreachable, text);
-                }
-            }
+        // Provider verdict from the outcome: only a clean answer records
+        // here (clears any stale probe failure, stamps chatOk). A failed
+        // attempt stays a readable bubble to retry from -- it must not flip
+        // the surface to the Connect card mid-conversation. The connect
+        // gate is armed by the /models probe and the config check (bad URL
+        // or missing key), never by chat outcomes.
+        if (ok && g_chatStreamId.load(std::memory_order_relaxed) == job.id) {
+            ChatRecordProviderVerdict(ProviderVerdict::Ok, std::wstring());
         }
         g_chatStreamRev.fetch_add(1, std::memory_order_relaxed);
         g_chatStreamDone.store(true, std::memory_order_release);
@@ -16654,6 +16750,7 @@ void ChatPump() {
             job.system = settings.lookupSystemPrompt;
             job.thinking = ChatThinkingLevel(settings);
             job.effort = ChatEffortFor(settings);
+            job.effortShape = ChatEffortShapeFor(settings);
             g_chatFallback.store(false, std::memory_order_relaxed);
 
             // Recent turns only, oldest first, newest user turn last.
@@ -17287,8 +17384,8 @@ enum SetDd {
     SET_DD_CALENDARACCENT, SET_DD_CONTOUR, SET_DD_CLOCKFORMAT, SET_DD_FIRSTDAY,
     SET_DD_HIDESHOWMODS, SET_DD_HIDESHOWKEY,
     SET_DD_LOOKUPMODS, SET_DD_LOOKUPKEY, SET_DD_CLIPMODS, SET_DD_CLIPKEY,
-    SET_DD_MODEL, SET_DD_ANIMSPEED, SET_DD_ANIMSTYLE,
-    SET_DD_CHATTHINK, SET_DD_ANIMQUALITY, SET_DD_ISLANDSIZE,
+    SET_DD_ANIMSPEED, SET_DD_ANIMSTYLE,
+    SET_DD_ANIMQUALITY, SET_DD_ISLANDSIZE,
 };
 
 struct SetRowDef {
@@ -17349,10 +17446,8 @@ const SetRowDef kSetRows[] = {
     // ── Assistant ───────────────────────────────────────────────────────
     {L"Base URL", SET_FIELD, L"Set.Modules.LookupBaseUrl", 0, nullptr, nullptr, nullptr, &Settings::lookupBaseUrl, false, 0, 0, 0, 0, L""},
     {L"API key", SET_FIELD, L"Set.Modules.LookupApiKey", 0, nullptr, nullptr, nullptr, &Settings::lookupApiKey, true, 0, 0, 0, 0, L""},
-    {L"Model", SET_CHOICE, L"Set.Modules.LookupModel", SET_DD_MODEL, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"System prompt", SET_FIELD, L"Set.Modules.LookupSystemPrompt", 0, nullptr, nullptr, nullptr, &Settings::lookupSystemPrompt, false, 0, 0, 0, 0, L""},
     {L"Extra headers", SET_FIELD, L"Set.Modules.LookupHeaders", 0, nullptr, nullptr, nullptr, &Settings::lookupHeaders, false, 0, 0, 0, 0, L""},
-    {L"Thinking level", SET_SEGMENTED, L"Set.Modules.ChatThinking", SET_DD_CHATTHINK, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     // ── Hotkeys ─────────────────────────────────────────────────────────
     {L"Hide/show island", SET_TOGGLE, L"Set.Shortcuts.HideShowHotkeyEnabled", 0, &Settings::hideShowHotkeyEnabled, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
     {L"Hide/show modifiers", SET_CHOICE, L"Set.Shortcuts.HideShowModifiers", SET_DD_HIDESHOWMODS, nullptr, nullptr, nullptr, nullptr, false, 0, 0, 0, 0, L""},
@@ -17516,7 +17611,6 @@ const SetChoice kChoicesKeys[] = {
     {L"Space", L"Space"},
 };
 
-std::vector<std::wstring> g_setMenuModelIds;   // model dd: label->id at draw time
 
 const SetChoice kChoicesAnimSpeed[] = {
     {L"Very slow (0.5x)", L"very-slow"}, {L"Slow (0.75x)", L"slow"},
@@ -17527,10 +17621,6 @@ const SetChoice kChoicesAnimSpeed[] = {
 const SetChoice kChoicesAnimStyle[] = {
     {L"Smooth", L"smooth"}, {L"Default", L"default"},
     {L"Bouncy", L"bouncy"}, {L"Snappy", L"snappy"},
-};
-const SetChoice kChoicesChatThink[] = {
-    {L"Instant", L"instant"}, {L"Fast", L"fast"},
-    {L"Think", L"think"}, {L"Deep", L"deep"},
 };
 const SetChoice kChoicesAnimQuality[] = {
     {L"360p", L"360p"}, {L"480p", L"480p"}, {L"720p", L"720p"},
@@ -17550,10 +17640,8 @@ const SetDdSpec kSetDds[] = {
     {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
     {kChoicesHotkeyMods, 5}, {kChoicesKeys, 37},
     {kChoicesClipMods, 5}, {kChoicesKeys, 37},
-    {nullptr, 0},              // SET_DD_MODEL: built from the live catalog
     {kChoicesAnimSpeed, 7},    // SET_DD_ANIMSPEED
     {kChoicesAnimStyle, 4},    // SET_DD_ANIMSTYLE
-    {kChoicesChatThink, 4},    // SET_DD_CHATTHINK
     {kChoicesAnimQuality, 3},  // SET_DD_ANIMQUALITY
     {kChoicesIslandSize, 7},   // SET_DD_ISLANDSIZE
 };
@@ -17627,8 +17715,6 @@ int SetDdCurrent(int dd) {
             return st.animationStyle == AnimationStyle::Smooth ? 0
                  : st.animationStyle == AnimationStyle::Bouncy ? 2
                  : st.animationStyle == AnimationStyle::Snappy ? 3 : 1;
-        case SET_DD_CHATTHINK:
-            return ClampInt(st.chatThinkingLevel, 0, 3);
         case SET_DD_ANIMQUALITY:
             return ClampInt(st.animatedBackdropQuality, 0, 2);
         case SET_DD_ISLANDSIZE:
@@ -17663,14 +17749,8 @@ void SetDdApply(int dd, int idx) {
         case SET_DD_CLIPKEY: Wh_SetStringValue(L"Set.Shortcuts.ClipboardKey", kChoicesKeys[idx].tag); break;
         case SET_DD_ANIMSPEED: Wh_SetStringValue(L"Set.Animations.AnimationSpeed", kChoicesAnimSpeed[idx].tag); break;
         case SET_DD_ANIMSTYLE: Wh_SetStringValue(L"Set.Animations.AnimationStyle", kChoicesAnimStyle[idx].tag); break;
-        case SET_DD_CHATTHINK: Wh_SetStringValue(L"Set.Modules.ChatThinking", kChoicesChatThink[idx].tag); break;
         case SET_DD_ANIMQUALITY: Wh_SetStringValue(L"Set.Themes.AnimatedBackdropQuality", kChoicesAnimQuality[idx].tag); break;
         case SET_DD_ISLANDSIZE: Wh_SetStringValue(L"Set.Appearance.SizeScale", kChoicesIslandSize[idx].tag); break;
-        case SET_DD_MODEL:
-            if (idx >= 0 && idx < static_cast<int>(g_setMenuModelIds.size())) {
-                Wh_SetStringValue(L"Set.Modules.LookupModel", g_setMenuModelIds[idx].c_str());
-            }
-            break;
         default: return;
     }
     LoadSettings();
@@ -17928,7 +18008,6 @@ void SetMenuClose() {
     g_setMenuPanel = D2D1_RECT_F{};
     g_setMenuItemRects.clear();
     g_setMenuItemValues.clear();
-    g_setMenuModelIds.clear();
 }
 
 // Inline editor for field rows, modelled on the to-do inline edit: the island
@@ -18177,6 +18256,21 @@ void CommitSettingsEdit(HWND hwnd, bool restoreFocus) {
         if (!Wh_DeleteValue(def.setKey)) {
             Wh_Log(L"Settings: failed to clear %s", def.setKey);
         }
+        if (IsAiSettingsKey(def.setKey)) {
+            // AI keys mirror their effective value, and the loader prefers
+            // the mirror whenever the override is gone -- so write the
+            // clear into the mirror BEFORE reloading, or the old value
+            // resurrects and gets mirrored straight back (clear could
+            // never stick). Present-but-empty in the mirror is authoritative.
+            Settings cleared = GetSettingsCopy();
+            if (wcscmp(def.setKey, L"Set.Modules.LookupBaseUrl") == 0) cleared.lookupBaseUrl.clear();
+            else if (wcscmp(def.setKey, L"Set.Modules.LookupApiKey") == 0) cleared.lookupApiKey.clear();
+            else if (wcscmp(def.setKey, L"Set.Modules.LookupModel") == 0) cleared.lookupModel.clear();
+            else if (wcscmp(def.setKey, L"Set.Modules.LookupHeaders") == 0) cleared.lookupHeaders.clear();
+            else if (wcscmp(def.setKey, L"Set.Modules.LookupSystemPrompt") == 0) cleared.lookupSystemPrompt.clear();
+            else if (wcscmp(def.setKey, L"Set.Modules.ChatThinking") == 0) cleared.chatThinkingLevel = 0;
+            PersistAiSettingsMirrorFromSettings(cleared);
+        }
     } else if (!Wh_SetStringValue(def.setKey, text.c_str())) {
         Wh_Log(L"Settings: failed to save %s", def.setKey);
     }
@@ -18225,9 +18319,7 @@ void BeginSettingsEdit(HWND hwnd, int vRow) {
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
-    if (hwnd && GetForegroundWindow() != hwnd) {
-        SetForegroundWindow(hwnd);
-    }
+    if (hwnd) ForceForeground(hwnd);
     if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
@@ -18250,9 +18342,7 @@ void BeginNumberEdit(HWND hwnd, int vRow) {
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
-    if (hwnd && GetForegroundWindow() != hwnd) {
-        SetForegroundWindow(hwnd);
-    }
+    if (hwnd) ForceForeground(hwnd);
     if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
@@ -18286,9 +18376,7 @@ void BeginSliderValueEdit(HWND hwnd, int vRow) {
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
-    if (hwnd && GetForegroundWindow() != hwnd) {
-        SetForegroundWindow(hwnd);
-    }
+    if (hwnd) ForceForeground(hwnd);
     if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
@@ -18311,9 +18399,7 @@ void BeginAppListEdit(HWND hwnd, int vRow, int sub) {
     g_setEdit.caret = g_setEdit.text.size();
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
-    if (hwnd && GetForegroundWindow() != hwnd) {
-        SetForegroundWindow(hwnd);
-    }
+    if (hwnd) ForceForeground(hwnd);
     if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
@@ -18341,9 +18427,7 @@ void AddLaunchAppEntry(HWND hwnd) {
     g_setEdit.caret = 0;
     g_setEdit.selectAll = false;
     g_setEdit.caretResetAt = NowSeconds();
-    if (hwnd && GetForegroundWindow() != hwnd) {
-        SetForegroundWindow(hwnd);
-    }
+    if (hwnd) ForceForeground(hwnd);
     if (hwnd) SetFocus(hwnd);
     g_layoutDirty = true;
 }
@@ -18652,7 +18736,7 @@ bool HandleSettingsClick(HWND hwnd, int clientX, int clientY) {
                     clientY >= r.top && clientY <= r.bottom) {
                     const int dd = g_setMenu;
                     const int idx = g_setMenuItemValues[i];
-                    SetDdApply(dd, idx);  // apply first: it reads g_setMenuModelIds
+                    SetDdApply(dd, idx);  // apply first: item values were captured at draw time
                     SetMenuClose();       // (which Close clears) for the model pick
                     g_layoutDirty = true;
                     return true;
@@ -19570,17 +19654,7 @@ class SettingsWindow {
         const int dd = g_setMenu;
         const SetChoice* items = nullptr;
         int count = 0;
-        std::vector<ChatModelEntry> modelCatalog;
-        if (dd == SET_DD_MODEL) {
-            // Live catalog: whatever the endpoint serves, with the configured
-            // model guaranteed first so the chip can never offer an empty list.
-            modelCatalog = ChatModelsSnapshot(*SettingsSnap());
-            count = static_cast<int>(modelCatalog.size());
-            g_setMenuModelIds.clear();
-            for (const ChatModelEntry& e : modelCatalog) {
-                g_setMenuModelIds.push_back(e.id);
-            }
-        } else if (dd >= 0 && dd < static_cast<int>(ARRAYSIZE(kSetDds))) {
+        if (dd >= 0 && dd < static_cast<int>(ARRAYSIZE(kSetDds))) {
             items = kSetDds[dd].items;
             count = kSetDds[dd].count;
         }
@@ -19591,9 +19665,7 @@ class SettingsWindow {
         float panelW = 190.0f;
         if (idleTextFormat_.Get()) {
             for (int i = 0; i < count; ++i) {
-                const wchar_t* label = dd == SET_DD_MODEL
-                    ? modelCatalog[static_cast<size_t>(i)].label.c_str()
-                    : items[i].label;
+                const wchar_t* label = items[i].label;
                 panelW = std::max(panelW, MeasureAdvance(label, idleTextFormat_.Get()) + 32.0f);
             }
             panelW = std::min(panelW, card.right - card.left - 16.0f);
@@ -19627,15 +19699,8 @@ class SettingsWindow {
             if (it + itemH < panel.top - 0.5f || it > panel.bottom + 0.5f) continue;
             const D2D1_RECT_F ir =
                 D2D1::RectF(panel.left + 4.0f, it, panel.right - 4.0f, it + itemH);
-            const wchar_t* text = nullptr;
-            if (dd == SET_DD_MODEL) {
-                text = modelCatalog[static_cast<size_t>(i)].label.c_str();
-            } else {
-                text = items[i].label;
-            }
-            const bool selected = dd == SET_DD_MODEL
-                ? modelCatalog[static_cast<size_t>(i)].configured
-                : (i == cur);
+            const wchar_t* text = items[i].label;
+            const bool selected = (i == cur);
             if (selected) {
                 target_->FillEllipse(
                     D2D1::Ellipse(D2D1::Point2F(ir.left + 12.0f,
@@ -20551,9 +20616,7 @@ class SettingsWindow {
                 }
                 const int cur = SetDdCurrent(def.dd);
                 const wchar_t* val =
-                    def.dd == SET_DD_MODEL
-                        ? (settings.lookupModel.empty() ? Loc(L"No model") : settings.lookupModel.c_str())
-                        : kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
+                    kSetDds[def.dd].items[ClampInt(cur, 0, kSetDds[def.dd].count - 1)].label;
                 float chipW = 146.0f;
                 if (labelTf) {
                     chipW = Clamp(MeasureAdvance(val, labelTf) + 44.0f, 104.0f, 300.0f);
@@ -27208,19 +27271,20 @@ class Renderer {
             footer = {refresh, -1, false};
             hasFooter = true;
         } else if (g_chatMenu == 2) {
-            const std::vector<std::wstring> efforts =
-                ChatSplitEfforts(ChatReasoningEfforts(settings));
-            static const wchar_t* kLadder[2] = {L"Off", L"On"};
+            const ChatModelEntry entry = ChatCatalogEntryFor(settings);
+            const std::vector<std::wstring> efforts = ChatSplitEfforts(entry.efforts);
             const int steps = std::max(1, ChatThinkingSteps(settings));
             const int level = ChatThinkingLevel(settings);
             for (int i = 0; i < steps; ++i) {
                 std::wstring label;
                 if (efforts.empty()) {
-                    label = Loc(kLadder[std::min(1, i)]);
-                } else if (i == 0) {
-                    label = Loc(L"Off");   // advertised lists start at "low"
+                    label = Loc(L"Off");
+                } else if (!entry.mandatory && i == 0) {
+                    label = Loc(L"Off");
                 } else {
-                    label = ChatEffortLabel(efforts[static_cast<size_t>(i - 1)]);
+                    const size_t idx = entry.mandatory ? static_cast<size_t>(i)
+                                                       : static_cast<size_t>(i - 1);
+                    label = ChatEffortLabel(efforts[std::min(idx, efforts.size() - 1)]);
                 }
                 entries.push_back({label, i, i == level});
             }
@@ -27683,6 +27747,14 @@ class Renderer {
             D2D1::RectF(areaLeft - 2.0f, area.top, areaRight + 2.0f, area.bottom),
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+        // While the user is wheel-scrolling, bubbles follow the scroll 1:1.
+        // The springs are underdamped (zeta 0.86): chasing a target that moves
+        // every notch made them overshoot -- the chat jumping up/down while
+        // scrolling. Springs still animate layout changes (new turns, resize).
+        const bool scrollMoved =
+            std::fabs(g_chatUi.scroll - chatLastScroll_) > 0.01f;
+        chatLastScroll_ = g_chatUi.scroll;
+
         float y = area.bottom + g_chatUi.scroll - contentH;
         for (size_t k = 0; k < vis.size(); ++k) {
             y += gapBefore(k);
@@ -27702,7 +27774,7 @@ class Renderer {
             // on every token batch, and a spring on its top edge would make the words
             // slide around while they arrive. Everything above it still springs.
             const bool growing = !turn.user && g_chatUi.streaming && vis[k] + 1 == n;
-            if (growing) {
+            if (growing || scrollMoved) {
                 turn.animY = y;
                 turn.animV = 0.0f;
             } else if (dt > 0.0f) {
@@ -27969,9 +28041,7 @@ class Renderer {
             const float keysX = L + padX;
             const float modelX = rect.right - padX - modelW;
             const float keysW = std::max(24.0f, modelX - 10.0f - keysX);
-            const std::wstring keysText =
-                g_chatUi.streaming ? Loc(L"Esc stops")
-                                   : Loc(L"Esc closes  \u00b7  Tab opens");
+            const std::wstring keysText = Loc(L"Esc closes  \u00b7  Tab opens");
 
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -28355,7 +28425,7 @@ class Renderer {
                 }
             } else {
             if (ID2D1SolidColorBrush* glyph = AcquireBrush(
-                    WithAlpha(material_.textTertiary, 0.85f * settingsOpacity_))) {
+                    WithAlpha(D2D1::ColorF(1.0f, 1.0f, 1.0f), settingsOpacity_))) {
                 DrawDockIcon(D2D1::Point2F(midX, cy - 12.0f), 22.0f, 6, glyph);
             }
             if (IDWriteTextFormat* tf = boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get()) {
@@ -28415,7 +28485,7 @@ class Renderer {
         // header pills used to fill). This is where the model name belongs --
         // not printed under every bubble.
         if (IDWriteTextFormat* tf = chatMetaFormat_.Get()) {
-            const std::wstring hint = Loc(L"Enter sends  \u00b7  Esc closes");
+            const std::wstring hint = Loc(L"Enter sends");
             const float hintTop = T + f.hintTop;
             const std::wstring model = ChatModelLabel(settings);
             const bool local = ChatEndpointIsLocal(settings.lookupBaseUrl);
@@ -28433,8 +28503,12 @@ class Renderer {
             const float thinkW = MeasureAdvance(thinking, tf) + kChipPad;
             const float modelW = MeasureAdvance(modelLabel, tf) + kChipPad;
             const float thinkRight = field.right;
-            const float thinkLeft = std::max(field.left + 60.0f, thinkRight - thinkW);
-            const float modelRight = thinkLeft - kChipGap;
+            // No advertised efforts -> no thinking chip (nothing to pick,
+            // and Off/On would only fake a parameter never sent).
+            const bool showThink = ChatThinkingSteps(settings) > 1;
+            const float thinkLeft =
+                showThink ? std::max(field.left + 60.0f, thinkRight - thinkW) : thinkRight;
+            const float modelRight = showThink ? thinkLeft - kChipGap : field.right;
             const float modelLeft = std::max(field.left + 60.0f, modelRight - modelW);
             const D2D1_RECT_F thinkRect =
                 D2D1::RectF(thinkLeft, chipTop, thinkRight, chipTop + kChipH);
@@ -28453,17 +28527,17 @@ class Renderer {
             tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             DrawChatChip(modelRect, modelLabel, g_chatMenu == 1, 1);
-            DrawChatChip(thinkRect, thinking, g_chatMenu == 2, 2);
+            if (showThink) DrawChatChip(thinkRect, thinking, g_chatMenu == 2, 2);
 
             // Same card-relative rule as the header buttons above.
             g_chatChipModelRect = ChatHitRect(modelRect, rect);
-            g_chatChipThinkRect = ChatHitRect(thinkRect, rect);
+            g_chatChipThinkRect = showThink ? ChatHitRect(thinkRect, rect) : D2D1_RECT_F{};
 
             // The dropdown paints last so it sits over everything else, and
             // right-aligned to the chip that opened it.
             if (g_chatMenu == 1) {
                 DrawChatMenu(rect, modelRect.right, modelRect.top, settings);
-            } else if (g_chatMenu == 2) {
+            } else if (g_chatMenu == 2 && showThink) {
                 DrawChatMenu(rect, thinkRect.right, thinkRect.top, settings);
             }
         }
@@ -33571,6 +33645,7 @@ class Renderer {
     double paintAnimUntil_ = -1.0;
     std::vector<ChatBubbleCache> chatBubbles_;
     double chatThreadLastNow_ = 0.0;   // dt for the bubble springs
+    float chatLastScroll_ = -1e9f;      // scroll value last frame (snap bubbles while it moves)
     unsigned chatBubbleRev_ = 0;
     float chatBubbleWrapW_ = 0.0f;
     ComPtr<ID2D1Bitmap> artBitmap_;
@@ -35810,6 +35885,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (tabId == 6) {
                     // Chat: the wheel scrolls the transcript, not the tabs.
                     if (HandleChatWheel(wpt.x, wpt.y, delta)) return 0;
+                    // Pointer over the chat surface but outside the transcript
+                    // band (header/composer/dock): the wheel belongs to nobody
+                    // here. Swallow it instead of falling through to the tab
+                    // switcher, whose carousel read as the chat jumping while
+                    // scrolling. The collapsed pill keeps the normal tab wheel.
+                    if (ChatTabIsOpen()) return 0;
                 } else if (tabId == 1) {
                     const bool lyricsView = g_immersiveMixPub.load(std::memory_order_relaxed) > 0.5f ||
                                             SettingsSnap()->mediaTabLyrics;
