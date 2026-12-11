@@ -14787,6 +14787,7 @@ std::wstring ChatJsonHeaders(const Settings& settings) {
 void ChatFetchModelsAsync() {
     const Settings settings = GetSettingsCopy();
     if (settings.lookupBaseUrl.empty()) return;
+    if (g_chatUi.streaming) return;  // never race a catalog probe against a live chat stream
     if (settings.lookupApiKey.empty()) {
         // Do not probe remote endpoints without a key; local servers
         // (Ollama/LM Studio style) still get their model list.
@@ -15054,6 +15055,7 @@ void ChatRetryProvider() {
 // verdict is stale: a server that comes back heals the gate on its own.
 bool ChatProviderProbeDue(const Settings& settings) {
     if (ChatProviderConfigProblem(settings, nullptr) != ProviderVerdict::Ok) return false;
+    if (g_chatUi.streaming) return false;  // a live stream owns the gateway right now
     if (g_chatModelsState.load() == 1) {
         if (!ChatModelsLoadingWedged()) return false;
         g_chatModelsState.store(3, std::memory_order_relaxed);  // wedged: fall through and reprobe
@@ -16277,6 +16279,7 @@ bool ChatStreamRequest(const ChatJob& job) {
                     // A status of 0 here means the query itself failed (or Send/
                     // Receive dropped before it ran); the worker loop's generic
                     // "Couldn't reach the model" fallback covers that case.
+                    Wh_Log(L"Chat request: HTTP %u (model %s)", status, job.model.c_str());
                     ChatPublishReplace(job.id, std::wstring(L"Model error (HTTP ") +
                                                             std::to_wstring(status) + L")");
                 }
@@ -16305,27 +16308,56 @@ void ChatWorkerLoop() {
         }
         if (job.id == 0) continue;
         bool ok = ChatStreamRequest(job);
+        // Some gateways answer HTTP 200 with an error shim streamed as the
+        // reply ("[ERROR] Model not found..."). That is a failure wearing an
+        // answer's clothes: discard it so the retries below engage instead
+        // of showing the shim as if the model had said it.
+        auto discardErrorShim = [&]() -> bool {
+            if (g_chatStreamId.load(std::memory_order_relaxed) != job.id) return false;
+            std::lock_guard<std::mutex> lock(g_chatStreamMutex);
+            const size_t first = g_chatStreamText.find_first_not_of(L" \t\r\n");
+            if (first != std::wstring::npos &&
+                g_chatStreamText.compare(first, 7, L"[ERROR]") == 0) {
+                Wh_Log(L"Chat: gateway error-shim discarded (model %s)", job.model.c_str());
+                g_chatStreamText.clear();
+                return true;
+            }
+            return false;
+        };
+        if (ok && discardErrorShim()) ok = false;
         if (!ok && !g_chatWorkerStop.load(std::memory_order_relaxed)) {  // no fallback POST once stopping
             // A 401/403/404 is the key/base URL talking, not the model name:
             // retrying on the configured model would fail identically and
             // clearing the stream text would bury the specific error the
             // verdict below needs. Skip the fallback for those.
-            bool authRejected = false;
-            {
+            auto authRejectedNow = [&]() {
                 std::lock_guard<std::mutex> lock(g_chatStreamMutex);
                 const std::wstring marker = L"Model error (HTTP ";
                 const size_t mp = g_chatStreamText.find(marker);
-                if (mp != std::wstring::npos) {
-                    const unsigned status = static_cast<unsigned>(
-                        _wtoi(g_chatStreamText.c_str() + mp + marker.size()));
-                    authRejected = (status == 401 || status == 403 || status == 404);
+                if (mp == std::wstring::npos) return false;
+                const unsigned status = static_cast<unsigned>(
+                    _wtoi(g_chatStreamText.c_str() + mp + marker.size()));
+                return status == 401 || status == 403 || status == 404;
+            };
+            // Same-model retry once: free endpoints drop connections and
+            // return error shims episodically; one transient failure must
+            // not become the answer the user is stuck with.
+            if (!authRejectedNow()) {
+                {
+                    std::lock_guard<std::mutex> lock(g_chatStreamMutex);
+                    if (g_chatStreamId.load(std::memory_order_relaxed) == job.id) {
+                        g_chatStreamText.clear();
+                    }
                 }
+                Wh_Log(L"Chat: retrying once after failure (model %s)", job.model.c_str());
+                ok = ChatStreamRequest(job);
+                if (ok && discardErrorShim()) ok = false;
             }
             // Fallback: if an alternate model failed (bad name, no access, server
             // refused), retry once with the configured model so a chip choice can
             // never leave the conversation stuck on an error.
             std::wstring fallbackModel;
-            if (!authRejected) {
+            if (!authRejectedNow()) {
                 const Settings settings = GetSettingsCopy();
                 if (!settings.lookupModel.empty() && !EqualsNoCase(job.model, settings.lookupModel) &&
                     g_chatStreamId.load(std::memory_order_relaxed) == job.id) {
@@ -16345,6 +16377,10 @@ void ChatWorkerLoop() {
                 std::lock_guard<std::mutex> lock(g_chatStreamMutex);
                 g_chatFallbackModel.clear();
             }
+            if (ok && discardErrorShim()) ok = false;
+        }
+        if (!ok) {
+            Wh_Log(L"Chat failed (model %s)", job.model.c_str());
         }
         {
             std::lock_guard<std::mutex> lock(g_chatStreamMutex);
