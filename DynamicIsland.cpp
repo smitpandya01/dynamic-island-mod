@@ -14417,6 +14417,7 @@ std::mutex g_chatMutex;
 std::vector<ChatModelEntry> g_chatModels;   // catalog, guarded by g_chatMutex
 std::atomic<int> g_chatModelsState{0};      // 0 never, 1 loading, 2 ok, 3 failed
 std::atomic<double> g_chatModelsFetchedAt{0.0};
+std::atomic<double> g_chatModelsStartedAt{0.0};   // probe start, for the wedged-loading watchdog
 std::wstring g_chatModelsForUrl;            // endpoint the catalog belongs to
 
 std::wstring ChatModelName(const Settings& settings) {
@@ -14690,6 +14691,8 @@ struct ProviderStatus {
     std::wstring detail;
     std::wstring snapshot;
     double checkedAt = -1e9;
+    double chatOkAt = -1e9;        // last successful CHAT answer (NowSeconds)
+    std::wstring chatOkSnapshot;   // settings snapshot that answer belongs to
 };
 std::mutex g_providerStatusMutex;
 ProviderStatus g_providerStatus;
@@ -14704,12 +14707,16 @@ std::wstring ChatProviderSnapshotOf(const Settings& settings) {
 }
 
 void ChatRecordProviderVerdictFor(ProviderVerdict kind, const std::wstring& detail,
-                                  const std::wstring& snapshot) {
+                                  const std::wstring& snapshot, bool fromChat = false) {
     std::lock_guard<std::mutex> lock(g_providerStatusMutex);
     g_providerStatus.kind = kind;
     g_providerStatus.detail = detail;
     g_providerStatus.snapshot = snapshot;
     g_providerStatus.checkedAt = NowSeconds();
+    if (fromChat && kind == ProviderVerdict::Ok) {
+        g_providerStatus.chatOkAt = NowSeconds();
+        g_providerStatus.chatOkSnapshot = snapshot;
+    }
 }
 void ChatRecordProviderVerdict(ProviderVerdict kind, const std::wstring& detail) {
     std::wstring snapshot;
@@ -14719,12 +14726,25 @@ void ChatRecordProviderVerdict(ProviderVerdict kind, const std::wstring& detail)
                                           g_settings.lookupApiKey,
                                           g_settings.lookupHeaders);
     }
-    ChatRecordProviderVerdictFor(kind, detail, snapshot);
+    ChatRecordProviderVerdictFor(kind, detail, snapshot, true);
+}
+
+// A probe worker dropped by RunDetached (spawn failure / shutdown race)
+// silently never runs: state stays 1 and the exchange guard then blocks
+// every later probe and Retry forever. Past 90s the load is wedged.
+bool ChatModelsLoadingWedged() {
+    if (g_chatModelsState.load() != 1) return false;
+    const double startedAt = g_chatModelsStartedAt.load();
+    return startedAt > 0.0 && WallSeconds() - startedAt > 90.0;
 }
 
 bool ChatModelsNeedRefresh(const Settings& settings) {
     if (settings.lookupBaseUrl.empty()) return false;
-    if (g_chatModelsState.load() == 1) return false;
+    if (g_chatModelsState.load() == 1) {
+        if (!ChatModelsLoadingWedged()) return false;
+        g_chatModelsState.store(3, std::memory_order_relaxed);  // wedged: call it failed, refetch below
+        return true;
+    }
     {
         std::lock_guard<std::mutex> lock(g_chatMutex);
         if (!EqualsNoCase(g_chatModelsForUrl, settings.lookupBaseUrl)) return true;
@@ -14779,6 +14799,7 @@ void ChatFetchModelsAsync() {
             }
         }
     }
+    g_chatModelsStartedAt.store(WallSeconds(), std::memory_order_relaxed);
     if (g_chatModelsState.exchange(1) == 1) return;   // already in flight
     const std::wstring url = settings.lookupBaseUrl;
     const std::wstring headers = ChatJsonHeaders(settings);
@@ -14801,6 +14822,11 @@ void ChatFetchModelsAsync() {
                 path += kSuffix;
             }
             res = HttpPostJson(ep, path, std::string(), headers, L"GET");
+            if (!res.ok) {
+                // One immediate retry: a single dropped connection (free-tier
+                // hiccup or timeout) must not become a provider verdict.
+                res = HttpPostJson(ep, path, std::string(), headers, L"GET");
+            }
         }
         const bool reachable = res.ok && res.status == 200;
         std::vector<ChatModelEntry> catalog;
@@ -14845,6 +14871,8 @@ void ChatFetchModelsAsync() {
                 detail = QuickLookup::AiErrorMessage(res.status);
             }
             ChatRecordProviderVerdictFor(kind, detail, verdictSnapshot);
+            Wh_Log(L"Provider probe: /models status=%u transport=%d verdict=%d",
+                   res.status, res.ok ? 1 : 0, static_cast<int>(kind));
         }
         g_chatModelsFetchedAt.store(WallSeconds());
         g_chatModelsState.store(reachable ? 2 : 3);
@@ -14981,8 +15009,19 @@ ProviderVerdict ChatProviderVerdict(const Settings& settings, std::wstring* deta
         return cfg;
     }
     std::lock_guard<std::mutex> lock(g_providerStatusMutex);
-    if (g_providerStatus.snapshot == ChatProviderSnapshotOf(settings) &&
+    const std::wstring snap = ChatProviderSnapshotOf(settings);
+    if (g_providerStatus.snapshot == snap &&
         g_providerStatus.kind != ProviderVerdict::Unknown) {
+        // A successful chat answer is stronger evidence than the auxiliary
+        // /models probe: a probe that fails, or races in slow after the
+        // answer already landed, must not demote a provider the user just
+        // talked to. AuthRejected still blocks (bad key is bad key).
+        if ((g_providerStatus.kind == ProviderVerdict::Unreachable ||
+             g_providerStatus.kind == ProviderVerdict::HttpError) &&
+            g_providerStatus.chatOkSnapshot == snap &&
+            NowSeconds() - g_providerStatus.chatOkAt < 600.0) {
+            return ProviderVerdict::Ok;
+        }
         if (detailOut) *detailOut = g_providerStatus.detail;
         return g_providerStatus.kind;
     }
@@ -15004,6 +15043,9 @@ void ChatRetryProvider() {
         g_chatModelsForUrl.clear();
     }
     g_chatModelsFetchedAt.store(0.0, std::memory_order_relaxed);
+    if (ChatModelsLoadingWedged()) {
+        g_chatModelsState.store(0, std::memory_order_relaxed);  // dropped worker: unstick
+    }
     ChatFetchModelsAsync();
     g_layoutDirty = true;
 }
@@ -15012,7 +15054,10 @@ void ChatRetryProvider() {
 // verdict is stale: a server that comes back heals the gate on its own.
 bool ChatProviderProbeDue(const Settings& settings) {
     if (ChatProviderConfigProblem(settings, nullptr) != ProviderVerdict::Ok) return false;
-    if (g_chatModelsState.load() == 1) return false;
+    if (g_chatModelsState.load() == 1) {
+        if (!ChatModelsLoadingWedged()) return false;
+        g_chatModelsState.store(3, std::memory_order_relaxed);  // wedged: fall through and reprobe
+    }
     {
         std::lock_guard<std::mutex> lock(g_providerStatusMutex);
         if (g_providerStatus.snapshot == ChatProviderSnapshotOf(settings) &&
@@ -15025,7 +15070,15 @@ bool ChatProviderProbeDue(const Settings& settings) {
             if (g_providerStatus.kind == ProviderVerdict::Unreachable ||
                 g_providerStatus.kind == ProviderVerdict::HttpError ||
                 g_providerStatus.kind == ProviderVerdict::AuthRejected) {
-                return true;
+                // Chat-proved provider (ChatProviderVerdict forgives the
+                // probe failure): keep the slow catalog cadence instead of
+                // hammering /models every 30s on a free endpoint.
+                const bool chatProved =
+                    (g_providerStatus.kind == ProviderVerdict::Unreachable ||
+                     g_providerStatus.kind == ProviderVerdict::HttpError) &&
+                    g_providerStatus.chatOkSnapshot == ChatProviderSnapshotOf(settings) &&
+                    NowSeconds() - g_providerStatus.chatOkAt < 600.0;
+                if (!chatProved) return true;
             }
         }
     }
