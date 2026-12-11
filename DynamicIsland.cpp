@@ -1630,6 +1630,7 @@ std::atomic<bool> g_chatMiniExpanded{false};
 // the chat (settings reload, a transient toast, the mouse leaving the pill),
 // which used to drop a card the user had just opened with the hotkey.
 std::atomic<bool> g_chatOpen{false};
+std::atomic<bool> g_escCollapseLatch{false};  // Esc collapsed under the pointer: hover-expand stays off until it leaves
 // 1 = compact card, 2 = full tab. Set by the hotkey handler, applied by the
 // render loop before it sizes anything, so the first frame it draws is already
 // the chat and not the collapsed clock strip.
@@ -13292,7 +13293,7 @@ std::wstring AiErrorMessage(unsigned status) {
 
 // Strips URLs and the few markdown markers the plain-text card would show
 // literally, then collapses runs of whitespace into one line.
-std::wstring CleanAiAnswer(std::wstring text) {
+std::wstring StripLinkUrlTokens(std::wstring text) {
     // Markdown links: [label](https://example.com) -> label. The model is told
     // not to use them, but some providers add citations anyway.
     for (size_t open = text.find(L'['); open != std::wstring::npos;
@@ -13338,7 +13339,73 @@ std::wstring CleanAiAnswer(std::wstring text) {
             text.erase(p, len);
         }
     }
-    return CollapseWhitespace(text);
+    return text;
+}
+
+// CleanAiAnswer: the shared passes above, collapsed to one line for the
+// lookup card and the non-stream chat fallbacks.
+std::wstring CleanAiAnswer(std::wstring text) {
+    return CollapseWhitespace(StripLinkUrlTokens(std::move(text)));
+}
+
+// Line-preserving markdown cleanup for streamed chat answers. The live
+// stream path publishes raw deltas (CleanAiAnswer would collapse the whole
+// reply to one line), so models' markdown shows literally: *emphasis*,
+// * bullet lists, ## headers. Strip the markers, keep the lines.
+std::wstring CleanChatMarkdown(std::wstring text) {
+    // Normalize line endings so the per-line passes below are simple.
+    std::wstring norm;
+    norm.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r') {
+            if (i + 1 < text.size() && text[i + 1] == L'\n') continue;
+            norm.push_back(L'\n');
+        } else {
+            norm.push_back(text[i]);
+        }
+    }
+    text = std::move(norm);
+
+    text = StripLinkUrlTokens(std::move(text));
+
+    // Per line: bullets become a real bullet, headers/blockquotes lose
+    // their marks, and single-* emphasis markers (flanked by non-space)
+    // are dropped -- a spaced multiplication asterisk keeps its operator.
+    std::wstring out;
+    out.reserve(text.size());
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find(L'\n', start);
+        const bool last = end == std::wstring::npos;
+        if (last) end = text.size();
+        std::wstring line = text.substr(start, end - start);
+        const size_t firstCh = line.find_first_not_of(L" \t");
+        if (firstCh != std::wstring::npos) {
+            const std::wstring indent = line.substr(0, firstCh);
+            std::wstring body = line.substr(firstCh);
+            if (body.size() >= 2 && (body[0] == L'*' || body[0] == L'-') && body[1] == L' ') {
+                body = L"• " + body.substr(2);
+            } else if (!body.empty() && body[0] == L'#') {
+                while (!body.empty() && body[0] == L'#') body.erase(body.begin());
+                if (!body.empty() && body[0] == L' ') body.erase(body.begin());
+            } else if (body.size() >= 2 && body[0] == L'>' && body[1] == L' ') {
+                body.erase(0, 2);
+            }
+            line = indent + body;
+        }
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (line[i] == L'*') {
+                const bool prevNoSpace = i > 0 && !iswspace(line[i - 1]);
+                const bool nextNoSpace = i + 1 < line.size() && !iswspace(line[i + 1]);
+                if (prevNoSpace || nextNoSpace) continue;
+            }
+            out.push_back(line[i]);
+        }
+        if (last) break;
+        out.push_back(L'\n');
+        start = end + 1;
+    }
+    return out;
 }
 
 // "Name: Value" items separated by ';' or newlines. Adds Content-Type/Accept and
@@ -15373,6 +15440,7 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
                 return true;
             }
             if (g_chatMini.load()) {
+                g_escCollapseLatch.store(true, std::memory_order_relaxed);
                 ChatCloseSurface();
                 return true;
             }
@@ -15382,7 +15450,12 @@ bool HandleChatKeyDown(HWND hwnd, WPARAM vk) {
                 ChatMarkEdited();
                 return true;
             }
-            return false;   // let Esc collapse the island
+            // Nothing left for Esc to peel off: collapse the island. The
+            // latch keeps hover-expand from reopening it under the pointer
+            // (the render loop clears it once the pointer leaves).
+            g_escCollapseLatch.store(true, std::memory_order_relaxed);
+            ChatCloseSurface();
+            return true;
         case VK_RETURN:
             if (shift) {
                 ChatInsertText(L"\n");
@@ -16049,13 +16122,18 @@ std::string ChatBodyFor(const ChatJob& job) {
     std::wstring system = job.system;
     if (system.empty()) {
         system = L"You are the assistant inside a small desktop island. Answer clearly and "
-                 L"concisely in plain text. No URLs. Markdown is allowed only for short "
-                 L"lists and code blocks.";
+                 L"concisely in plain text, with no URLs.";
     }
     if (effortHint) {
         system += L" ";
         system += effortHint;
     }
+    // The plain-text rule rides along even under a custom persona prompt
+    // (the user's own system text replaces the default above, markdown
+    // habits intact): models are told to answer plainly, and the display
+    // cleaners stay a safety net for whatever still slips through.
+    system += L" Always reply in plain words only: never use markdown "
+              L"formatting (no asterisks, backticks, or hash headings).";
 
     char num[64] = {};
     std::string body;
@@ -16455,6 +16533,7 @@ void ChatStopWorker() {
 // the window holds the keyboard and hands it back when the tab goes away.
 HWND g_chatPrevForeground = nullptr;
 bool g_chatKeyboardGrabbed = false;
+double g_chatGrabAt = -1e9;        // last grab attempt (retry window, ChatSyncKeyboard)
 bool g_chatFocusConfirmed = false;   // the island really owns the foreground
 
 void ChatSyncKeyboard(bool reassert) {
@@ -16473,8 +16552,13 @@ void ChatSyncKeyboard(bool reassert) {
         return;
     }
     // Hold it already: only an explicit re-take (a click on the card) repeats the
-    // grab. Doing that every frame would fight the user's other windows.
-    if (g_chatKeyboardGrabbed && !reassert) return;
+    // grab. Doing that every frame would fight the user's other windows. One
+    // exception: a grab Windows refused (foreground lock) retries for 2s --
+    // after that the user plainly owns the foreground and we stop asking.
+    if (g_chatKeyboardGrabbed && !reassert &&
+        (g_chatFocusConfirmed || NowSeconds() - g_chatGrabAt > 2.0)) {
+        return;
+    }
     if (!g_chatKeyboardGrabbed) {
         HWND previous = GetForegroundWindow();
         g_chatPrevForeground = (previous && previous != g_hwnd) ? previous : nullptr;
@@ -16489,6 +16573,7 @@ void ChatSyncKeyboard(bool reassert) {
                          SWP_FRAMECHANGED);
     }
     ForceForeground(g_hwnd);
+    g_chatGrabAt = NowSeconds();
     g_chatKeyboardGrabbed = true;
     g_chatFocusConfirmed = (GetForegroundWindow() == g_hwnd);
     if (g_chatFocusConfirmed) g_chatFocusHeldAt = NowSeconds();
@@ -16637,6 +16722,9 @@ void ChatPump() {
         tail.done = true;
         tail.pending = false;
         ui.streaming = false;
+        // Streamed answers arrive raw (deltas bypass CleanAiAnswer): strip
+        // markdown markers once at completion, preserving the line breaks.
+        tail.text = QuickLookup::CleanChatMarkdown(tail.text);
         // Give the reader a few seconds with the answer before the settled card
         // starts collapsing away from under the cursor.
         g_chatQuietUntil.store(NowSeconds() + 4.0);
@@ -27688,9 +27776,18 @@ class Renderer {
             }
 
             if (b.layout) {
-                g_chatBubbleHits.push_back(ChatBubbleHit{
-                    vis[k], box, box.left + ChatBubble::kPadX,
-                    box.top + ChatBubble::kPadY, b.layout.Get(), b.plainText});
+                // Publish only the visible slice: a partially scrolled bubble
+                // otherwise extends above the pane into the header band, and
+                // its selection drag (button-down) eats header clicks there --
+                // fresh sessions worked, scrolled ones needed multiple hits.
+                const D2D1_RECT_F hitBox = D2D1::RectF(
+                    std::max(box.left, areaLeft), std::max(box.top, area.top),
+                    std::min(box.right, areaRight), std::min(box.bottom, area.bottom));
+                if (hitBox.right > hitBox.left && hitBox.bottom > hitBox.top) {
+                    g_chatBubbleHits.push_back(ChatBubbleHit{
+                        vis[k], hitBox, box.left + ChatBubble::kPadX,
+                        box.top + ChatBubble::kPadY, b.layout.Get(), b.plainText});
+                }
             }
             if (b.layout) {
                 const float textAlpha =
@@ -34878,10 +34975,21 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             break;
 
+        case WM_MOUSEACTIVATE:
+            // Clicks must never be eaten for activation: keyboard focus is
+            // taken programmatically by the grab syncs (chat/timer), and a
+            // first-click activation eat reads as dead controls (model and
+            // thinking chips, header buttons) plus Esc landing in the app below.
+            return MA_NOACTIVATE;
+
         case WM_LBUTTONDOWN:
             {
                 int xPos = GET_X_LPARAM(lParam);
                 int yPos = GET_Y_LPARAM(lParam);
+
+                // Any press on the island is an explicit reopen: release the
+                // Esc latch so hover/click expansion works from here on.
+                g_escCollapseLatch.store(false, std::memory_order_relaxed);
 
                 // During a tab transition (~0.3s) surfaces paint under
                 // slide/scale transforms while hit geometry is published
@@ -36610,6 +36718,15 @@ DWORD WINAPI RenderThreadProc(void*) {
                                (SettingsSnap()->expandOnHover ? hoverHeld
                                                          : (hoverHeld && g_clickExpanded.load()));
 
+        if (g_escCollapseLatch.load(std::memory_order_relaxed)) {
+            // Esc means close it for good: hover alone (even leave + return)
+            // must not reopen. Only an explicit open releases the latch.
+            if (pinned || chatOpen || g_clickExpanded.load(std::memory_order_relaxed)) {
+                g_escCollapseLatch.store(false, std::memory_order_relaxed);
+            } else {
+                isHoverExpanded = false;
+            }
+        }
         if (ghostSuppressExpand) isHoverExpanded = false;
         if (currentlyHidden && !SettingsSnap()->unhideOnHover) {
             isHoverExpanded = false;
